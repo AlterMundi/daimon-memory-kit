@@ -125,8 +125,8 @@ config. The subcommand only registers when this provider is the active one.
 $ hermes hmk-memory status
 hmk-memory status
 ------------------------------------------------------------
-BASE_DIR      : /home/onairam/agents/hermes-prime/agent-memory
-DB_PATH       : /home/onairam/agents/hermes-prime/agent-memory/library.db
+BASE_DIR      : /home/user/agents/hermes-prime/agent-memory
+DB_PATH       : /home/user/agents/hermes-prime/agent-memory/library.db
 DB size       : 36,712,448 bytes
 ENGRAM applied: yes
 

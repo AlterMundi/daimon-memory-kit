@@ -3,7 +3,7 @@
 This contract separates candidate preservation from selected memory. The native
 producer patch is qualified on the bounded fictional corpus; stock Codex has no such outbox. The live
 CompAII/Eko/Oliva installations do not enable it. See the
-[V1/V2 quality gate](../research/agent-memory-2026-10-06/pilots/2026-10-12-native-producer-qualification.md)
+[V1/V2 quality gate](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-12-native-producer-qualification.md)
 and [producer diagnosis](codex-native-producer-diagnostic.md).
 
 ## Native side
@@ -79,7 +79,7 @@ producer result, never a retraction of canonical experience.
 
 ## Qualification and next boundary
 
-The [compiled delivery report](../research/agent-memory-2026-10-06/pilots/2026-10-13-native-candidate-delivery.md) records real extraction, interrupted
+The [compiled delivery report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-13-native-candidate-delivery.md) records real extraction, interrupted
 intake/replay, explicit correction/history, original preservation, producer
 restart and source-free conversational recall. Native transaction/config/startup
 checks and seven receiving tests passed. The selector was an explicit evaluator

@@ -1,25 +1,51 @@
-# DMK development and receiving maintenance
+# DaimonMemoryKit
 
-Use the existing checkout, environments, commands and receiving bindings. Preserve
-other work and each being's separate memory authority. Never put private memory,
-source conversations, credentials or receiving access paths in GitHub artifacts.
+## What it is
 
-Read `docs/resource-lifecycle.md` before creating full database copies, packaging
-a runtime or retaining a qualification corpus. Put large outputs on the receiving
-data volume. Runtime packages contain executable resources, not the research
-corpus. Reuse valid evidence and fixtures instead of repeating model calls.
+DMK keeps durable memory locally for a being across harnesses. It preserves
+originals, revisions, links and provenance. Matrix retains authority over its
+signed events and grants.
 
-Use the receiving backup policy. Qualified periodic profiles do not copy the
-whole database before ordinary memory/index writes. Use `backupctl begin --critical`
-for consequential maintenance; see docs/periodic-backups.md.
-Protect unfinished operations and concrete rollback dependencies. A backup's
-completion/retention must be explicit; do not leave untracked full copies after
-every edit. Keep compact preserved originals within an explicit byte budget.
+## What is live
 
-At experiment closure, keep source/version references, results, costs and enough
-inputs to reproduce the finding. Retire proven disposable copies or compact cold
-evidence with verified restoration, leaving a discoverable manifest. Preserve
-active writers and unresolved work. Do not requeue old experiments as maintenance.
+See [the deployment runbook](docs/integrated-memory-plan.md) and the receiving
+owner's current binding. On a systemd receiver, read its selected command with
+`systemctl show hmk-memory-worker.service dmk-paired-sleep.service -p ExecStart`
+(add `--user` for a user service). The selected profile and retained worker
+receipt establish the actual source scope and operation.
 
-Follow the human's current deployment/Stop authorization. Resource cleanup does
-not authorize a global Stop, new services, private-history intake or paid replay.
+## How to work
+
+- Start with [installation](docs/install.md) and the selected DMK wrapper.
+- Check changes with `PYTHONPATH=scripts python3 -m pytest -q` in the existing
+  development environment with pytest and PyYAML installed.
+- Check the tracked checkpoint with `python3 scripts/project_state.py --check`.
+- Follow the [receiving update and recovery guide](docs/memory-worker.md).
+  Qualify configuration and actual behavior on the selected owner path.
+
+## Where everything is
+
+- `scripts/` holds the CLI, memory worker and integration adapters.
+- `schemas/` holds versioned preservation and data contracts.
+- `templates/` holds bootstrap and harness integration files.
+- `tests/` holds regressions and fictional qualification drivers.
+- [Research archive](docs/research-archive.md) holds the route to original evidence.
+- [DMK naming](docs/dmk-naming.md) records supported compatibility identifiers.
+- [Resource lifecycle](docs/resource-lifecycle.md) covers costs, storage and retention.
+
+## What not to touch
+
+- Preserve each being's separate authority, original data, pending dispatches and
+  shared work. Keep private memory, source dialogue and credentials out of GitHub.
+- Nicolás requires fresh explicit consent for each global Stop (2026-10-13).
+  Keep the old Source host powered on and preserve its state (2026-10-31).
+- Preserve holds, source scopes and current provider bindings. Paid work and
+  repairs resume from retained operations.
+- Use the receiving [periodic protection policy](docs/periodic-backups.md).
+  Use `backupctl begin --critical` for consequential changes and retain verified
+  rollback points and pending work. Keep ordinary writes on periodic protection.
+
+## What comes next
+
+See [STATE.md](STATE.md) and the [active milestone](https://github.com/AlterMundi/daimon-memory-kit/issues/1).
+Update the project log with durable decisions and the next exact action.

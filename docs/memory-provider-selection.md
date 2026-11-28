@@ -56,7 +56,7 @@ Do not assume a paid chat subscription supplies programmatic API credits.
 Using a different model family for review is a hypothesis for reducing shared
 errors, not independent corroboration or a replacement for outside grading.
 Do not pay for an ever-larger judge while leaving input/provenance mistakes
-unexamined. The [actual Ultra diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-receiving-api-diagnostic.md)
+unexamined. The [actual Ultra diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-receiving-api-diagnostic.md)
 already separates provider-format failures, unavailable review and narrative
 errors; larger parameter counts did not qualify that run.
 
@@ -99,7 +99,7 @@ This is provisional adoption of the working candidate, not a passed narrative
 or consolidation qualification. Complete the fictional contract and distinguish
 first-generation fidelity from reviewer/revision cost and full-pipeline behavior.
 Gemini/Qwen and further provider expansion are deferred. The later requested
-[Sol comparison](../research/agent-memory-2026-10-06/pilots/2026-10-07-flash-native-codex-comparison.md)
+[Sol comparison](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-flash-native-codex-comparison.md)
 uses OpenAI Codex directly, not Nous, over all 44 identical frozen packets.
 Both initial-answer configurations retain factual/coverage defects and have no
 matched qualified reviewed workflow. Previous Nous observations retain their
@@ -149,7 +149,7 @@ publication/adoption and preservation requirements remain unchanged.
 
 Subsequent separately authorized testing reused the existing DeepSeek connection
 and confirmed the Hermes compression configuration reported by the human. The
-[eight-generation Flash-low diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-deepseek-generation-diagnostic.md)
+[eight-generation Flash-low diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-deepseek-generation-diagnostic.md)
 establishes working direct inference with unchanged embeddings, not consolidation
 or full narrative qualification. Three unsupported clauses and a missing source
 date remain. Prefer this inexpensive candidate for the next consolidation trial;
@@ -174,7 +174,7 @@ The human also retains Sol 6.1 low as a valid bounded comparator where consumpti
 is modest. A catalog route can be tested through the existing authorized Nous
 API; its returned model, usage and actual routing must be recorded separately
 from a direct OpenAI endpoint or a native Codex subscription.
-The subsequent [actual eight-answer Sol-low comparison](../research/agent-memory-2026-10-06/pilots/2026-10-07-flash-sol-comparison.md)
+The subsequent [actual eight-answer Sol-low comparison](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-flash-sol-comparison.md)
 uses identical Flash messages/schema. Sol is faster and concise but drops the
 proposal's interest and invents Mara's gender in two clauses; its generation bill
 is modest but neither full fidelity nor total reviewed-workflow cost is qualified.

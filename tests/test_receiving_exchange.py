@@ -11,7 +11,7 @@ import pytest
 def exchange(monkeypatch):
     root=Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(root/'scripts'))
-    path=root/'research/agent-memory-2026-10-06/pilots/receiving_exchange.py'
+    path=root/'tests/qualification/pilots/receiving_exchange.py'
     spec=importlib.util.spec_from_file_location('receiving_exchange_test',path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module

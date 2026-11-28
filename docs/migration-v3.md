@@ -15,7 +15,7 @@ v3.0 re-positions the kit from "memory layer for an agent" to "scaffold for a fu
 - `.env.template` replaces `.env.example`. `.env.example` is kept as a symlink for one release.
 - Canonical memory-root env var is now **`HMK_AGENT_MEMORY_BASE`**. `HMK_BASE_DIR` and `AGENT_MEMORY_BASE` still work as legacy fallbacks in the cascade.
 - `bootstrap_workspace.py` → `bootstrap_agent.py`. The old name is a shim that prints a deprecation warning and delegates. The shim may be removed in v4.
-- `dialogue-handoff` plugin bumped to v3.0 — no more hardcoded fallbacks to `/home/onairam/*`. If the agent's `.env` is wrong, the plugin logs an error and disables itself, instead of writing handoff to someone else's tree.
+- `dialogue-handoff` plugin bumped to v3.0 — no more hardcoded fallbacks to `/home/user/*`. If the agent's `.env` is wrong, the plugin logs an error and disables itself, instead of writing handoff to someone else's tree.
 - `memoryctl.py` and `continuityctl.py` refactored — hard-fail instead of silently defaulting to the repo's own `agent-memory/` or a user-home guess.
 - New `templates/systemd/hermes-gateway@.service` — user-service template instance, one unit file per agent via systemd `%i`.
 - A workspace that follows the v3 layout is fully portable: you can `rsync` `~/agents/<name>/` to another host and only the API keys inside `.env` need changing.
@@ -91,7 +91,7 @@ ln -sf hermes-home/.env ~/agents/hermes-prime/.env
 ```
 
 All HMK_* paths in the merged `.env` must be absolute (e.g.
-`HMK_HERMES_HOME=/home/onairam/agents/hermes-prime/hermes-home`), never
+`HMK_HERMES_HOME=/home/user/agents/hermes-prime/hermes-home`), never
 `${HMK_WORKSPACE_ROOT}/hermes-home` — systemd `EnvironmentFile=` reads values
 literally and does not expand `${VAR}` references.
 
@@ -159,7 +159,7 @@ systemctl --user enable --now hermes-gateway.service
 - `config.yaml`: the v3 template is a minimal starter. The live one on hermes-prime has host-specific providers, platform toolsets, reasoning knobs. Port those by hand.
 - Session history in `hermes-home/sessions/`: moved as part of step 2.
 - The live plugin: replaced outright in step 4. If you had local edits to the v2.1 plugin, port them after dropping in v3.0.
-- Any external cron or systemd timers that referenced the old paths. Grep for `/home/onairam/agent-memory` and `/home/onairam/wiki` before finalizing.
+- Any external cron or systemd timers that referenced the old paths. Grep for `/home/user/agent-memory` and `/home/user/wiki` before finalizing.
 
 ## Upgrading a plugin (critical — avoid silent collisions)
 

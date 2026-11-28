@@ -15,9 +15,9 @@ def load(path,name):
 def setup(tmp_path,monkeypatch):
     base=tmp_path/'pool';base.mkdir()
     monkeypatch.setenv('HMK_AGENT_MEMORY_BASE',str(base));monkeypatch.setenv('HMK_DB_PATH',str(base/'library.db'))
-    monkeypatch.syspath_prepend(str(ROOT/'scripts'));monkeypatch.syspath_prepend(str(ROOT/'research/agent-memory-2026-10-06/pilots'))
+    monkeypatch.syspath_prepend(str(ROOT/'scripts'));monkeypatch.syspath_prepend(str(ROOT/'tests/qualification/pilots'))
     mc=load(ROOT/'scripts/memoryctl.py','organization_memory_fixture');mc.init_db()
-    mod=load(ROOT/'research/agent-memory-2026-10-06/pilots/durable_organization_pilot.py','organization_fixture')
+    mod=load(ROOT/'tests/qualification/pilots/durable_organization_pilot.py','organization_fixture')
     return mc,mod
 
 

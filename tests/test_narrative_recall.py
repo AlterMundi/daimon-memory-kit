@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 spec=importlib.util.spec_from_file_location('narrative_fixture',
-    Path(__file__).resolve().parents[1]/'research/agent-memory-2026-10-06/pilots/narrative_recall.py')
+    Path(__file__).resolve().parents[1]/'tests/qualification/pilots/narrative_recall.py')
 nr=importlib.util.module_from_spec(spec);spec.loader.exec_module(nr)
 
 

@@ -26,7 +26,7 @@ project status and durable memory retain their separate purposes.
 ## Start here
 
 ```bash
-git clone https://github.com/AlterMundi/daimon-memory-kit.git
+git clone --depth 1 https://github.com/AlterMundi/daimon-memory-kit.git
 cd daimon-memory-kit
 python3 scripts/bootstrap_agent.py ~/agents/my-daimon --name my-daimon
 cd ~/agents/my-daimon
@@ -89,6 +89,9 @@ Portable archives, Matrix projections and harness projections remain supported.
 - [Finite worker and recovery](docs/memory-worker.md)
 - [Capture and selection](docs/foreground-capture.md)
 - [Architecture](docs/architecture.md)
+
+The [research archive](docs/research-archive.md) explains how to recover the
+original studies and evidence.
 
 Evidence distinguishes implemented, qualified and deployed behavior. A successful
 export or matching record alone does not prove conversational continuity.

@@ -57,7 +57,7 @@ before a fresh or resumed turn. Each deep call also checks the pinned selected
 record revisions in its own consistent SQLite read transaction. A stale binding
 requires explicit host renewal, not an automatic fallback to old evidence.
 
-The isolated [receiver driver](../research/agent-memory-2026-10-06/pilots/codex_deep_receiving.py)
+The isolated [receiver driver](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/codex_deep_receiving.py)
 reuses the stage-six App Server lifecycle. Supply an isolated root with an already
 published `codex-home/memories`, the qualified binary, and a selected model catalog
 with shell/patch/search/REPL capabilities disabled. It enables native memory use,
@@ -70,7 +70,7 @@ file descriptor; credential values are never copied into fixtures or receipts.
 ## Running the isolated receiver
 
 On the qualified Linux host, add `scripts/` and
-`research/agent-memory-2026-10-06/pilots/` to the Python import path. After publishing
+the archived qualification sources at `pre-refactor-2026-11-28` to the Python import path. After publishing
 the bounded view to `root / "codex-home/memories"`:
 
 ```python

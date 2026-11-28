@@ -94,7 +94,7 @@ do not infer their absence from this bounded access.
 
 ## Candidates closer to a shared life
 
-The closed [five-lane investigation](../research/agent-memory-2026-10-06/README.md)
+The closed [five-lane investigation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/README.md)
 already examines Hindsight, Honcho, Letta, Mem0, Graphiti and LangMem. The new
 lifelong framing also warrants memU and MemOS, which were not qualified in that
 seven-system deployment matrix. Descriptions below are inspected architecture,

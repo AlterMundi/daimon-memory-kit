@@ -43,7 +43,7 @@ budgets leave explicit pending work and do not advance capture cursors.
 
 The focused regression set passed 91 tests before the historical-search hint
 refinement. These establish persistence and scope mechanics, not model quality.
-The [isolated DeepSeek diagnostic](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-navigation-receipt.json)
+The [isolated DeepSeek diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-navigation-receipt.json)
 reused the qualified correction source with its target after 300 unrelated records.
 Both attempts found and read the correct original without receiving the inventory.
 Both intake attempts were rejected: first a stable UID alias unsupported by the
@@ -135,7 +135,7 @@ reinvoke explicitly after resolving the cause. It never reparses source sessions
 or repeats the selected capture. The API and CLI are finite operations, not a
 new scheduled service.
 
-The [real-provider diagnostic](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-index-recall-receipt.json)
+The [real-provider diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-index-recall-receipt.json)
 indexed the two corrected records with the current NVIDIA Nemotron embedding
 model. All 300 distractors were also indexed in that same space before retrieval.
 The targeted question recovered the correction; one isolated DeepSeek Flash low
@@ -151,7 +151,7 @@ compact current account may improve their representation; this remains a
 hypothesis for the existing consolidation path, not a reason to lower thresholds.
 No broad comparison, aging run or production acceptance is claimed here.
 
-A [single follow-up consolidation](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-account-receipt.json)
+A [single follow-up consolidation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-account-receipt.json)
 reused the existing native organization contract and `consolidationctl` API.
 Outside clause inspection found the account supported; replay and isolated
 rollback verified original/history preservation. Only its new vector was added;
@@ -164,7 +164,7 @@ component to diagnose; this finding does not qualify the account for deployment.
 
 ### Candidate navigation and native receiving
 
-The [bounded navigation diagnostic](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-navigation-receiving-receipt.json)
+The [bounded navigation diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-navigation-receiving-receipt.json)
 separates candidate discovery from automatic context admission. Two existing
 local FlashRank models and the existing two-query planner did not fix the weak
 cue; neither is selected for deployment. Reading complete candidate originals
@@ -250,7 +250,7 @@ Read context cannot become a new event by itself. Final rendering preserves sour
 order, including when earlier context was retrieved after the new correction.
 Canonical lookup remains separately bound to the existing complete-read API.
 
-[One real DeepSeek Flash low diagnostic](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-source-window-receipt.json)
+[One real DeepSeek Flash low diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-source-window-receipt.json)
 started with a 366-byte new source window over a 1,100,862-byte retained fictional
 source. The model requested the earlier context and searched canon, then selected
 the correction with the human's original account: Jo Vale, Riverside workshop,
@@ -277,7 +277,7 @@ publishes a small last-observed status before and after phase work. It creates n
 background process, hook or timer. The [worker contract](memory-worker.md) defines
 explicit budgets, receiving obligations and the current organization gap.
 
-The [real-provider restart diagnostic](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-worker-receipt.json)
+The [real-provider restart diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-worker-receipt.json)
 reused the already-qualified source-window corpus, without selecting it again.
 One current NVIDIA embedding request indexed its new record (0.34 seconds HTTP).
 The first invocation took 22.01 seconds including setup, and the next explicit
@@ -313,7 +313,7 @@ remains pending. Complete source fields now accompany raw prose in review,
 avoiding a generation/review evidence mismatch. Canonical conflicts retain prior
 attempts, and a committed account is not regenerated after process interruption.
 
-The [new fictional correction diagnostic](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-reconciliation-receipt.json)
+The [new fictional correction diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-reconciliation-receipt.json)
 used a verified copy of the existing 303-record corpus and its account. A new
 human report describes an August 10 limited canary, seven dropped readings and
 same-day rollback. DeepSeek drafted the account, but its review exhausted 12,000
@@ -366,7 +366,7 @@ receipt tampering, changed model policy, historical clients and failure privacy.
 Ruff passed for the changed runtime modules and new tests. These are mechanical
 checks, not further semantic acceptance.
 
-The [fresh-process launcher diagnostic](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-launcher-receipt.json)
+The [fresh-process launcher diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-launcher-receipt.json)
 reentered the completed 303-record fictional owner through the installable command
 twice. It reached idle in 8.24 and 2.01 seconds, without a generation credential,
 new model calls, changes to canonical database bytes or changes to retained
@@ -375,7 +375,7 @@ claim fresh-source selection or conversational quality.
 
 ### Integrated correction, failed action and aged receiving comparison
 
-The [integrated-flow receipt](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-flow-receipt.json)
+The [integrated-flow receipt](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-flow-receipt.json)
 records one new fictional source through the actual capture handler, finite
 runtime, account reconciliation, indexing and source-free native receiving. It
 reuses the 303-record corpus. Tavi corrects seven lost readings to nine and asks
@@ -514,7 +514,7 @@ interface idea with its unresolved implementation details. This is receiving
 access acceptance; it does not prove that the unactivated daily producer runs.
 The original semantic pipeline evidence remains qualified and was not repeated.
 
-The [safe adoption receipt](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-access-adoption.json)
+The [safe adoption receipt](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-access-adoption.json)
 records actual search/read completion, all four live pools logically identical
 to their verified preparation snapshots, and native memory remaining off.
 Rollback on copies preserved independent later configuration and a later-memory
@@ -559,7 +559,7 @@ immediate check met a SQLite lock; the follow-up isolated a three-second
 SessionEnd timeout while Stop completed in 215 ms. Its receiving SessionEnd
 budget was raised to ten seconds, matching Stop, with the former configuration
 preserved. Oliva then retained both events, reconstructing all four saved revisions from
-the two observed turns. The [capture receipt](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-capture-adoption.json)
+the two observed turns. The [capture receipt](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-capture-adoption.json)
 separates these effects from the still-inactive producer.
 
 The daily midnight-UTC cadence is authorized, but not installed/enabled yet.
@@ -623,7 +623,7 @@ record details remain on the receiving body.
 ### Current receiving continuation — 2026-10-14
 
 This entry supersedes the pending deployment statements above. The
-[runtime evidence](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-runtime-adoption.json)
+[runtime evidence](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-runtime-adoption.json)
 separates the working route from the remaining incidents. Alerts and Telecodex
 completed separately scoped receiving, actual worker invocations, controlled
 failure/recovery delivery and Sessions backend inspection on all three bodies.
@@ -705,7 +705,7 @@ exclusion requires a later skipped receipt with a verified reason under the same
 source/event/binding. It preserves the original failure and does not claim that
 bytes were captured. No source admission, paid call or native turn follows.
 
-The [receiving evidence](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-capture-exclusion-adoption.json)
+The [receiving evidence](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-capture-exclusion-adoption.json)
 records one Eko and twelve Oliva exclusions: the eleven previously identified
 attempts plus two further failures for the same excluded source set. Excluded
 sources still have zero inbox observations. Eko has no remaining open incident.
@@ -739,7 +739,7 @@ bounded wait; missing/unclosed input records an explicit input_timeout without
 import. Eight process checks, five observer/HTTP checks and owning CI38616506012
 passed. This does not claim coverage before the first durable write.
 
-[Adoption evidence](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-atomic-capture-adoption.json)
+[Adoption evidence](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/integrated-atomic-capture-adoption.json)
 records supervisor/projection-reader8ee61d8 on all three bodies, actual service-user
 preflight, verified projection snapshots, trusted native hooks and fresh observer
 receipts. Only independent observers restarted; listeners, workers, memory, source

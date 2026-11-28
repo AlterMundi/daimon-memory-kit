@@ -66,7 +66,7 @@ Three new DeepSeek Flash low calls used 18,432 reported tokens: baseline fiction
 3,887 (10.05 seconds). The real baseline was reused from its original retained
 completed response, not rerun. USD billing is unknown. Inputs and fictional results,
 plus safe real comparison counters, are in the
-[diagnostic evidence](../research/agent-memory-2026-10-06/pilots/2026-10-17-selection-quality-diagnostic.json).
+[diagnostic evidence](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-17-selection-quality-diagnostic.json).
 Mechanism checks passed: 42 focused tests, including pending-producer preservation,
 exact attribution, unchanged raw reads, historical separation, scope, response
 budgets and source closure.

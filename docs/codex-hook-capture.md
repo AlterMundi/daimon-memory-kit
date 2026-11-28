@@ -26,7 +26,7 @@ Stop is the primary evaluated capture boundary; the handler also accepts the lif
 
 ## Evidence and remaining work
 
-The official 0.162.1 proxy invoked the actual handler at Stop and SessionEnd for a new fictional encounter. Two revisions were reconstructed exactly. A local replay of those actual snapshots then deleted its source copy and recovered both versions; duplicate intake did not duplicate observations. The [receipt](../research/agent-memory-2026-10-06/pilots/stock-hook-evidence/capture-replay-receipt.json) records 75,563 aggregate snapshot bytes represented by 38,123 stored delta bytes, plus journal metadata.
+The official 0.162.1 proxy invoked the actual handler at Stop and SessionEnd for a new fictional encounter. Two revisions were reconstructed exactly. A local replay of those actual snapshots then deleted its source copy and recovered both versions; duplicate intake did not duplicate observations. The [receipt](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stock-hook-evidence/capture-replay-receipt.json) records 75,563 aggregate snapshot bytes represented by 38,123 stored delta bytes, plus journal metadata.
 
 Nine focused tests cover commit interruption before/after durability, concurrent duplicates and distinct sessions, source rewrite/reversion, source loss, prompt-only pending input, bounded deferral, altered bytes and binding/scope rejection. An additional proxy framing test remains valid. No provider call is required by these tests or capture itself.
 

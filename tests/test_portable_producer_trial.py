@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import pytest
 
-sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'scripts'),str(Path(__file__).resolve().parents[1]/'research/agent-memory-2026-10-06/pilots')]
+sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'scripts'),str(Path(__file__).resolve().parents[1]/'tests/qualification/pilots')]
 import portable_producer_trial as trial
 
 

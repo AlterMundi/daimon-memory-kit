@@ -3,7 +3,7 @@
 Reviewed on 2026-10-07 against installed Codex CLI `0.160.0`. Source pin:
 [`rust-v0.160.0`](https://github.com/openai/codex/tree/rust-v0.160.0), commit
 `a956835d020762cb2b570053af06f643a11c0ecc`. This supplements the closed
-[2026-10-06 investigation](../research/agent-memory-2026-10-06/README.md);
+[2026-10-06 investigation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/README.md);
 it does not change its frozen raw reports or claim a model comparison.
 
 ## Codex implements both session continuity and cross-session memory

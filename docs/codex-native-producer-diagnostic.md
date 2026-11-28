@@ -1,8 +1,8 @@
 # Native Codex extraction into HMK: bounded diagnostic
 
 Date: 2026-10-12. Initial diagnostic: feasible implementation seam identified.
-Follow-up: [real V1/V2 extraction gate](../research/agent-memory-2026-10-06/pilots/2026-10-12-native-producer-qualification.md) found V1 loses two required episodes and V2 preserves all four tested cases.
-**Follow-up 2026-10-13: [bounded extraction-only delivery is qualified](../research/agent-memory-2026-10-06/pilots/2026-10-13-native-candidate-delivery.md).**
+Follow-up: [real V1/V2 extraction gate](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-12-native-producer-qualification.md) found V1 loses two required episodes and V2 preserves all four tested cases.
+**Follow-up 2026-10-13: [bounded extraction-only delivery is qualified](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-13-native-candidate-delivery.md).**
 The original diagnosis below is historical; explicit selection and production
 rollout remain separate. Reuse the closing report for current evidence and continuation.
 The human requested this diagnosis before choosing a new implementation goal.
@@ -62,11 +62,12 @@ in a separate fictional home, never enabled experimentally in a live cohort home
 
 ## Executed storage diagnostic
 
-[Reproduction script](../research/agent-memory-2026-10-06/pilots/native_producer_storage_probe.py)
+[Reproduction script](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/native_producer_storage_probe.py)
 extracts the exact SQL from the pinned source and uses its actual memory schema
 in an in-memory SQLite database with fictional content:
 
 ```sh
+git switch --detach pre-refactor-2026-11-28
 python3 research/agent-memory-2026-10-06/pilots/native_producer_storage_probe.py \
   --codex-repo /path/to/codex-with-the-pinned-commit
 ```

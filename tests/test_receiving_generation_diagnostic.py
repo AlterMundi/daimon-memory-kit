@@ -10,9 +10,9 @@ import pytest
 def diagnostic(monkeypatch):
     root = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(root/'scripts'))
-    monkeypatch.syspath_prepend(str(root/'research/agent-memory-2026-10-06/pilots'))
+    monkeypatch.syspath_prepend(str(root/'tests/qualification/pilots'))
     spec = importlib.util.spec_from_file_location('generation_diagnostic_test',
-        root/'research/agent-memory-2026-10-06/pilots/receiving_generation_diagnostic.py')
+        root/'tests/qualification/pilots/receiving_generation_diagnostic.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

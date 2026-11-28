@@ -819,7 +819,7 @@ def test_neighbor_quota_counts_distinct_chapters_and_retains_relation_details(mc
 
 
 def test_answer_handoff_preserves_expanded_learning_preview_and_full_records(monkeypatch):
-    pilots=SCRIPTS.parent/'research/agent-memory-2026-10-06/pilots'
+    pilots=SCRIPTS.parent/'tests/qualification/pilots'
     monkeypatch.syspath_prepend(str(pilots));monkeypatch.syspath_prepend(str(SCRIPTS))
     module=load('expanded_handoff_fixture',pilots/'durable_recall_pilot.py')
     lesson=dict(id=10,spr='Our code work taught us to separate enqueue, send and acknowledgment.',origin={'kind':'native'})
@@ -835,7 +835,7 @@ def test_answer_handoff_preserves_expanded_learning_preview_and_full_records(mon
 
 def test_terminal_shape_diagnostic_retains_actual_candidate_and_continues(mc,tmp_path,monkeypatch):
     from types import SimpleNamespace
-    pilots=SCRIPTS.parent/'research/agent-memory-2026-10-06/pilots'
+    pilots=SCRIPTS.parent/'tests/qualification/pilots'
     monkeypatch.syspath_prepend(str(pilots));monkeypatch.syspath_prepend(str(SCRIPTS))
     p=load('terminal_diagnostic_fixture',pilots/'durable_recall_pilot.py')
     original_memory_at=p.memory_at
@@ -872,7 +872,7 @@ def test_terminal_shape_diagnostic_retains_actual_candidate_and_continues(mc,tmp
 
 def test_compare_reports_failed_peer_before_waiting_for_running_arm(tmp_path,monkeypatch):
     import threading
-    pilots=SCRIPTS.parent/'research/agent-memory-2026-10-06/pilots'
+    pilots=SCRIPTS.parent/'tests/qualification/pilots'
     monkeypatch.syspath_prepend(str(pilots));monkeypatch.syspath_prepend(str(SCRIPTS))
     p=load('compare_observation_fixture',pilots/'durable_recall_pilot.py')
     reported=threading.Event();finished=[];messages=[]
@@ -889,7 +889,7 @@ def test_compare_reports_failed_peer_before_waiting_for_running_arm(tmp_path,mon
 
 def test_compare_results_keep_arm_order_after_out_of_order_completion(tmp_path,monkeypatch):
     import threading
-    pilots=SCRIPTS.parent/'research/agent-memory-2026-10-06/pilots'
+    pilots=SCRIPTS.parent/'tests/qualification/pilots'
     monkeypatch.syspath_prepend(str(pilots));monkeypatch.syspath_prepend(str(SCRIPTS))
     p=load('compare_order_fixture',pilots/'durable_recall_pilot.py');second=threading.Event()
     def runner(name,*_args):

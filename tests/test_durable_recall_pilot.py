@@ -12,7 +12,7 @@ def pilot(monkeypatch):
     root = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(root/'scripts'))
     spec = importlib.util.spec_from_file_location('durable_pilot_test',
-        root/'research/agent-memory-2026-10-06/pilots/durable_recall_pilot.py')
+        root/'tests/qualification/pilots/durable_recall_pilot.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
