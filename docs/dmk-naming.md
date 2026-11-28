@@ -4,6 +4,13 @@ The maintained project is **DaimonMemoryKit (DMK)** at
 https://github.com/AlterMundi/daimon-memory-kit. The shared skill is
 `daimon-memory-kit`; use `dmk` and `dmk_recall` for new integrations.
 
+Use DMK names in new user-facing documentation, install commands and tool
+selection. Keep the legacy CLI, MCP alias, environment and plugin configuration
+compatible through the first public preview and at least its next two releases.
+Review observed receiving use before proposing the removal of any entry point.
+Versioned schemas, archived data and signed identifiers retain their existing
+meaning and spelling across that window.
+
 Compatibility identifiers remain deliberate: `hmk`, `HMK_*`, `hmk-memory`,
 `hmk_recall`, versioned `hmk.*` schemas, existing service names, immutable release
 paths and source bindings. They do not create a parallel memory system. Changing
