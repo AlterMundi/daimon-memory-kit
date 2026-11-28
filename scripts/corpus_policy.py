@@ -63,9 +63,9 @@ def classify_source_kind(file_path: str | Path) -> str:
 
 _SECRET_PATTERNS = [
     # Specific private key types first (before the generic PEM block)
-    (re.compile(r"-----BEGIN OPENSSH PRIVATE KEY-----"), "OpenSSH private key"),
+    (re.compile(r"-----BEGIN OPENSSH PRIVATE KEY-----"), "OpenSSH private key"),  # gitleaks:allow
     (re.compile(r"-----BEGIN EC PRIVATE KEY-----"), "EC private key"),
-    (re.compile(r"-----BEGIN RSA PRIVATE KEY-----"), "RSA private key"),
+    (re.compile(r"-----BEGIN RSA PRIVATE KEY-----"), "RSA private key"),  # gitleaks:allow
     (re.compile(r"-----BEGIN DSA PRIVATE KEY-----"), "DSA private key"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "private key block (PEM)"),
     (re.compile(r"AKIA[0-9A-Z]{16}"), "AWS access key (AKIA...)"),
