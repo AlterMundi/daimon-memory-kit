@@ -57,7 +57,8 @@ path. Installing a reader does not enable capture or native Codex learning.
 
 **Daimon Matrix:** signed personal-memory events keep their Matrix authority;
 DMK can maintain attributed retrieval views. Native DMK records remain distinct.
-[Ownership](docs/memory-ownership-contract.md) · [Matrix adapter](docs/daimon-projection.md).
+[Ownership](docs/memory-ownership-contract.md) · [Matrix adapter](docs/daimon-projection.md) ·
+[One-file export and receive](docs/portable-memory.md).
 
 ## Components
 
