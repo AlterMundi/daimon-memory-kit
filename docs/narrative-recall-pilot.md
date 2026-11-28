@@ -203,8 +203,8 @@ follow from invoking this pilot.
 The complete v7 diagnostic compared all twenty-two questions in both arms but
 did not qualify natural narration. Operational acceptance and correct retrieval
 did not prevent participant, chronology and outcome errors. See the
-[preserved diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-narrative-diagnostic.md).
-The [completed v8 diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-narrative-atomic-diagnostic.md)
+[preserved diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-narrative-diagnostic.md).
+The [completed v8 diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-narrative-atomic-diagnostic.md)
 adds outside review of all complete claims and individual answer requirements.
 It exposes both faithful paraphrases rejected for literal differences and copied
 peer speech accepted with changed autobiographical ownership. It also records
@@ -217,12 +217,12 @@ provider tokens. That establishes acceptance of that request and sample output,
 not universal schema enforcement or narrative quality. The probe and its cost
 are separate from formation, recall and hidden-rubric grading.
 
-[Alternative receiving probes](../research/agent-memory-2026-10-06/pilots/receiving-model-probes/README.md)
+[Alternative receiving probes](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/receiving-model-probes/README.md)
 record Ultra's temporary overload, explicit-budget incompatibility and a
 schema-shaped HTTP 200 response that nevertheless lost the supplied quotation.
 No receiving-quality advantage is established by those capability probes.
 
-The [blind receiving preparation](../research/agent-memory-2026-10-06/pilots/2026-10-07-blind-receiving-preparation.md)
+The [blind receiving preparation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-blind-receiving-preparation.md)
 freezes all 44 corrected-reader packets from unqueried original formation and
 replays only prior question-derived plans. Its finite file exchange prepares
 fresh-context requests and preserves externally observed responses without
@@ -230,7 +230,7 @@ dispatching a model or reading a rubric in the receiving process. This enables
 a controlled narrative comparison on identical actual evidence; it does not
 qualify a new model's planner, provide a native dispatcher or establish recall.
 
-The [receiving API diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-receiving-api-diagnostic.md)
+The [receiving API diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-receiving-api-diagnostic.md)
 isolates an observed Ultra provider-schema failure and supplies a finite direct
 text-only dispatcher with unchanged local criteria. Its actual baseline candidate
 still has narrative gaps; review timed out and its explicit retry returned 503.
@@ -268,7 +268,7 @@ can be consumed again with zero additional calls. Failed/unresolved attempts
 are preserved and cannot be repeated implicitly. Native roles must match the
 frozen phase; no private instructions, tools or native memory enter a receiver.
 
-The [single capture preflight](../research/agent-memory-2026-10-06/pilots/receiving-api-evidence/pipeline-client-preflight/costs.json)
+The [single capture preflight](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/receiving-api-evidence/pipeline-client-preflight/costs.json)
 omitted fictional temporary build bookkeeping: one low-effort Flash call, 834
 tokens and 3.16 seconds. This verifies transport and that example's omission,
 not full selection, narrative or stage-two quality. Embeddings stay unchanged.
@@ -310,4 +310,4 @@ occurrence-date precision and outside adjudication remain required. Metadata is
 not proof of a statement's meaning. It must exactly match supplied sources.
 The option changes the procedure fingerprint, so older checkpoints cannot be
 silently adopted. It is experimental and disabled by default. See the
-[observed rejection and bounded correction](../research/agent-memory-2026-10-06/pilots/2026-10-08-citation-receipts-without-forced-stories.md).
+[observed rejection and bounded correction](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-citation-receipts-without-forced-stories.md).

@@ -6,7 +6,7 @@ following the human-directed exchange of the current Nexus and HMK explorations.
 The Project owns the shared direction; this note owns HMK's continuation.
 It records a converged proposal, not a completed feature or production activation.
 
-Qualification update, 2026-10-12: the [bounded actual-exchange qualification](../research/agent-memory-2026-10-06/pilots/2026-10-12-revisit-understanding-qualification.md)
+Qualification update, 2026-10-12: the [bounded actual-exchange qualification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-12-revisit-understanding-qualification.md)
 now demonstrates the selected meaning through existing APIs and two isolated
 receiving answers. It preserves prior understanding, correction/history, replay
 and a distinct interpretation awaiting support review. Explicit links and bounded
@@ -40,7 +40,7 @@ rewriting another participant's account.
 
 Reuse qualified stages 1–4, the bounded native Codex cycle and the persistent
 receiver/coordinator. Do not repeat valid consolidation or resume old queues.
-The [cross-harness research](../research/agent-memory-2026-10-06/2026-10-12-harness-portability.md)
+The [cross-harness research](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/2026-10-12-harness-portability.md)
 remains useful evidence; its generic cross-harness return test and new-provider
 diagnostic are no longer the immediate proposed continuation merely because
 they were published earlier.

@@ -116,7 +116,7 @@ def test_should_block_protected_parent_directory(path):
 
 
 def test_scan_private_key_block():
-    text = "some content\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpA...\n-----END RSA PRIVATE KEY-----\nmore content"
+    text = "some content\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpA...\n-----END RSA PRIVATE KEY-----\nmore content"  # gitleaks:allow
     reason = corpus_policy.scan_content_for_secrets(text)
     assert reason is not None
     assert "private key" in reason
@@ -166,7 +166,7 @@ def test_short_clean_content_passes():
     "text",
     [
         "xoxb-abcdefghijklmno",
-        "sk_live_abcdefghijklmnop",
+        "sk_live_abcdefghijklmnop",  # gitleaks:allow
         "AIzaABCDEFGHIJKLMNOPQRST",
         "glpat-abcdefghijklmnop",
         "npm_abcdefghijklmnopqrst",

@@ -4,7 +4,7 @@ Reviewed on 2026-10-07. This first comparison reads seven selected documents fro
 four authorized research collections, plus mounted system documentation and
 selected serving/index configuration. It adds source evidence to the existing
 [durable-recall plan](durable-recall-plan.md). It does not replace the closed
-[October investigation](../research/agent-memory-2026-10-06/README.md).
+[October investigation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/README.md).
 
 ## Source access, dates and editorial status
 

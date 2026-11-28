@@ -110,8 +110,8 @@ existing private profiles/selectors and all pending work. The change leaves the
 producer/model implementation fingerprints intact; do not reset navigation or
 resume old experiments to exercise the backup path. Verify a real baseline and
 restore, unchanged canonical records, the ordinary/critical routing and observer
-publication on each current receiver. Eko is native on MEDUSA; its disabled source
-container is not an update target.
+publication on each current receiver. Select each active receiver through its
+maintained deployment binding.
 
 Keep obsolete per-write guidance out of actually loaded instructions and shared
 skills. Roll controls back together using a compatible retained implementation;

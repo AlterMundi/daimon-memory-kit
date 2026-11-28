@@ -207,7 +207,7 @@ def test_secret_in_rendered_title_fails_closed(tmp_path):
     policy = tmp_path / "policy.json"
     create_database(
         database,
-        title="glpat-abcdefghijklmnopqrstuvwxyz",
+        title="glpat-abcdefghijklmnopqrstuvwxyz",  # gitleaks:allow
         raw="The body itself is clean.",
     )
     write_policy(policy)

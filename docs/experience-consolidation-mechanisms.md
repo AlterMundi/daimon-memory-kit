@@ -75,7 +75,7 @@ be regenerated differently by a future model.
 
 ## Systems working in this direction
 
-The [completed consolidation report](../research/agent-memory-2026-10-06/agent_reports/01_consolidation.md)
+The [completed consolidation report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/agent_reports/01_consolidation.md)
 already pins Anthropic dreaming, Letta sleep-time/MemFS, LangMem, LightMem and
 Honcho. Its primary citations, metrics and limits remain available. In particular,
 LightMem includes configurations where offline updating reduced answer accuracy;

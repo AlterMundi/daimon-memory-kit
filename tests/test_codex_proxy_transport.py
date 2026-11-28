@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 
 def test_fragmented_message_ping_and_masked_client_request():
-    path = Path(__file__).resolve().parents[1] / 'research/agent-memory-2026-10-06/pilots/codex_proxy_transport.py'
+    path = Path(__file__).resolve().parents[1] / 'tests/qualification/pilots/codex_proxy_transport.py'
     spec = importlib.util.spec_from_file_location('probe_proxy', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

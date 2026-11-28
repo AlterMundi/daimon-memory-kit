@@ -209,7 +209,7 @@ memoryctl, the hmk-memory provider, or the dialogue-handoff plugin.
 
 - `scripts/full_backup.sh` moved to `examples/full_backup.example.sh`. It
   is the author's personal multi-agent backup with hardcoded
-  `/home/onairam/...` paths and was misleading at the top level of a
+  `/home/user/...` paths and was misleading at the top level of a
   shareable repo. A disclaimer header is prepended; the body is verbatim.
 - `requirements.txt` split into core (informational, no third-party deps —
   the kit's core uses only Python stdlib + SQLite) and a new
@@ -449,7 +449,7 @@ Legacy tiered knobs (`_BUDGET_CHARS`, `_TIER*_CHARS`, `_TIER3_STRIDE`) remain bu
 - **Repositioning**: the kit is now a scaffold for a self-contained Hermes agent, not just a memory workspace. A bootstrapped workspace includes `hermes-home/` (config, SOUL, memories, sessions, plugins, skills) alongside the existing `agent-memory/` and `wiki/`.
 - **`bootstrap_workspace.py` renamed to `bootstrap_agent.py`**. The old name is kept as a deprecation shim that delegates to the new entry point. Shim may be removed in v4.
 - **Canonical memory-root env var is `HMK_AGENT_MEMORY_BASE`**. `HMK_BASE_DIR` and `AGENT_MEMORY_BASE` still work as legacy fallbacks in the cascade.
-- **No more hardcoded path fallbacks**. `memoryctl.py`, `continuityctl.py`, and the `dialogue-handoff` plugin now hard-fail (exit 2 for scripts, disable-plugin for the hook) when required env vars are unset, rather than silently defaulting to `/home/onairam/agent-memory` or the repo's own `agent-memory/`. This prevents one misconfigured agent from writing over another's state.
+- **No more hardcoded path fallbacks**. `memoryctl.py`, `continuityctl.py`, and the `dialogue-handoff` plugin now hard-fail (exit 2 for scripts, disable-plugin for the hook) when required env vars are unset, rather than silently defaulting to `/home/user/agent-memory` or the repo's own `agent-memory/`. This prevents one misconfigured agent from writing over another's state.
 - **`.env.template` replaces `.env.example`**. `.env.example` is kept as a symlink for one release.
 - **`dialogue-handoff` plugin bumped to v3.0**. Requires `HMK_AGENT_MEMORY_BASE` (or direct `HMK_DIALOGUE_HANDOFF_PATH` / `HMK_ALWAYS_CONTEXT_PATH`) and `HMK_HERMES_HOME` (or `HMK_SESSIONS_DIR`). If unresolved, it logs an error and becomes a no-op.
 - **Agent name regex**: `bootstrap_agent.py` validates names against `^[a-z0-9][a-z0-9-]*$`. Lowercase alphanumeric plus dash, first char not a dash. Mismatched names fail the bootstrap.
@@ -464,7 +464,7 @@ Legacy tiered knobs (`_BUDGET_CHARS`, `_TIER*_CHARS`, `_TIER3_STRIDE`) remain bu
 
 ### Removed
 
-- Default fallback paths in memoryctl, continuityctl, and dialogue-handoff. Any code path that previously fell back to `/home/onairam/agent-memory` or `$HOME/.hermes` now errors out explicitly.
+- Default fallback paths in memoryctl, continuityctl, and dialogue-handoff. Any code path that previously fell back to `/home/user/agent-memory` or `$HOME/.hermes` now errors out explicitly.
 
 ### Notes for the reference deployment
 

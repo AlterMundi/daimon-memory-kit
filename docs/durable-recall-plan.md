@@ -11,22 +11,22 @@ Current bounded receiving maintenance, 2026-10-17: [operational repairs and real
 
 Current authorized goal, 2026-10-14: [integrate operational memory](integrated-memory-plan.md) under [HMK #113](https://github.com/nicoechaniz/hermes-memory-kit/issues/113). Selected capture, daily finite processing, hybrid recall and Alerts receiving are deployed on CompAII, Eko and Oliva. PR #118 is adopted; real selected capture gaps and three contaminated records are repaired with originals preserved. Verified exclusions and atomic first-intent identity are adopted through Alerts PRs #2/#4. Two historical Oliva attempts remain unidentified; closure awaits the human decision or independent operation evidence; see the integrated plan and runtime receipt. Reuse all previous qualification. Native Codex memory remains disabled. Earlier entries below preserve their historical scope.
 
-Current portable-producer closure, 2026-10-13: [the isolated stock-Codex → HMK producer is qualified](../research/agent-memory-2026-10-06/pilots/2026-10-13-portable-producer-qualification.md), following [#12](https://github.com/nicoechaniz/hermes-memory-kit/issues/12) under #11. Reuse official proxy/lifecycle capture, the finite resumable worker, automatic source-block selection, exact retained provenance/history, the six-case closing formation run and five fresh source-free receivers. [Invocation and recovery](portable-producer.md) distinguish pending inputs, explicit reprepare, uncertain-commit replay and configuration rollback preserving later learning. Native memory remains disabled; production CompAII/Eko/Oliva is unchanged. **Next:** separately scope a limited real-source adoption and the owning launcher's cadence/retention; do not install hooks or resume old queues from this completion. Large-corpus scale, unattended scheduling and full native-feature equivalence remain unqualified.
+Current portable-producer closure, 2026-10-13: [the isolated stock-Codex → HMK producer is qualified](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-13-portable-producer-qualification.md), following [#12](https://github.com/nicoechaniz/hermes-memory-kit/issues/12) under #11. Reuse official proxy/lifecycle capture, the finite resumable worker, automatic source-block selection, exact retained provenance/history, the six-case closing formation run and five fresh source-free receivers. [Invocation and recovery](portable-producer.md) distinguish pending inputs, explicit reprepare, uncertain-commit replay and configuration rollback preserving later learning. Native memory remains disabled; production CompAII/Eko/Oliva is unchanged. **Next:** separately scope a limited real-source adoption and the owning launcher's cadence/retention; do not install hooks or resume old queues from this completion. Large-corpus scale, unattended scheduling and full native-feature equivalence remain unqualified.
 
 The entries below preserve earlier continuations and evidence; this closure is the current one.
 
-Current portable-producer delivery, 2026-10-13: [stock lifecycle hooks are now observed through App Server and the Telecodex-compatible native proxy](../research/agent-memory-2026-10-06/pilots/2026-10-13-stock-codex-hook-diagnostic.md). [Issue #12](https://github.com/nicoechaniz/hermes-memory-kit/issues/12) owns the active isolated trial under #11. Stop, tool results, compaction, interruption, archive and restart/resume are evidenced with native memory disabled. This replaces the next proposed fork-based coordinator as the current direction; the earlier native delivery stays valid. Next: durable delta/payload intake, efficient finite processing and automatic selection through existing HMK APIs, then source-free recall and fault qualification. Input ordering and observed hook latency require explicit handling. No production changes or complete-producer claim.
+Current portable-producer delivery, 2026-10-13: [stock lifecycle hooks are now observed through App Server and the Telecodex-compatible native proxy](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-13-stock-codex-hook-diagnostic.md). [Issue #12](https://github.com/nicoechaniz/hermes-memory-kit/issues/12) owns the active isolated trial under #11. Stop, tool results, compaction, interruption, archive and restart/resume are evidenced with native memory disabled. This replaces the next proposed fork-based coordinator as the current direction; the earlier native delivery stays valid. Next: durable delta/payload intake, efficient finite processing and automatic selection through existing HMK APIs, then source-free recall and fault qualification. Input ordering and observed hook latency require explicit handling. No production changes or complete-producer claim.
 
-Current native-producer delivery, 2026-10-13: [the bounded native-to-HMK handoff is qualified](../research/agent-memory-2026-10-06/pilots/2026-10-13-native-candidate-delivery.md). Reuse the four-case V1/V2 quality gate and the compiled two-case delivery: immutable originals, interrupted intake/replay, explicit correction/history, novel-only selection, restart/configuration rollback and source-free conversational recall passed. Selection used existing APIs under explicit evaluator control; no automatic selector or production rollout is claimed. The next optional delivery is a bounded owner-approved selection policy and explicit coordinator, with archive lifecycle and current official Codex integration addressed before separately authorized real-source adoption. Production CompAII/Eko/Oliva remains unchanged; native generation stays off.
+Current native-producer delivery, 2026-10-13: [the bounded native-to-HMK handoff is qualified](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-13-native-candidate-delivery.md). Reuse the four-case V1/V2 quality gate and the compiled two-case delivery: immutable originals, interrupted intake/replay, explicit correction/history, novel-only selection, restart/configuration rollback and source-free conversational recall passed. Selection used existing APIs under explicit evaluator control; no automatic selector or production rollout is claimed. The next optional delivery is a bounded owner-approved selection policy and explicit coordinator, with archive lifecycle and current official Codex integration addressed before separately authorized real-source adoption. Production CompAII/Eko/Oliva remains unchanged; native generation stays off.
 
-Current delivery, 2026-10-12: [contextual HMK recall is adopted](../research/agent-memory-2026-10-06/pilots/2026-10-12-live-mcp-adoption.md)
+Current delivery, 2026-10-12: [contextual HMK recall is adopted](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-12-live-mcp-adoption.md)
 for CompAII, Eko and Oliva through native MCP over their own live pools. All three
 used it in ordinary native questions; later records and Eko's two stores remain
 accessible. Backups, unchanged databases and rollback on copies are verified.
 Codex's separate native memory store and learner remain disabled. This route is
 bounded lexical retrieval; existing manual hybrid retrieval and curation remain.
 
-Reuse the earlier [isolated deep-recall qualification](../research/agent-memory-2026-10-06/pilots/2026-10-12-codex-deep-recall.md)
+Reuse the earlier [isolated deep-recall qualification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-12-codex-deep-recall.md)
 and all stage evidence. See the [current continuation](codex-hmk-provider-plan.md)
 and HMK #11: investigate a demonstrated everyday retrieval/capture gap next,
 without reopening valid comparisons or Telecodex's separate `/merge` work.
@@ -53,10 +53,10 @@ against this use, including preservation, metadata, capture, retrieval,
 workspace lifecycle and source authority. Its disposable diagnostics establish
 concrete gaps beyond the selection policy.
 
-The [2026-10-06 agent-memory investigation](../research/agent-memory-2026-10-06/README.md)
+The [2026-10-06 agent-memory investigation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/README.md)
 adds five primary-source research lanes on consolidation, retrieval, experience,
-evaluation and evolution options. Its [synthesis](../research/agent-memory-2026-10-06/SYNTHESIS.md)
-and [cross-report](../research/agent-memory-2026-10-06/CROSS_REPORT.md) support the
+evaluation and evolution options. Its [synthesis](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/SYNTHESIS.md)
+and [cross-report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/CROSS_REPORT.md) support the
 work sequence below. Competing systems were not deployed or benchmarked; this
 evidence does not establish a necessary wholesale replacement.
 
@@ -99,7 +99,7 @@ harness can use a versioned projection into its native memory. Preserve exact
 contents and history with accepted Matrix lanes; existing HMK-native records are
 not silently admitted. Separate body of origin, applicability and current body
 capabilities. Keep clearly temporary context outside durable chapters.
-The [bounded native cycle](../research/agent-memory-2026-10-06/pilots/2026-10-11-native-projection-cycle.md)
+The [bounded native cycle](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-11-native-projection-cycle.md)
 now qualifies real canonical → Codex projection → new learning → canonical
 incorporation → rebuilt projection behavior with fictional sources. Stage 5's
 bounded exit is complete, with owning checks and merged deliveries. A complete
@@ -135,7 +135,7 @@ it: the isolated startup guard uses advertised Sol 5.6 low, separate from the
 installed Sol 6.1 comparison. Production memory remains manual; no hooks, timers,
 old queues or consolidation reruns follow from this bounded result.
 
-Peer adoption continuation, 2026-10-09: [Eko/Oliva rollout](../research/agent-memory-2026-10-06/pilots/2026-10-09-eko-oliva-hmk-adoption.md)
+Peer adoption continuation, 2026-10-09: [Eko/Oliva rollout](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-09-eko-oliva-hmk-adoption.md)
 records actual code/skill adoption, healthy semantic retrieval and bounded native
 receiving conversations in both existing hosted bodies. Eko’s preserved embedding
 space remains unchanged. Oliva’s retired NVIDIA model is replaced by a separately
@@ -147,7 +147,7 @@ migration/cross-host reconciliation remains with Matrix #263. Native-memory
 coexistence remains a separately authorized later pilot; native memory stays off.
 
 Stage-four exit, 2026-10-09: the
-[receiving-continuity qualification](../research/agent-memory-2026-10-06/pilots/2026-10-09-stage-four-receiving-qualification.md)
+[receiving-continuity qualification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-09-stage-four-receiving-qualification.md)
 completes the roadmap’s fictional receiving conversations and bounded actual-life
 check on the existing authorized deployment. Initial omissions and one unsupported
 year remain preserved; separate follow-up coverage and a general skill correction
@@ -159,7 +159,7 @@ authorized stage-five native coexistence pilot under HMK #11. Native memory rema
 off; no hooks, timers, autonomous attention, reconsolidation or old queues run.
 
 Stage-three exit, 2026-10-09: the
-[portable-preservation qualification](../research/agent-memory-2026-10-06/pilots/2026-10-08-stage-three-preservation-qualification.md)
+[portable-preservation qualification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-stage-three-preservation-qualification.md)
 is complete for the fictional procedure: source-free full history/content,
 unknown values, native originals/IDs/links, correction/retraction reconstruction,
 repair/replay, bounded recall and snapshot rollback pass. Existing archive v1
@@ -169,7 +169,7 @@ is independently reviewed, merged and adopted on ordinary main
 `e7c5d54c1979d0854a3b0195124a11f3a76f75e2`, with 76 archive and 41 exact-version
 HMK tests passing in relevant CI. The path-write defect and CI corrections retain
 their original failed evidence. Main verification and backup/rollback are in the
-[adoption receipt](../research/agent-memory-2026-10-06/pilots/stage-three-preservation-v1/adoption-2026-10-09/adoption.json).
+[adoption receipt](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stage-three-preservation-v1/adoption-2026-10-09/adoption.json).
 Next executable stage under a later goal: stage-four actual receiving-harness
 continuity through Matrix #263; select one authorized body and test authority
 acceptance plus conversation without original sessions. Native coexistence stays
@@ -178,9 +178,9 @@ autonomous attention was needed; do not reconsolidate or resume old queues.
 
 Current continuation, 2026-10-08: natural narration and stage two are qualified
 for the finite fictional corpus under the current reader-authority procedure.
-The [original closing](../research/agent-memory-2026-10-06/pilots/2026-10-08-reader-authority-closing-qualification.md)
+The [original closing](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-reader-authority-closing-qualification.md)
 passes both arms (44 answers, 583 clauses, 102 positive requirements). The
-[per-transformation closing](../research/agent-memory-2026-10-06/pilots/2026-10-08-stage-two-recall-qualification.md)
+[per-transformation closing](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-stage-two-recall-qualification.md)
 passes 123 actual cold receiving answers, 1,813 clauses and 304 requirements,
 plus 22 replay references supported by exact state/condition equality. All three
 organization passes, literal correction, replay and dependent reconciliation
@@ -188,7 +188,7 @@ remain preserved, with originals/history and verified backup/restore. This
 continuation reuses valid formation/organization; it does not repeat them.
 Selection, retrieval/indexing, narrative fidelity, preservation and costs stay
 separate, including a preserved timeout and one exact retry. The
-[observed cost note](../research/agent-memory-2026-10-06/pilots/2026-10-08-observed-costs-and-daily-consolidation.md)
+[observed cost note](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-observed-costs-and-daily-consolidation.md)
 separates qualification from a small daily-delta organization estimate and native
 subscription usage from API equivalents. Installed native scripts remain
 byte-identical; no live corpus/runtime migration is required. Historical failures
@@ -202,32 +202,32 @@ Earlier preserved evidence and superseded continuations: all three organization
 passes, exact eighteen-input
 capture replay, literal source correction and direct/transitive reconciliation
 are applied with native replay, original/history preservation and backup/restore
-verified. The [assertion-verification correction](../research/agent-memory-2026-10-06/pilots/2026-10-08-assertion-verification-diagnostic.md)
+verified. The [assertion-verification correction](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-assertion-verification-diagnostic.md)
 now preserves two faithful fixed-packet controls and detects five introduced
 semantic/capability errors. It types support per assertion and distinguishes
 direct conversation from indirect report without rewriting source text or
-faithful prose. [Three unused fictional receiving cases](../research/agent-memory-2026-10-06/pilots/2026-10-08-unused-narrative-holdouts.md)
-now pass outside assessment of 39 claims and 15 positive requirements. The [complete closing comparison](../research/agent-memory-2026-10-06/pilots/2026-10-08-closing-narrative-qualification.md)
+faithful prose. [Three unused fictional receiving cases](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-unused-narrative-holdouts.md)
+now pass outside assessment of 39 claims and 15 positive requirements. The [complete closing comparison](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-closing-narrative-qualification.md)
 now passes both arms: 44 delivered answers, 581 outside-assessed claims and all
 102 positive requirements. Its explicit runner-only transition preserves the
 saved checkpoints and budgets; no receiving prompt or model changes. Substantial
 review/revision cost remains measured separately. The outstanding
 per-transformation recall assessment follows this qualified comparison. A
-[bounded receipt-context correction](../research/agent-memory-2026-10-06/pilots/2026-10-08-citation-receipts-without-forced-stories.md)
+[bounded receipt-context correction](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-citation-receipts-without-forced-stories.md)
 now addresses a stage-two receiving rejection: redundant proof forced unrelated
 receipt dates into prose and a later revision introduced ownership drift. Native
 review caught it, but did not deliver the answer. Original receipt context can
 preserve those dates without forcing another story; the same-package diagnostic
 passes twenty claims with zero new model calls and one fewer revision/review pair.
-[Complete receiving requalification](../research/agent-memory-2026-10-06/pilots/2026-10-08-receipt-context-closing-requalification.md)
+[Complete receiving requalification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-receipt-context-closing-requalification.md)
 now passes all 44 identical closing packages, 579 claims and all 102 positive
 requirements with zero new model/embedding calls. Finish snapshot recall under
 this qualified recorded option. Stopped queues remain stopped.
 Do not resume the old queues or repeat
 valid consolidations. Stage two remains open. The
-[actual preservation/reconciliation report](../research/agent-memory-2026-10-06/pilots/2026-10-08-three-pass-preservation-and-reconciliation.md)
+[actual preservation/reconciliation report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-three-pass-preservation-and-reconciliation.md)
 records source currency/refusals, projection reduction, storage growth and separate
-organization costs. The [completed V5 assessment and bounded continuation](../research/agent-memory-2026-10-06/pilots/2026-10-08-v5-failure-and-bounded-continuation.md)
+organization costs. The [completed V5 assessment and bounded continuation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-v5-failure-and-bounded-continuation.md)
 cover all 44 answers and 571 claims. Both arms meet all candidate positive
 requirements, but four support/basis errors and one actual change of meaning
 prevent qualification. Native revision introduced the changed meaning and native
@@ -243,12 +243,12 @@ required per-transformation receiving gates, reusing eligible exact evidence.
 If it fails again, document the limit and make a component decision rather than
 repeating broad prompt adjustments. Earlier diagnostics and pending work remain
 preserved. The
-[complete V4 diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-08-complete-v4-receiving-diagnostic.md)
+[complete V4 diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-complete-v4-receiving-diagnostic.md)
 retains all 597 assessed claims: no invented final fact, but three support/basis
 failures and one omitted shared-participation requirement keep it unqualified.
 Receiving costs are separated from organization calls sharing its transport.
 The
-[revision headroom diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-08-narrative-revision-headroom.md)
+[revision headroom diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-narrative-revision-headroom.md)
 records the final guidance and its observed trigger. Stage two is not complete.
 
 The human selected HMK as the current durable store while preserving an
@@ -276,10 +276,10 @@ decide what deserves retention.
 | 6. Roll out qualified integration | The smallest supported receiving configuration, shared guidance, observed receipts and a tested rollback | Published changes are adopted and verified in each selected body; quality/cost and remaining limitations are visible; no unsupported event coverage or automatic cross-being pooling is claimed | Owning implementation PRs linked from #11/#12/#13 and Matrix #263 |
 
 Stage 1 is complete with the scope and evidence recorded in the
-[qualification report](../research/agent-memory-2026-10-06/pilots/2026-10-07-stage-one-qualification.md).
+[qualification report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-stage-one-qualification.md).
 That delivery qualified exact attributed support; it did not establish free-form
-narrative fidelity. The subsequent [natural-narrative closing](../research/agent-memory-2026-10-06/pilots/2026-10-08-reader-authority-closing-qualification.md)
-and [stage-two receiving closure](../research/agent-memory-2026-10-06/pilots/2026-10-08-stage-two-recall-qualification.md)
+narrative fidelity. The subsequent [natural-narrative closing](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-reader-authority-closing-qualification.md)
+and [stage-two receiving closure](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-stage-two-recall-qualification.md)
 now satisfy those finite fictional gates. The expanded fictional contract
 has eighteen capture cases, twenty-two questions, sixty essential checks and
 fifty-one answer requirements, including four new cases. Both policy arms use
@@ -288,7 +288,7 @@ The [natural recall procedure](narrative-recall-pilot.md) preserves failed
 diagnostics separately from qualification. Stage 2 can reuse the shipped finite
 capture/consolidation APIs, including per-account support sets and transitive
 source currency; passing their unit tests does not satisfy stage-two exit criteria.
-The [completed atomic-review diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-narrative-atomic-diagnostic.md)
+The [completed atomic-review diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-narrative-atomic-diagnostic.md)
 preserves both 22-question arms, outside claim/requirement grading and separated
 costs. It failed: copied source words can change the speaker, while faithful
 paraphrases can be wrongly rejected. The receiving procedure now preserves
@@ -296,13 +296,13 @@ unfinished phases, saved responses and repair/revision budgets across resumption
 historical diagnostics retain their original procedure. The exact continuation
 is a comparable stronger receiving-model trial, with formation and receiving
 configuration separated. No stage-two pass is claimed.
-The [blind receiving preparation](../research/agent-memory-2026-10-06/pilots/2026-10-07-blind-receiving-preparation.md)
+The [blind receiving preparation](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-blind-receiving-preparation.md)
 now supplies 44 fixed corrected-reader packets from unqueried original formation
 and a finite external-response transport. Its first Sol request is prepared,
 with zero external chat dispatches. The next action is receiving-setup selection
 and actual fresh-context acceptance, then the complete independently graded
 narrative comparison. Preparation is not narrative or stage-two qualification.
-The [actual Ultra API diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-receiving-api-diagnostic.md)
+The [actual Ultra API diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-receiving-api-diagnostic.md)
 now separates provider-format compatibility from narrative quality: a matched
 plain-text probe preserved the quote, but the first real candidate still has
 temporal/provenance gaps and its saved review failed by timeout then 503. There
@@ -314,7 +314,7 @@ DeepSeek, Qwen, OpenAI, Google, Nous and specialist retrieval providers. Select
 and qualify each processing role independently; preserve local history and
 parallel embedding indexes. This research is not a resumption, completed model
 benchmark or replacement of the narrative and stage-two exit criteria.
-The separately authorized [DeepSeek Flash low diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-deepseek-generation-diagnostic.md)
+The separately authorized [DeepSeek Flash low diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-deepseek-generation-diagnostic.md)
 returned eight fictional first generations with unchanged frozen retrieval.
 All positive requirements were met, but three unsupported clauses and one
 source-date omission keep qualification open. No reviewer or consolidation pass
@@ -333,7 +333,7 @@ only for its recorded scope and conditions.
 Sol 6.1 low remains an explicitly requested bounded comparator when the expected
 consumption warrants it. Compare identical packets and count review/retry costs;
 do not infer a native OpenAI API credential from Codex subscription access.
-The [actual Sol-low comparator](../research/agent-memory-2026-10-06/pilots/2026-10-07-flash-sol-comparison.md)
+The [actual Sol-low comparator](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-flash-sol-comparison.md)
 now preserves eight identical-message generations through the authorized Nous
 API, outside grading and costs. It has omissions and unsupported gender clauses;
 no full reviewed configuration is qualified. Continue the complete Flash run,
@@ -344,7 +344,7 @@ directly, not Nous. The observed Nous diagnostic remains historical evidence of
 that route only. Its reported price cannot establish native Codex consumption
 or qualify the native route. Tool-free setup inspection alone is not a model
 trial. The subsequently requested
-[native Codex comparison](../research/agent-memory-2026-10-06/pilots/2026-10-07-flash-native-codex-comparison.md)
+[native Codex comparison](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-flash-native-codex-comparison.md)
 now retains all 44 clean initial responses from both routes, every claim/requirement
 assessment and separate costs. The earlier native batch that loaded global
 AGENTS is excluded and preserved with its consumption. Both clean routes fully
@@ -354,7 +354,7 @@ The human provisionally selected DeepSeek Flash and asked to advance the HMK
 work, checking whether a stronger narrator actually improves the system.
 The unchanged-formation Flash receiving comparison is in progress; its model
 review still needs independent grading. A separately bounded
-[first-generation diagnostic](../research/agent-memory-2026-10-06/pilots/receiving_generation_diagnostic.py)
+[first-generation diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/receiving_generation_diagnostic.py)
 completed all 44 questions, retaining exact-input reuse and every dispatch cost.
 It separates narrator failures from reviewer format/semantic failures without
 claiming reviewed or stage-two qualification. The full reviewed Flash comparison
@@ -372,18 +372,18 @@ all assertion/requirement checks and raw responses separate from exact source
 quotation materialization. A non-thinking reviewer smoke failed; low-effort Flash
 narration/review remains the selected complete-trial candidate. Complete outside
 grading and all three consolidation passes remain pending.
-The [native review-role diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-07-native-review-role-diagnostic.md)
+The [native review-role diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-native-review-role-diagnostic.md)
 now compares four identical fictional candidates against Flash low. Native Sol
 low returns valid passage review and catches real attribution changes, but still
 needs relevance adjudication; it is not full narrative qualification. Native
 review/repair transport preserves explicit task turns without loading history.
 Qwen is deferred under the current quota constraint.
-The [complete Flash passage comparison](../research/agent-memory-2026-10-06/pilots/2026-10-07-flash-passage-comparison.md)
+The [complete Flash passage comparison](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-flash-passage-comparison.md)
 now finishes all 44 questions: 669 claims assessed, three unsupported clauses,
 one partial positive requirement and ten operational rejections. It fails
 qualification. The next frozen candidate keeps Flash initial narration and uses
 native Codex Sol low for review/corrections; all roles, budgets and raw responses
-remain explicit. The [completed mixed-role comparison](../research/agent-memory-2026-10-06/pilots/2026-10-07-flash-native-reviewed-comparison.md)
+remain explicit. The [completed mixed-role comparison](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-flash-native-reviewed-comparison.md)
 now covers both 22-question arms and all 571 claims. Proposed formation meets all
 51 positive requirements without unsupported clauses; the control still has four
 unsupported human-group participation clauses accepted by automatic review. This
@@ -660,7 +660,7 @@ that force the loss of meaningful people, projects or irreplaceable episodes.
 
 ### Fresh formation/navigation trial
 
-The [fresh pipeline report](../research/agent-memory-2026-10-06/pilots/2026-10-07-fresh-pipeline-navigation.md)
+The [fresh pipeline report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-fresh-pipeline-navigation.md)
 preserves a failed full-formation Flash/native-Sol attempt separately from the
 qualified frozen-packet receiving comparison. Selection retains 120/120 essentials
 across arms with no mechanical noise. The proposed narrator misses a stored
@@ -674,13 +674,13 @@ formation, unchanged embeddings and fresh receiving conditions. Only after it
 qualifies, apply the finite organization helper for three inspected passes,
 replay and source correction/dependent reconciliation; repeat recall each time.
 Qwen quota is currently unavailable and its comparison remains deferred.
-An [optional decoded-source preflight](../research/agent-memory-2026-10-06/pilots/2026-10-08-decoded-source-preflight.md)
+An [optional decoded-source preflight](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-decoded-source-preflight.md)
 conserves full attributed source content while removing redundant encoded copies
 only for complete envelopes. Eleven observed packet checks reduce characters
 by 23.1%; no inference quality or dollar savings are claimed. Its default is off
 and a new equivalent receiving comparison is required before adoption.
 
-The [terminal transport receipt repair](../research/agent-memory-2026-10-06/pilots/2026-10-08-terminal-transport-receipts.md)
+The [terminal transport receipt repair](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-terminal-transport-receipts.md)
 preserves interrupted/incomplete attempts, unknown usage and pending work, and
 reports worker failures as they finish. Historical fresh-v2 control has an ended
 receipt without a recorded exception; its cause remains unassigned until the
@@ -689,7 +689,7 @@ The extended narrative fixture has 60 retained essentials per arm; its qualified
 fresh canon, not an unqualified new capture or the old 48-item report alone,
 is the starting point for stage-two organization.
 
-The [reported-participation clarification](../research/agent-memory-2026-10-06/pilots/2026-10-08-reported-participation-guidance.md)
+The [reported-participation clarification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-reported-participation-guidance.md)
 preserves the remaining accepted human-group ownership error. Fresh-v2 proposed
 recovers the missing method and occurrence precision but is still unqualified.
 A fresh complete equivalent trial adds explicit past-participant/stale-support
@@ -699,8 +699,8 @@ outside-assessed before any stage-two account application.
 
 ### Stage 1 exit evidence and exact continuation
 
-The [stage-one report](../research/agent-memory-2026-10-06/pilots/2026-10-07-stage-one-qualification.md)
-and its [evidence manifest](../research/agent-memory-2026-10-06/pilots/stage-one-evidence/manifest.json)
+The [stage-one report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-stage-one-qualification.md)
+and its [evidence manifest](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/stage-one-evidence/manifest.json)
 supersede the historical partial qualification status below, preserving its
 failures rather than relabelling them as passes. HMK PRs #20–#25 are merged.
 The final mechanical suite passes 211 tests. CLI repairs are adopted at
@@ -725,7 +725,7 @@ All 242 original chapters and canonical values/history remain preserved.
   verified backup/restore/rollback and leave native memory disabled.
 - [x] Stage 2: qualify linked episodes/current accounts/supported understanding
   through three consolidation passes plus replay and dependent corrections; see
-  the [per-transformation closing](../research/agent-memory-2026-10-06/pilots/2026-10-08-stage-two-recall-qualification.md).
+  the [per-transformation closing](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-stage-two-recall-qualification.md).
 
 Stage 2 exit is complete for the qualified fictional procedure. The three-pass
 organization/replay/correction/reconciliation evidence is reused with cold recall
@@ -771,7 +771,7 @@ actual schema command and unchanged original canonical values/integrity were
 observed. Only the two CLI script files changed; no runtime restart was required.
 Mechanical safety is established
 for the covered cases; selected-meaning quality is not. The
-[partial model pilot](../research/agent-memory-2026-10-06/pilots/2026-10-07-model-pilot.md)
+[partial model pilot](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-07-model-pilot.md)
 completed capture for both policy variants but failed the mandatory old-issue
 weak-cue recall, and the proposed policy wrongly omitted a meaningful attempted
 communication. The runner stopped on an invalid model plan; no completed aggregate
@@ -1013,21 +1013,21 @@ seam. It incorporates the existing #11/#12 work and specifies a fictional native
 versus coexistence experiment. This is source-verified integration design;
 capture/consolidation measurements and live activation remain pending.
 
-The [completed upgraded-reader V2 comparison](../research/agent-memory-2026-10-06/pilots/2026-10-08-complete-upgraded-reader-comparison.md) now finishes both 22-question arms. All 102 positive requirements are delivered, and the lost acknowledgment method is recovered, but outside inspection of 582 claims finds one unsupported human-trial ownership clause in the proposed arm. It remains unqualified. The original IncompleteRead and one exact-parameter retry are preserved with separate costs. V3 actor/decoded-evidence qualification is the next action; no stage-two pass is claimed.
+The [completed upgraded-reader V2 comparison](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-complete-upgraded-reader-comparison.md) now finishes both 22-question arms. All 102 positive requirements are delivered, and the lost acknowledgment method is recovered, but outside inspection of 582 claims finds one unsupported human-trial ownership clause in the proposed arm. It remains unqualified. The original IncompleteRead and one exact-parameter retry are preserved with separate costs. V3 actor/decoded-evidence qualification is the next action; no stage-two pass is claimed.
 
-The [completed fresh V3 narration qualification](../research/agent-memory-2026-10-06/pilots/2026-10-08-fresh-narrative-qualification.md) passes for the proposed configuration: 22 accepted answers, all 51 positive requirements, no unsupported final claim. Outside grading covers all 553 final claims across both complete arms; the control retains one false operational rejection (49/51 delivered). Roles are Flash low formation/planning/narration and native OpenAI Codex Sol low review/correction, with unchanged NVIDIA embeddings. Total known receiving consumption is 2,827,093 tokens, with unknown billing and no demonstrated overall saving from decoded envelopes. This qualifies the stage-two experiment, not its outcome. The finite organization contract now preserves the same source-speaker/temporal distinctions. Exact continuation: three real inspected passes, recall after transformations, replay, correction, stale refusal and dependent reconciliation; no live narrator, native memory or autonomous lifecycle is installed.
+The [completed fresh V3 narration qualification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-fresh-narrative-qualification.md) passes for the proposed configuration: 22 accepted answers, all 51 positive requirements, no unsupported final claim. Outside grading covers all 553 final claims across both complete arms; the control retains one false operational rejection (49/51 delivered). Roles are Flash low formation/planning/narration and native OpenAI Codex Sol low review/correction, with unchanged NVIDIA embeddings. Total known receiving consumption is 2,827,093 tokens, with unknown billing and no demonstrated overall saving from decoded envelopes. This qualifies the stage-two experiment, not its outcome. The finite organization contract now preserves the same source-speaker/temporal distinctions. Exact continuation: three real inspected passes, recall after transformations, replay, correction, stale refusal and dependent reconciliation; no live narrator, native memory or autonomous lifecycle is installed.
 
-The [first actual organization diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-08-organization-contract-diagnostic.md) preserves invalid structural keys and summary-only invented years, refused before mutation. One bounded inspected correction is applied with replay/preservation/backup/restore; its cold recall is pending. An unapplied TideAtlas candidate exposes missing organizer body context and repeated event scaffolding. The caller now supplies the fictional binding, and the generic contract clarifies literal keys, summary fidelity, own-role preservation and compact account scope. Continue the bounded TideAtlas correction and all stage-two gates; no full pass or stage-two success is claimed.
+The [first actual organization diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-organization-contract-diagnostic.md) preserves invalid structural keys and summary-only invented years, refused before mutation. One bounded inspected correction is applied with replay/preservation/backup/restore; its cold recall is pending. An unapplied TideAtlas candidate exposes missing organizer body context and repeated event scaffolding. The caller now supplies the fictional binding, and the generic contract clarifies literal keys, summary fidelity, own-role preservation and compact account scope. Continue the bounded TideAtlas correction and all stage-two gates; no full pass or stage-two success is claimed.
 
-The [first completed organization cold-recall diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-08-organization-cold-recall-diagnostic.md) applies three inspected account writes with native replay, backup/restore and original/history preservation. Twelve targeted answers finish; outside inspection covers 223 claims and 34 candidate requirements, with 27 delivered. One invented identity-withholding intention and one incompletely cited chronology survive bounded revisions; a separate control rejection is false. Both chart-handover answers preserve the actual failure. No full pass, compactness saving or stage-two success is established. The generic repair contract now targets the disputed assertion and is fingerprinted; 43 narrative and two organization tests pass. The zero-entry preflight queried the old default/global home; the active Hermes profile has intact DeepSeek credentials. V4 and new-procedure first-write recalls resumed using that profile without credential copies or mutation. Complete these before the remaining three-pass/replay/correction/reconciliation gates; preserve prior qualified V3 and subsequent failures as historical evidence.
+The [first completed organization cold-recall diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-organization-cold-recall-diagnostic.md) applies three inspected account writes with native replay, backup/restore and original/history preservation. Twelve targeted answers finish; outside inspection covers 223 claims and 34 candidate requirements, with 27 delivered. One invented identity-withholding intention and one incompletely cited chronology survive bounded revisions; a separate control rejection is false. Both chart-handover answers preserve the actual failure. No full pass, compactness saving or stage-two success is established. The generic repair contract now targets the disputed assertion and is fingerprinted; 43 narrative and two organization tests pass. The zero-entry preflight queried the old default/global home; the active Hermes profile has intact DeepSeek credentials. V4 and new-procedure first-write recalls resumed using that profile without credential copies or mutation. Complete these before the remaining three-pass/replay/correction/reconciliation gates; preserve prior qualified V3 and subsequent failures as historical evidence.
 
-The [procedural scope diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-08-understanding-scope-diagnostic.md) preserves two unapplied understanding candidates with temporary-body state or unsupported summary negatives. A fourth physical Flash call produces the inspected source-grounded raw account 21/r1; native replay, originals/history and backup/restore pass. All four first-pass writes now exist; full post-pass recall, equivalent V4 and earlier-project new-procedure recalls are running, without a stage-two success claim. Continue their outside grading and second/third passes, replay and correction/reconciliation. Active Hermes credentials were intact; only the initial caller's profile resolution was wrong and has been corrected without credential mutation.
+The [procedural scope diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-understanding-scope-diagnostic.md) preserves two unapplied understanding candidates with temporary-body state or unsupported summary negatives. A fourth physical Flash call produces the inspected source-grounded raw account 21/r1; native replay, originals/history and backup/restore pass. All four first-pass writes now exist; full post-pass recall, equivalent V4 and earlier-project new-procedure recalls are running, without a stage-two success claim. Continue their outside grading and second/third passes, replay and correction/reconciliation. Active Hermes credentials were intact; only the initial caller's profile resolution was wrong and has been corrected without credential mutation.
 
-The [actual operation truncation diagnostic](../research/agent-memory-2026-10-06/pilots/2026-10-08-organization-output-limit-diagnostic.md) retains the length-terminated second-pass Ren review, pending work and known costs. One explicit exact-message retry in a new bounded-output transport produces inspected Ren account 13/r3 with native replay/preservation/restore verified; no narrative limits change. Eleven transport tests pass. Complete the second understanding, third pass and immutable recall/grade queues, then exact capture replay and source correction/reconciliation; final gates remain pending.
+The [actual operation truncation diagnostic](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-08-organization-output-limit-diagnostic.md) retains the length-terminated second-pass Ren review, pending work and known costs. One explicit exact-message retry in a new bounded-output transport produces inspected Ren account 13/r3 with native replay/preservation/restore verified; no narrative limits change. Eleven transport tests pass. Complete the second understanding, third pass and immutable recall/grade queues, then exact capture replay and source correction/reconciliation; final gates remain pending.
 
 ## Stage-six persistent delivery — 2026-10-11
 
-The [persistent receiver and coordinator qualification](../research/agent-memory-2026-10-06/pilots/2026-10-11-persistent-codex-coordinator.md) completes the next bounded delivery: explicit same-home renewal using existing APIs, actual OpenAI Codex Sol6.1 low on the labelled fork, process restart, source-qualified new learning, uncertain-commit replay without duplicates, correction/history, real expiry, fresh-thread action, clean reconstruction and configuration rollback preserving later memory. [HMK PR #95](https://github.com/nicoechaniz/hermes-memory-kit/pull/95) owns the coordinator; [Codex fork PR #2](https://github.com/compaii/codex/pull/2) owns version compatibility. The erroneous inherited ephemeral binding and ineffective resumed review remain rejected evidence; a corrected fresh binding and clean receiver pass. Prior stage evidence is reused.
+The [persistent receiver and coordinator qualification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-11-persistent-codex-coordinator.md) completes the next bounded delivery: explicit same-home renewal using existing APIs, actual OpenAI Codex Sol6.1 low on the labelled fork, process restart, source-qualified new learning, uncertain-commit replay without duplicates, correction/history, real expiry, fresh-thread action, clean reconstruction and configuration rollback preserving later memory. [HMK PR #95](https://github.com/nicoechaniz/hermes-memory-kit/pull/95) owns the coordinator; [Codex fork PR #2](https://github.com/compaii/codex/pull/2) owns version compatibility. The erroneous inherited ephemeral binding and ineffective resumed review remain rejected evidence; a corrected fresh binding and clean receiver pass. Prior stage evidence is reused.
 
 This delivery is complete; the broader stage-six rollout remains pending. Exact next scope is a separately authorized first real-corpus adoption with explicit bindings, ownership/selection, launch freshness gates and rollback, followed by qualification in that actual environment. Do not activate production by implication. An explicit launcher, concurrent-source reconciliation and existing-thread context replacement remain unqualified extensions; no automatic lifecycle, hooks, timers, old queues, provider parity or Matrix authority change is claimed. Production remains manual.
 

@@ -1,0 +1,6 @@
+name = "DaimonMemoryKit"
+repository = "https://github.com/AlterMundi/daimon-memory-kit"
+topic = "DMK"
+baseline = "pre-refactor-2026-11-28"
+milestone = "Phase 0"
+tracking_issue = "https://github.com/AlterMundi/daimon-memory-kit/issues/1"

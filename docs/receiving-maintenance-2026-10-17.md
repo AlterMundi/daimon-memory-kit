@@ -91,7 +91,7 @@ selection/narrative-quality pass**.
 
 ## Exact continuation
 
-The [sanitized receiving counters](../research/agent-memory-2026-10-06/pilots/2026-10-17-receiving-maintenance.json)
+The [sanitized receiving counters](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-17-receiving-maintenance.json)
 keep each observation time, applied record changes and completed dispatch costs.
 They include invalid completed responses, rather than counting only successful
 JSON. At that checkpoint there were 54 completed dispatches and 1,748,653 reported
