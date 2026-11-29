@@ -23,7 +23,7 @@ A workspace is a single directory that contains everything an agent needs:
       plans/, episodes/, index/, evidence/, identity/, library/
       library.db                  FTS5 + embeddings (created on `memoryctl init`)
     wiki/                         optional canonical projection
-    scripts/                      tooling (hmk, memoryctl, continuityctl, ...)
+    scripts/                      tooling (dmk, memoryctl, continuityctl, ...)
 
 After bootstrap, the user is expected to clone hermes-agent into ./app and
 create ./venv, then enable the systemd unit. See docs/multi-agent.md.
