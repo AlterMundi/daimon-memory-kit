@@ -5,7 +5,8 @@ https://github.com/AlterMundi/daimon-memory-kit. The shared skill is
 `daimon-memory-kit`; use `dmk` and `dmk_recall` for new integrations.
 
 Use DMK names in new user-facing documentation, install commands and tool
-selection. Keep the legacy CLI, MCP alias, environment and plugin configuration
+selection. The workspace CLI executes through `scripts/dmk`; `scripts/hmk`
+forwards to the same entry point. Keep the legacy CLI, MCP alias, environment and plugin configuration
 compatible through the first public preview and at least its next two releases.
 Review observed receiving use before proposing the removal of any entry point.
 Versioned schemas, archived data and signed identifiers retain their existing
