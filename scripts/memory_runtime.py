@@ -108,7 +108,7 @@ def profile(path):
         "source_budget_bytes": None,
         "navigation_steps": 32,
     }
-    if set(budgets) - (set(limits) | {"source_max_bytes", "source_page_bytes"}) or not set(limits) <= set(budgets) or any(
+    if set(budgets) - (set(limits) | {"source_max_bytes", "source_page_bytes", "terminal_retries"}) or not set(limits) <= set(budgets) or any(
         type(budgets[k]) is not int
         or budgets[k] < 1
         or (ceiling is not None and budgets[k] > ceiling)
@@ -118,6 +118,9 @@ def profile(path):
     ceiling = budgets.get("source_max_bytes", budgets["source_budget_bytes"])
     if type(ceiling) is not int or ceiling < budgets["source_budget_bytes"]:
         raise ValueError("source_max_bytes must cover source_budget_bytes")
+    retries = budgets.get("terminal_retries", 1)
+    if type(retries) is not int or not 0 <= retries <= 3:
+        raise ValueError("terminal_retries must be an integer from 0 to 3")
     if "source_page_bytes" in budgets:
         page_bytes = budgets["source_page_bytes"]
         if type(page_bytes) is not int or not 4096 <= page_bytes <= min(32768, budgets["source_budget_bytes"]):
@@ -184,7 +187,10 @@ def run(value):
         raise ValueError("capture binding selects another inbox")
     memory = load_memory(value)
     inbox = Inbox(value["inbox"], binding)
-    models = Models(value["generation"], value["review"], value["source_scope"])
+    options = {}
+    if "terminal_retries" in value["budgets"]:
+        options["terminal_retries"] = value["budgets"]["terminal_retries"]
+    models = Models(value["generation"], value["review"], value["source_scope"], **options)
 
     def organize():
         return account_reconciliation.process_once(

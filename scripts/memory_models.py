@@ -13,7 +13,7 @@ import text_memory_provider as text_api
 import codex_memory_provider as native
 
 
-def authorize_retry(request_path, reason):
+def authorize_retry(request_path, reason, *, automatic=None):
     """Record an explicit decision after inspecting a failed/uncertain attempt.
 
     Caller owns the inbox worker lock and receiving path/authority validation.
@@ -58,6 +58,8 @@ def authorize_retry(request_path, reason):
         reason=reason,
         authorized_ns=time.time_ns(),
     )
+    if automatic is not None:
+        value["automatic"] = automatic
     value["attempt_directory"] = "retry-" + digest([key, value["prior_receipt_sha256"]])
     checkpoint(path, value)
     return value
@@ -82,9 +84,78 @@ def dispatch_directory(directory, key, *, create=True):
     return directory
 
 
+# A native turn that the provider itself closed as failed, before any usage,
+# content or response, produced nothing: these generations are ephemeral,
+# tool-less and write no remote state (see codex_memory_provider.command).
+# Its only uncertain consequence is a possibly billed prompt. Supersede it with
+# one new, separately receipted attempt instead of halting the stream forever.
+# Failures that another identical attempt cannot fix stay with the owner.
+PERMANENT_NATIVE_ERRORS = frozenset({
+    "unauthorized", "badRequest", "modelNotFound", "contextWindowExceeded",
+    "sessionBudgetExceeded", "usageLimitExceeded", "sandboxError",
+})
+BOUNDED_FORMATS = frozenset({
+    "hmk-selected-bounded-memory-operation/v1",
+    "hmk-fictional-bounded-memory-operation/v1",
+})
+TERMINAL_RETRY_RULE = "provider_terminal_failure_without_output/v1"
+UNSENT_RETRY_RULE = "failed_before_provider_reservation/v1"
+
+
+def terminal_retry_evidence(directory, request_path, receipt):
+    """Return the recorded basis for an automatic superseding attempt, or None.
+
+    Two closed cases qualify. The provider closed the bounded turn as failed
+    after its reservation and before any usage or output, or the attempt failed
+    before the server reserved any provider attempt (nothing was sent: the
+    reservation is durably retained before it is authorized).
+    """
+    key = request_path.stem
+    failure = receipt.get("native_failure") or {}
+    request = json.loads(request_path.read_text())
+    if (
+        request.get("format") not in BOUNDED_FORMATS
+        or request.get("tools_allowed") is not False
+        or request.get("native_memory_allowed") is not False
+        or request.get("fresh_context") is not True
+        or receipt.get("request_sha256") != key
+        or receipt.get("state") != "failed"
+        or failure.get("native_error") in PERMANENT_NATIVE_ERRORS
+        or any(receipt.get(field) for field in (
+            "provider_usage", "usage", "content", "native_response_content", "tool_calls_observed"))
+        or any((directory / folder / request_path.name).exists()
+               for folder in ("responses", "retries", "owner-local-review"))
+    ):
+        return None
+    reservation = receipt.get("provider_reservation")
+    if reservation:
+        if failure.get("code") != "terminal_failure":
+            return None  # e.g. a timeout: the provider may still have answered
+        return dict(rule=TERMINAL_RETRY_RULE, prior_failure=failure,
+                    prior_attempt=reservation.get("attemptId"),
+                    prior_outcome="provider_terminal_without_output")
+    return dict(rule=UNSENT_RETRY_RULE, prior_failure=failure or None,
+                prior_error_type=receipt.get("error_type"),
+                prior_outcome="failed_before_provider_reservation")
+
+
+def retry_depth(directory, key):
+    """Number of superseding attempts already chained for this request."""
+    depth = 0
+    while (directory / "retries" / f"{key}.json").exists():
+        decision = json.loads((directory / "retries" / f"{key}.json").read_text())
+        directory = directory / decision["attempt_directory"]
+        depth += 1
+    return depth
+
+
 class Models:
-    def __init__(self, generation, review, source_scope):
+    def __init__(self, generation, review, source_scope, *, terminal_retries=1):
         self.generation, self.review, self.scope = generation, review, source_scope
+        if type(terminal_retries) is not int or not 0 <= terminal_retries <= 3:
+            raise ValueError("terminal_retries must be an integer from 0 to 3")
+        # Not part of self.policy: changing it must not strand pending work.
+        self.terminal_retries = terminal_retries
         self.policy = dict(
             generation=generation,
             review=review,
@@ -185,9 +256,24 @@ class Models:
                 output_token_limit=generation["output_token_limit"],
             )
         key = digest(value)
+        base = directory
         directory = dispatch_directory(directory, key, create=not reuse_only)
         request_path = directory / "requests" / f"{key}.json"
         receipt_path = directory / "dispatches" / request_path.name
+        if (not reuse_only and receipt_path.is_file() and request_path.is_file()
+                and retry_depth(base, key) < self.terminal_retries):
+            evidence = terminal_retry_evidence(
+                directory, request_path, json.loads(receipt_path.read_text()))
+            if evidence is not None:
+                authorize_retry(
+                    request_path,
+                    "Automatic: the bounded attempt ended without any provider usage or "
+                    "output; the original receipt stays retained.",
+                    automatic=evidence,
+                )
+                directory = dispatch_directory(base, key)
+                request_path = directory / "requests" / f"{key}.json"
+                receipt_path = directory / "dispatches" / request_path.name
         if request_path.is_file():
             if json.loads(request_path.read_text()) != value:
                 raise ValueError("retained request differs")

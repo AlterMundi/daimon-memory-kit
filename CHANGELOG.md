@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+- A bounded native generation that the provider closed as failed before any
+  usage or output no longer blocks its batch indefinitely. The next worker run
+  records an automatic, receipt-bound decision and makes one superseding attempt
+  (budget `terminal_retries`, default 1). Original receipts and reservations stay
+  intact; uncertain or permanent failures still wait for the owner.
 - Compare local Markdown/SQLite backends and interchange profiles, and review
   transferable Hindsight mechanisms plus the current public OpenSouls source.
   Preserve native authored learning and history independently of projections;
