@@ -101,6 +101,13 @@ BOUNDED_FORMATS = frozenset({
 TERMINAL_RETRY_RULE = "provider_terminal_failure_without_output/v1"
 UNSENT_RETRY_RULE = "failed_before_provider_reservation/v1"
 
+# Tagged predecessors use the same request construction, transport and
+# response interpretation. Only dispatch recovery changed in #110.
+COMPATIBLE_POLICY_IMPLEMENTATIONS = frozenset({
+    "3ece856d42d9f4efcd6892cbd65d07591308ad78558f964fa1615e3275f037c5",  # 2026-11-29
+    "25f4d6212b3d9659cb8c99e93a8fb3934b92e4e1721942715fb803a4a7bf1ca9",  # 2026-11-30
+})
+
 
 def terminal_retry_evidence(directory, request_path, receipt):
     """Return the recorded basis for an automatic superseding attempt, or None.
@@ -178,7 +185,11 @@ class Models:
         policy_changed = "pending model policy changed; explicit reconciliation required"
         if policy_path.exists():
             policy = json.loads(policy_path.read_text())
-            if policy != self.policy:
+            compatible_predecessor = (
+                policy.get("implementation") in COMPATIBLE_POLICY_IMPLEMENTATIONS
+                and dict(policy, implementation=self.policy["implementation"]) == self.policy
+            )
+            if policy != self.policy and not compatible_predecessor:
                 retained_review = policy.get("review", {})
                 retained_generation = policy.get("generation", {})
                 native_generation_upgrade = (

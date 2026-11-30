@@ -141,3 +141,30 @@ def test_terminal_failure_without_native_category_qualifies(tmp_path, monkeypatc
     with pytest.raises(ProviderProblem):
         model(REQUEST, state)
     assert model(REQUEST, state)["selection"] == {"outcome": "omitted"} and len(calls) == 2
+
+
+@pytest.mark.parametrize("fingerprint", sorted(memory_models.COMPATIBLE_POLICY_IMPLEMENTATIONS))
+def test_tagged_policy_continues_with_identical_settings(tmp_path, monkeypatch, fingerprint):
+    calls = install(monkeypatch, [terminal, completed])
+    model, state = models(tmp_path), tmp_path / "work"
+    legacy_policy = dict(model.policy, implementation=fingerprint)
+    state.mkdir()
+    policy_path = state / "model-policy.json"
+    checkpoint(policy_path, legacy_policy)
+    retained_policy = policy_path.read_bytes()
+    with pytest.raises(ProviderProblem):
+        model(REQUEST, state)
+    original = state / "dispatches" / calls[0].name
+    retained_dispatch = original.read_bytes()
+
+    result = model(REQUEST, state)
+    assert model(REQUEST, state) == result
+    assert len(calls) == 2
+    assert policy_path.read_bytes() == retained_policy
+    assert original.read_bytes() == retained_dispatch
+
+    with pytest.raises(ValueError, match="explicit reconciliation"):
+        Models(
+            dict(GENERATION, output_token_limit=1000), model.review, model.scope,
+        )(REQUEST, state)
+    assert len(calls) == 2

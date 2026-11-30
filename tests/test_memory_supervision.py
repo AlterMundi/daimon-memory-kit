@@ -1,4 +1,5 @@
 """Finite supervision must expose failures without silently replaying paid work."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,9 +22,11 @@ def test_render_uses_finite_supervision_and_real_systemd_parser(tmp_path,monkeyp
     assert 'KillMode=control-group' in service
     for name,content in units.items():
         (tmp_path/name).write_text(content)
+    runtime=tmp_path/'runtime'
+    runtime.mkdir(mode=0o700)
     result=subprocess.run(['systemd-analyze','--user','verify',
         str(tmp_path/'hmk-memory-worker.service'),str(tmp_path/'hmk-memory-worker.timer')],
-        capture_output=True,text=True)
+        capture_output=True,text=True,env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime)))
     assert result.returncode==0,result.stderr
     assert not result.stderr,result.stderr
     assert f'EnvironmentFile={env}\n' in service

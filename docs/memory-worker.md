@@ -244,6 +244,11 @@ event, observed usage or content, and failures that an identical attempt cannot 
 explicit `retry` or the owner's local decision. Set `terminal_retries` to 0 to
 keep the previous behaviour.
 
+The runtime accepts retained model policies from the 2026-11-29 and 2026-11-30
+tags when every setting other than the implementation fingerprint still matches,
+including the selected catalog and binary digests. The worker retains the
+original policy and receipts. Other policy changes still require reconciliation.
+
 A receiving supervisor may invoke this finite command explicitly. A successful
 exit is a completed invocation, not a missing long-running daemon. Preserve inbox,
 canonical pool, worker directory and private profile across process restarts and
