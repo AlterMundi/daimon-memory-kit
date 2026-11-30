@@ -226,6 +226,21 @@ request. Unknown remote completion must remain explicit in the operator's decisi
 Semantic rejection is different: transport retry does not bypass the existing
 selection/reconciliation rules or authorize changing model policy.
 
+One case no longer waits for an operator. A bounded native generation is
+ephemeral, tool-less and writes no remote state. When the provider itself closes
+its turn as failed (`native_failure.code` `terminal_failure`) after the attempt
+reservation and before any usage, content or response, nothing was produced. The
+next `run` records an automatic decision (`automatic.rule`
+`provider_terminal_failure_without_output/v1`, with the prior attempt id) and
+writes one superseding attempt in its own directory. The original receipt and
+reservation stay unchanged. The worker budget `terminal_retries` (0–3, default 1)
+bounds these attempts per request. Exhausted budgets, timeouts without a terminal
+event, observed usage or content, and failures that an identical attempt cannot fix
+(`usageLimitExceeded`, `unauthorized`, `badRequest`, `modelNotFound`,
+`contextWindowExceeded`, `sessionBudgetExceeded`, `sandboxError`) still need the
+explicit `retry` or the owner's local decision. Set `terminal_retries` to 0 to
+keep the previous behaviour.
+
 A receiving supervisor may invoke this finite command explicitly. A successful
 exit is a completed invocation, not a missing long-running daemon. Preserve inbox,
 canonical pool, worker directory and private profile across process restarts and
