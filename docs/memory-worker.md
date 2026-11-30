@@ -233,7 +233,10 @@ reservation and before any usage, content or response, nothing was produced. The
 next `run` records an automatic decision (`automatic.rule`
 `provider_terminal_failure_without_output/v1`, with the prior attempt id) and
 writes one superseding attempt in its own directory. The original receipt and
-reservation stay unchanged. The worker budget `terminal_retries` (0–3, default 1)
+reservation stay unchanged. An attempt that failed before the server reserved any
+provider attempt (for example a missing local file) sent nothing and is handled the
+same way (`failed_before_provider_reservation/v1`); fix the local cause before the
+budget is spent. The worker budget `terminal_retries` (0–3, default 1)
 bounds these attempts per request. Exhausted budgets, timeouts without a terminal
 event, observed usage or content, and failures that an identical attempt cannot fix
 (`usageLimitExceeded`, `unauthorized`, `badRequest`, `modelNotFound`,

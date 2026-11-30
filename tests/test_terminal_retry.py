@@ -114,3 +114,30 @@ def test_disabled_budget_preserves_the_previous_behaviour(tmp_path, monkeypatch)
     assert len(calls) == 1
     with pytest.raises(ValueError):
         models(tmp_path, terminal_retries=4)
+
+
+def test_failure_before_any_reservation_is_retried_as_certainly_unsent(tmp_path, monkeypatch):
+    def missing_file(path, root):
+        checkpoint(root / "dispatches" / path.name, dict(
+            request_sha256=path.stem, state="failed", error_type="FileNotFoundError", usage=None))
+    calls = install(monkeypatch, [missing_file, completed])
+    model, state = models(tmp_path), tmp_path / "work"
+    with pytest.raises(ProviderProblem):
+        model(REQUEST, state)
+    assert model(REQUEST, state)["selection"] == {"outcome": "omitted"} and len(calls) == 2
+    decision = json.loads((calls[0].parent.parent / "retries" / calls[0].name).read_text())
+    assert decision["automatic"]["rule"] == "failed_before_provider_reservation/v1"
+    assert decision["automatic"]["prior_error_type"] == "FileNotFoundError"
+
+
+def test_terminal_failure_without_native_category_qualifies(tmp_path, monkeypatch):
+    def bare(path, root):
+        terminal(path, root)
+        receipt = json.loads((root / "dispatches" / path.name).read_text())
+        receipt["native_failure"] = {"code": "terminal_failure"}  # Oliva's retained shape
+        checkpoint(root / "dispatches" / path.name, receipt)
+    calls = install(monkeypatch, [bare, completed])
+    model, state = models(tmp_path), tmp_path / "work"
+    with pytest.raises(ProviderProblem):
+        model(REQUEST, state)
+    assert model(REQUEST, state)["selection"] == {"outcome": "omitted"} and len(calls) == 2
