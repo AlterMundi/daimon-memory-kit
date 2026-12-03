@@ -1,0 +1,137 @@
+name: Release
+
+# Cuts versioned releases from main only. Either dispatch with a version
+# (the workflow tags the current main head) or push an annotated vX.Y.Z tag
+# that already points at a commit on main. Both paths test the exact commit,
+# build reproducible assets with SHA256SUMS, verify an install round trip and
+# publish a GitHub release. Nothing here deploys to a receiving body.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the leading v (for example 3.8.0)"
+        required: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Resolve the tag and its main commit
+        id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          cp scripts/dmk_release.py "$RUNNER_TEMP/dmk_release.py"
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$REF_NAME" != main ]; then
+              echo "Dispatch the release workflow from main." >&2
+              exit 1
+            fi
+            tag="v$VERSION"
+            commit="$(git rev-parse origin/main)"
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+              echo "$tag already exists; push a new version instead." >&2
+              exit 1
+            fi
+          else
+            tag="$REF_NAME"
+            commit="$(git rev-parse "$tag^{commit}")"
+          fi
+          python "$RUNNER_TEMP/dmk_release.py" check-tag "$tag"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "$commit is not on main; releases are cut from main only." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Test the release commit
+        env:
+          COMMIT: ${{ steps.target.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python -m pip install pytest pyyaml
+          git worktree add --detach "$RUNNER_TEMP/src" "$COMMIT"
+          cd "$RUNNER_TEMP/src"
+          PYTHONPATH=scripts python -m pytest -q
+      - name: Build assets
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python "$RUNNER_TEMP/src/scripts/dmk_release.py" build --repo . \
+            --ref "$COMMIT" --tag "$TAG" --out "$RUNNER_TEMP/dist"
+          (cd "$RUNNER_TEMP/dist" && sha256sum -c SHA256SUMS)
+      - name: Verify the install round trip
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python "$RUNNER_TEMP/dist/dmk_release.py" install "$TAG" \
+            --artifact-dir "$RUNNER_TEMP/dist" --root "$RUNNER_TEMP/body" \
+            --expected-commit "$COMMIT"
+          python "$RUNNER_TEMP/dist/dmk_release.py" verify "$TAG" --root "$RUNNER_TEMP/body"
+      - name: Create the tag on main
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" "$COMMIT" -m "DaimonMemoryKit $TAG"
+          git push origin "refs/tags/$TAG"
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "DaimonMemoryKit $TAG, built from main commit $COMMIT."
+            echo
+            echo "Install (stages the runtime only; selecting it is a separate step):"
+            echo
+            echo '```sh'
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/dmk_release.py"
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
+            echo "sha256sum --ignore-missing -c SHA256SUMS"
+            echo "python3 dmk_release.py install $TAG --expected-commit $COMMIT"
+            echo '```'
+            echo
+            echo "SHA256SUMS:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/dist/SHA256SUMS"
+            echo '```'
+            echo
+            echo "See docs/releases.md for selection and rollback."
+          } > "$notes"
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" "$RUNNER_TEMP"/dist/* --verify-tag \
+            --title "DaimonMemoryKit $TAG" --notes-file "$notes" "${prerelease[@]}"

@@ -1,3 +1,4 @@
 {"at":"2026-11-28","kind":"decision","text":"Preserve the complete research tree at the baseline tag and in a verified separate archive. Keep fictional regression drivers in the checkout.","ref":"pre-refactor-2026-11-28"}
 {"at":"2026-11-28","kind":"next","text":"Qualify the existing Matrix preservation archive through a clean DMK restore. Verify the supported DMK name and legacy entry points.","owner":"DMK"}
 {"at":"2026-11-28","kind":"result","text":"Stage a checked one-file Matrix archive and read the restored DMK library through both CLI entry points. The receiving test verifies originals, correction history and links with the source offline.","ref":"tests/qualification/portable_memory_round_trip.py"}
+{"at":"2026-12-03","kind":"decision","text":"Receiving bodies install versioned vX.Y.Z release tags cut from main, verified against SHA256SUMS and a per-file manifest; dmk-runtime tags and named release directories remain rollback history.","ref":"docs/releases.md"}

@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+- Releases are versioned `vX.Y.Z` tags cut from `main` by the Release workflow,
+  with a reproducible runtime archive, a per-file manifest and `SHA256SUMS`.
+  `scripts/dmk_release.py` installs a tag (never a branch) after verifying every
+  checksum and file, stages it read-only under `runtime/<tag>`, verifies installed
+  trees and prints the systemd selection without applying it. CI now runs the
+  test suite and a release dry run on every pull request.
 - A bounded native generation that the provider closed as failed before any
   usage or output no longer blocks its batch indefinitely. The next worker run
   records an automatic, receipt-bound decision and makes one superseding attempt
