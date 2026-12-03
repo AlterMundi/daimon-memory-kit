@@ -1,5 +1,9 @@
 # Install
 
+Receiving bodies install a versioned release tag cut from `main`, not a
+branch checkout: see [releases.md](releases.md). The clone below is for
+development and local evaluation.
+
 ## Minimum Requirements
 
 - Python 3.11+

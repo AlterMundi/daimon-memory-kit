@@ -20,6 +20,7 @@ receipt establish the actual source scope and operation.
 - Check changes with `PYTHONPATH=scripts python3 -m pytest -q` in the existing
   development environment with pytest and PyYAML installed.
 - Check the tracked checkpoint with `python3 scripts/project_state.py --check`.
+- Ship to bodies through [versioned releases from main](docs/releases.md).
 - Follow the [receiving update and recovery guide](docs/memory-worker.md).
   Qualify configuration and actual behavior on the selected owner path.
 

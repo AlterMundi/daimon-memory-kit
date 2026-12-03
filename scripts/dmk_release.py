@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Build, install and verify DaimonMemoryKit releases cut from main tags.
+
+A release is an immutable, versioned tag (vMAJOR.MINOR.PATCH[-PRE]) on the
+default branch. 'build' turns the tagged commit into a reproducible archive,
+a file manifest and SHA256SUMS. 'install' selects a tag, never a branch: it
+downloads (or reads) those assets, verifies every checksum and file, and stages
+the tree read-only under <root>/runtime/<tag>. 'verify' re-checks an installed
+tree. 'selection' prints the systemd drop-in that would select an installed
+tag; it writes nothing and reloads nothing.
+
+Standard library only, so an installed runtime can install its successor.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+SCHEMA = "dmk.release/v1"
+NAME = "daimon-memory-kit"
+REPOSITORY = "AlterMundi/daimon-memory-kit"
+DEFAULT_BASE_URL = f"https://github.com/{REPOSITORY}/releases/download"
+DEFAULT_ROOT = Path("~/.local/share/daimon-memory-kit")
+MANIFEST = "RELEASE.json"
+SUMS = "SHA256SUMS"
+INSTALLER = "dmk_release.py"
+# Runtime payload: what a receiving body executes. Docs, tests, research,
+# evidence and benchmark vectors stay in the source repository.
+PAYLOAD = (
+    "scripts",
+    "schemas",
+    "policies",
+    "templates",
+    ".env.template",
+    "requirements.txt",
+    "requirements-ingest.txt",
+    "requirements-local-embeddings.txt",
+    "requirements-mcp.txt",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md",
+)
+TAG_RE = re.compile(
+    r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
+)
+IGNORED_DIRS = {"__pycache__"}
+WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+
+
+class ReleaseError(Exception):
+    pass
+
+
+def check_tag(tag: str) -> str:
+    if not TAG_RE.match(tag or ""):
+        raise ReleaseError(
+            f"{tag!r} is not a release tag; select a versioned tag such as v3.8.0 "
+            "(branches and commit names are not installable)"
+        )
+    return tag
+
+
+def asset_names(tag: str) -> dict[str, str]:
+    stem = f"{NAME}-{tag}"
+    return {
+        "archive": f"{stem}.tar.gz",
+        "manifest": f"{stem}.release.json",
+        "installer": INSTALLER,
+        "sums": SUMS,
+    }
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _git(repo: Path, *args: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True
+    ).stdout
+
+
+def _payload_entries(repo: Path, commit: str) -> list[tuple[str, int, str]]:
+    raw = _git(repo, "ls-tree", "-r", "-z", "--full-tree", commit, "--", *PAYLOAD)
+    entries = []
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        meta, path = record.split(b"\t", 1)
+        mode, kind, obj = meta.decode().split()
+        name = path.decode()
+        if kind != "blob":
+            raise ReleaseError(f"unsupported tree entry {name} ({kind})")
+        if mode == "120000":
+            raise ReleaseError(f"symlink {name} cannot be part of a release payload")
+        entries.append((name, 0o755 if mode == "100755" else 0o644, obj))
+    if not entries:
+        raise ReleaseError("release payload is empty")
+    return sorted(entries)
+
+
+def build(repo: Path, ref: str, tag: str, out: Path) -> dict:
+    """Build reproducible release assets for the commit that ref names."""
+    check_tag(tag)
+    commit = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
+    commit_time = int(_git(repo, "show", "-s", "--format=%ct", commit).decode().strip())
+    files = {}
+    blobs = {}
+    for name, mode, obj in _payload_entries(repo, commit):
+        data = _git(repo, "cat-file", "blob", obj)
+        blobs[name] = (mode, data)
+        files[name] = {"sha256": sha256_bytes(data), "size": len(data), "mode": oct(mode)}
+    installer = blobs.get(f"scripts/{INSTALLER}")
+    if installer is None:
+        raise ReleaseError(f"scripts/{INSTALLER} is missing from {commit}")
+    manifest = {
+        "schema": SCHEMA,
+        "name": NAME,
+        "repository": f"https://github.com/{REPOSITORY}",
+        "tag": tag,
+        "commit": commit,
+        "commit_time": commit_time,
+        "files": files,
+    }
+    manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    prefix = f"{NAME}-{tag}"
+
+    def info(name: str, size: int, mode: int) -> tarfile.TarInfo:
+        item = tarfile.TarInfo(f"{prefix}/{name}")
+        item.size, item.mode, item.mtime = size, mode, commit_time
+        item.uid = item.gid = 0
+        item.uname = item.gname = ""
+        return item
+
+    tar_buffer = io.BytesIO()
+    with tarfile.open(fileobj=tar_buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        tar.addfile(info(MANIFEST, len(manifest_bytes), 0o644), io.BytesIO(manifest_bytes))
+        for name in sorted(blobs):
+            mode, data = blobs[name]
+            tar.addfile(info(name, len(data), mode), io.BytesIO(data))
+    gz_buffer = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=gz_buffer, mtime=0) as gz:
+        gz.write(tar_buffer.getvalue())
+
+    names = asset_names(tag)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / names["archive"]).write_bytes(gz_buffer.getvalue())
+    (out / names["manifest"]).write_bytes(manifest_bytes)
+    (out / names["installer"]).write_bytes(installer[1])
+    lines = sorted(
+        f"{sha256_file(out / names[key])}  {names[key]}"
+        for key in ("archive", "manifest", "installer")
+    )
+    (out / SUMS).write_text("\n".join(lines) + "\n")
+    return {
+        "tag": tag,
+        "commit": commit,
+        "files": len(files),
+        "assets": sorted(names.values()),
+        "archive_sha256": sha256_file(out / names["archive"]),
+    }
+
+
+def parse_sums(text: str) -> dict[str, str]:
+    sums = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        match = re.match(r"^([0-9a-f]{64}) [ *](\S+)$", line.strip())
+        if not match:
+            raise ReleaseError(f"malformed {SUMS} line: {line!r}")
+        sums[match.group(2)] = match.group(1)
+    return sums
+
+
+def _fetch(source: str, name: str, target: Path) -> None:
+    if "://" in source:
+        url = f"{source.rstrip('/')}/{name}"
+        request = urllib.request.Request(url, headers={"User-Agent": "dmk-release"})
+        with urllib.request.urlopen(request, timeout=120) as response, target.open("wb") as out:
+            shutil.copyfileobj(response, out)
+    else:
+        shutil.copyfile(Path(source) / name, target)
+
+
+def _check_manifest(manifest: dict, tag: str, expected_commit: str | None) -> None:
+    if manifest.get("schema") != SCHEMA or manifest.get("name") != NAME:
+        raise ReleaseError("release manifest has an unexpected schema or name")
+    if manifest.get("tag") != tag:
+        raise ReleaseError(f"release manifest is for {manifest.get('tag')!r}, not {tag!r}")
+    commit = manifest.get("commit", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ReleaseError("release manifest has no full commit id")
+    if expected_commit and not commit.startswith(expected_commit.lower()):
+        raise ReleaseError(f"release commit {commit} does not match {expected_commit}")
+
+
+def tree_drift(tree: Path, manifest: dict) -> dict[str, list[str]]:
+    expected = manifest["files"]
+    found = set()
+    changed = []
+    for path in sorted(tree.rglob("*")):
+        rel = path.relative_to(tree)
+        name = rel.as_posix()
+        if any(part in IGNORED_DIRS for part in rel.parts) or name == MANIFEST:
+            continue
+        if path.is_symlink():
+            changed.append(name)
+            continue
+        if path.is_dir():
+            continue
+        found.add(name)
+        meta = expected.get(name)
+        if meta is not None and sha256_file(path) != meta["sha256"]:
+            changed.append(name)
+    return {
+        "missing": sorted(set(expected) - found),
+        "extra": sorted(found - set(expected)),
+        "changed": changed,
+    }
+
+
+def _make_read_only(tree: Path) -> None:
+    for path in sorted(tree.rglob("*"), reverse=True):
+        path.chmod(path.stat().st_mode & ~WRITE_BITS)
+    tree.chmod(tree.stat().st_mode & ~WRITE_BITS)
+
+
+def _extract(archive: Path, tag: str, dest: Path) -> None:
+    prefix = f"{NAME}-{tag}/"
+    with tarfile.open(archive, mode="r:gz") as tar:
+        for member in tar.getmembers():
+            name = member.name
+            if not name.startswith(prefix) or not member.isfile():
+                raise ReleaseError(f"unexpected archive member {name!r}")
+            rel = Path(name[len(prefix):])
+            if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+                raise ReleaseError(f"unsafe archive member {name!r}")
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = tar.extractfile(member)
+            with target.open("wb") as out:
+                shutil.copyfileobj(source, out)
+            target.chmod(0o755 if member.mode & 0o111 else 0o644)
+
+
+def install(tag: str, root: Path, source: str, expected_commit: str | None = None) -> dict:
+    """Verify and stage a release tag read-only under root/runtime/tag."""
+    check_tag(tag)
+    names = asset_names(tag)
+    runtime = root / "runtime"
+    dest = runtime / tag
+    runtime.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{tag}.", dir=runtime) as tmp:
+        work = Path(tmp)
+        downloads = work / "assets"
+        downloads.mkdir()
+        _fetch(source, SUMS, downloads / SUMS)
+        sums = parse_sums((downloads / SUMS).read_text())
+        for key in ("archive", "manifest"):
+            name = names[key]
+            if name not in sums:
+                raise ReleaseError(f"{SUMS} does not list {name}")
+            _fetch(source, name, downloads / name)
+            if sha256_file(downloads / name) != sums[name]:
+                raise ReleaseError(f"checksum mismatch for {name}")
+        manifest_bytes = (downloads / names["manifest"]).read_bytes()
+        manifest = json.loads(manifest_bytes)
+        _check_manifest(manifest, tag, expected_commit)
+        result = {"tag": tag, "commit": manifest["commit"], "path": str(dest),
+                  "files": len(manifest["files"]),
+                  "archive_sha256": sums[names["archive"]]}
+
+        if dest.exists():
+            if not (dest / MANIFEST).is_file() or (dest / MANIFEST).read_bytes() != manifest_bytes:
+                raise ReleaseError(f"{dest} holds a different build of {tag}; not replacing it")
+            verify_tree(dest, tag)
+            return {**result, "state": "already_installed"}
+
+        staged = work / "tree"
+        staged.mkdir()
+        _extract(downloads / names["archive"], tag, staged)
+        if (staged / MANIFEST).read_bytes() != manifest_bytes:
+            raise ReleaseError("embedded RELEASE.json differs from the published manifest")
+        drift = tree_drift(staged, manifest)
+        if any(drift.values()):
+            raise ReleaseError(f"archive does not match its manifest: {json.dumps(drift)}")
+        os.rename(staged, dest)
+    # A directory cannot be renamed once it is read-only, so seal it in place.
+    _make_read_only(dest)
+    return {**result, "state": "installed"}
+
+
+def verify_tree(dest: Path, tag: str) -> dict:
+    """Compare an installed tree with the RELEASE.json it carries."""
+    manifest_path = dest / MANIFEST
+    if not manifest_path.is_file():
+        raise ReleaseError(f"{dest} has no {MANIFEST}; it was not installed from a release")
+    manifest = json.loads(manifest_path.read_text())
+    _check_manifest(manifest, tag, None)
+    drift = tree_drift(dest, manifest)
+    if any(drift.values()):
+        raise ReleaseError(f"{dest} differs from {tag}: {json.dumps(drift)}")
+    return {"tag": tag, "commit": manifest["commit"], "path": str(dest),
+            "files": len(manifest["files"]), "state": "verified"}
+
+
+RELEASE_PATH_RE = re.compile(r"\S*/daimon-memory-kit/(?:releases|runtime)/[^/\s]+/")
+
+
+def selection(tag: str, root: Path, execstart: str) -> str:
+    """Return a drop-in that points an existing command at an installed tag."""
+    check_tag(tag)
+    dest = root / "runtime" / tag
+    verify_tree(dest, tag)
+    if not RELEASE_PATH_RE.search(execstart):
+        raise ReleaseError("ExecStart does not reference a DMK release or runtime path")
+    command = RELEASE_PATH_RE.sub(lambda _m: f"{dest}/", execstart)
+    return "\n".join([
+        f"# Selects DaimonMemoryKit {tag}. Keep the previous drop-in for rollback.",
+        "[Service]",
+        "ExecStart=",
+        f"ExecStart={command}",
+        "",
+    ])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("check-tag", help="validate a release tag name")
+    p.add_argument("tag")
+
+    p = sub.add_parser("build", help="build release assets from a commit")
+    p.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    p.add_argument("--ref", required=True, help="commit or tag to build")
+    p.add_argument("--tag", required=True)
+    p.add_argument("--out", type=Path, required=True)
+
+    p = sub.add_parser("install", help="verify and stage a release tag")
+    p.add_argument("tag")
+    p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--artifact-dir", type=Path,
+                       help="read assets from a local directory (offline bodies)")
+    group.add_argument("--base-url", default=DEFAULT_BASE_URL,
+                       help="release download base URL (default: GitHub releases)")
+    p.add_argument("--expected-commit", help="refuse unless the release commit matches")
+
+    p = sub.add_parser("verify", help="verify an installed tag")
+    p.add_argument("tag")
+    p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+
+    p = sub.add_parser("selection", help="print a drop-in selecting an installed tag")
+    p.add_argument("tag")
+    p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    p.add_argument("--execstart", required=True,
+                   help="current command line (argv[] of systemctl show -p ExecStart)")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "check-tag":
+            result: object = {"tag": check_tag(args.tag), "valid": True}
+        elif args.command == "build":
+            result = build(args.repo, args.ref, args.tag, args.out)
+        elif args.command == "install":
+            check_tag(args.tag)
+            source = (str(args.artifact_dir) if args.artifact_dir
+                      else f"{args.base_url.rstrip('/')}/{args.tag}")
+            result = install(args.tag, args.root.expanduser(), source, args.expected_commit)
+        elif args.command == "verify":
+            result = verify_tree(args.root.expanduser() / "runtime" / args.tag, args.tag)
+        else:
+            sys.stdout.write(selection(args.tag, args.root.expanduser(), args.execstart))
+            return 0
+    except (ReleaseError, OSError, subprocess.CalledProcessError, tarfile.TarError,
+            json.JSONDecodeError) as exc:
+        print(f"dmk_release: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
