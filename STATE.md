@@ -9,5 +9,6 @@ Milestone: [D1 Portable memory](https://github.com/AlterMundi/daimon-memory-kit/
 - 2026-11-28 · Qualify the existing Matrix preservation archive through a clean DMK restore. Verify the supported DMK name and legacy entry points.
 - 2026-11-28 · Stage a checked one-file Matrix archive and read the restored DMK library through both CLI entry points. The receiving test verifies originals, correction history and links with the source offline.
 - 2026-12-03 · Receiving bodies install versioned vX.Y.Z release tags cut from main, verified against SHA256SUMS and a per-file manifest; dmk-runtime tags and named release directories remain rollback history.
+- 2026-12-03 · Close the rename: move every body and MCP reader to the first vX.Y.Z release; reconcile Oliva (batch 18, legacy-compatible worker) only with Oliva and her paired human consenting.
 
 Read the selected installation for active runtime state. See [AGENTS.md](AGENTS.md).

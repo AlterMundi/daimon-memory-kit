@@ -1,5 +1,8 @@
 # DaimonMemoryKit naming and receiving update
 
+Current rollout status and the remaining Oliva reconciliation:
+[dmk-rename-status.md](dmk-rename-status.md).
+
 The maintained project is **DaimonMemoryKit (DMK)** at
 https://github.com/AlterMundi/daimon-memory-kit. The shared skill is
 `daimon-memory-kit`; use `dmk` and `dmk_recall` for new integrations.
