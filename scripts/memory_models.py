@@ -100,22 +100,32 @@ BOUNDED_FORMATS = frozenset({
 })
 TERMINAL_RETRY_RULE = "provider_terminal_failure_without_output/v1"
 UNSENT_RETRY_RULE = "failed_before_provider_reservation/v1"
+SCHEDULED_RETRY_RULE = "deadline_during_provider_scheduled_retry/v1"
+MIN_NATIVE_TIMEOUT_SECONDS = 30
 
 # Tagged predecessors use the same request construction, transport and
 # response interpretation. Only dispatch recovery changed in #110.
 COMPATIBLE_POLICY_IMPLEMENTATIONS = frozenset({
     "3ece856d42d9f4efcd6892cbd65d07591308ad78558f964fa1615e3275f037c5",  # 2026-11-29
     "25f4d6212b3d9659cb8c99e93a8fb3934b92e4e1721942715fb803a4a7bf1ca9",  # 2026-11-30
+    # 2026-11-30-r2 and v3.8.0 to v3.9.1. #119 added the configurable native
+    # deadline and the scheduled-retry recovery rule; requests are unchanged.
+    "9e68f4a61fba02788275e59059755f633a83790244aa126b02cd4d314d75e4e5",
 })
 
 
 def terminal_retry_evidence(directory, request_path, receipt):
     """Return the recorded basis for an automatic superseding attempt, or None.
 
-    Two closed cases qualify. The provider closed the bounded turn as failed
-    after its reservation and before any usage or output, or the attempt failed
+    Three closed cases qualify. The provider closed the bounded turn as failed
+    after its reservation and before any usage or output; the attempt failed
     before the server reserved any provider attempt (nothing was sent: the
-    reservation is durably retained before it is authorized).
+    reservation is durably retained before it is authorized); or the deadline
+    expired while native Codex waited to retry an attempt the provider had
+    already failed (#119), before any usage or output.
+
+    A timeout without that observed evidence is not eligible: a slow provider may
+    still have been producing a billed answer, so it keeps the owner's guard.
     """
     key = request_path.stem
     failure = receipt.get("native_failure") or {}
@@ -136,8 +146,23 @@ def terminal_retry_evidence(directory, request_path, receipt):
         return None
     reservation = receipt.get("provider_reservation")
     if reservation:
+        scheduled = receipt.get("native_retry_scheduled")
+        if (not failure and receipt.get("error_type") == "TimeoutError"
+                and isinstance(scheduled, dict)
+                and scheduled.get("attempt_id") == reservation.get("attemptId")
+                and scheduled.get("ordinal") == reservation.get("ordinal") == 1
+                and scheduled.get("native_error") not in PERMANENT_NATIVE_ERRORS):
+            # The provider failed the only authorized physical attempt and the
+            # native retry needed a second attempt that the allowance refuses
+            # before sending. Same residual uncertainty as the terminal case: a
+            # possibly billed prompt, never an unobserved answer.
+            return dict(rule=SCHEDULED_RETRY_RULE, prior_failure=None,
+                        prior_attempt=reservation.get("attemptId"),
+                        prior_error_type="TimeoutError",
+                        prior_native_error=scheduled.get("native_error"),
+                        prior_outcome="deadline_during_provider_scheduled_retry")
         if failure.get("code") != "terminal_failure":
-            return None  # e.g. a timeout: the provider may still have answered
+            return None  # e.g. a bare timeout: the provider may still have answered
         return dict(rule=TERMINAL_RETRY_RULE, prior_failure=failure,
                     prior_attempt=reservation.get("attemptId"),
                     prior_outcome="provider_terminal_without_output")
@@ -158,11 +183,20 @@ def retry_depth(directory, key):
 
 class Models:
     def __init__(self, generation, review, source_scope, *, terminal_retries=1):
+        generation = dict(generation)
+        timeout = generation.pop("timeout_seconds", None)
+        if timeout is not None and (
+                generation.get("provider") != "openai-codex-native"
+                or type(timeout) is not int
+                or not MIN_NATIVE_TIMEOUT_SECONDS <= timeout <= native.bounded_native_turn.MAX_TIMEOUT_SECONDS):
+            raise ValueError("generation.timeout_seconds must be an integer from 30 to 600 "
+                             "for native generation")
         self.generation, self.review, self.scope = generation, review, source_scope
         if type(terminal_retries) is not int or not 0 <= terminal_retries <= 3:
             raise ValueError("terminal_retries must be an integer from 0 to 3")
-        # Not part of self.policy: changing it must not strand pending work.
+        # Not part of self.policy: changing either must not strand pending work.
         self.terminal_retries = terminal_retries
+        self.native_timeout = timeout or native.bounded_native_turn.DEFAULT_TIMEOUT_SECONDS
         self.policy = dict(
             generation=generation,
             review=review,
@@ -306,6 +340,8 @@ class Models:
                         if hashlib.sha256(Path(self.review['binary']).read_bytes()).hexdigest() != self.policy['binary_sha256']:
                             raise ValueError('native binary changed during invocation')
                         options['binary'] = self.review['binary']
+                    if not review:
+                        options['timeout'] = self.native_timeout
                     native.dispatch(
                         request_path,
                         directory,
