@@ -1,11 +1,12 @@
 ## [Unreleased]
 
+## [3.9.0] — 2026-12-05
+
 - Capture navigation converges across resumed worker invocations. A selection
   that has dispatched lookups in three invocations asks for its final decision
   (or an explicit deferral) on the next one, so a small daily
   `navigation_steps` budget can no longer keep a batch, and every later source,
   pending for weeks. Legacy journals count their retained steps as one invocation.
-
 - Session harvest (`scripts/session_harvest.py`, [docs](docs/session-harvest.md)):
   during the sleep window, each of the being's own Gateway conversations with new
   activity is asked once per delta what it learned that should become tribal
@@ -15,6 +16,8 @@
   new DMK records (never overwrites; corrections stay as new records), skill and
   context proposals, and configured experiment logs. Secret-like values are
   withheld.
+
+## [3.8.0] — 2026-12-03
 
 - Releases are versioned `vX.Y.Z` tags cut from `main` by the Release workflow,
   with a reproducible runtime archive, a per-file manifest and `SHA256SUMS`.
