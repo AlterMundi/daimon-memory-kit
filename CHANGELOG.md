@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+- Capture navigation converges across resumed worker invocations. A selection
+  that has dispatched lookups in three invocations asks for its final decision
+  (or an explicit deferral) on the next one, so a small daily
+  `navigation_steps` budget can no longer keep a batch, and every later source,
+  pending for weeks. Legacy journals count their retained steps as one invocation.
+
 - Releases are versioned `vX.Y.Z` tags cut from `main` by the Release workflow,
   with a reproducible runtime archive, a per-file manifest and `SHA256SUMS`.
   `scripts/dmk_release.py` installs a tag (never a branch) after verifying every
