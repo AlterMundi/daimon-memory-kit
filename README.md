@@ -75,6 +75,7 @@ DMK can maintain attributed retrieval views. Native DMK records remain distinct.
 | `sqlite_snapshot.py` | Verified snapshots including committed WAL data |
 | `periodic_backups.py` | Shared periodic baselines; ordinary writes avoid per-operation full copies |
 | `publish_collective.py` | Explicitly reviewed downstream publication |
+| `session_harvest.py` | Sleep-window learning harvest from the being's own conversations ([docs](docs/session-harvest.md)) |
 
 The Obsidian exporter and generated vault templates have been retired. Existing
 local notes are preserved; the independently authored LLM Wiki is separate.
