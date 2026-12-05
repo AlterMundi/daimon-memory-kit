@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+## [3.10.0] — 2026-12-05
+
+- The bounded native turn deadline is configurable as `generation.timeout_seconds`
+  in the worker profile (30–600 s, default 300). It is not part of the retained
+  model policy, so changing it does not strand pending work (#119).
+- A native turn whose deadline expires while Codex waits to retry an attempt the
+  provider already failed, with no usage, output or terminal event, is superseded
+  automatically on the next run (`deadline_during_provider_scheduled_retry/v1`,
+  within `terminal_retries`), instead of blocking capture on
+  `dispatch_unresolved`. The retry Codex scheduled could not have been sent: the
+  one-attempt allowance refuses a second physical attempt. A deadline without
+  that observed evidence still waits for the owner's explicit `retry`, because
+  the provider may still have been producing a billed answer.
+- Model policies retained by the 2026-11-30-r2 tag and v3.8.0 to v3.9.1 continue
+  under this release.
+
 ## [3.9.1] — 2026-12-05
 
 - A capture batch left pending by v3.8.0 or the 2026-11-30 tags resumes under

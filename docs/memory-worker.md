@@ -236,16 +236,35 @@ writes one superseding attempt in its own directory. The original receipt and
 reservation stay unchanged. An attempt that failed before the server reserved any
 provider attempt (for example a missing local file) sent nothing and is handled the
 same way (`failed_before_provider_reservation/v1`); fix the local cause before the
-budget is spent. The worker budget `terminal_retries` (0–3, default 1)
+budget is spent.
+
+A bounded native turn has a deadline, `generation.timeout_seconds` in the worker
+profile (30–600, default 300; the native allowance refuses more than 600). It is
+not part of the retained model policy, so changing it does not strand pending
+work. One turn stays well inside the generated unit's `TimeoutStartSec=30min`;
+a hand-written unit must allow at least one full turn. When the provider fails
+the attempt with a transient error, native Codex may schedule its own retry,
+sometimes after a server-advised backoff longer than the deadline. That retry
+needs a second physical attempt, which the one-attempt allowance refuses before
+sending anything. The worker retains the observed `native_retry_scheduled`
+category (never provider text). When the deadline then expires with no usage,
+content or terminal event, the next `run` supersedes the attempt under
+`deadline_during_provider_scheduled_retry/v1`, exactly like a terminal failure.
+Native Codex does not always announce the first retry (it hides the first
+WebSocket reconnect), so a deadline without that observed evidence remains
+uncertain: a slow provider may still have been producing a billed answer, and
+it keeps the owner's `retry` guard.
+
+The worker budget `terminal_retries` (0–3, default 1)
 bounds these attempts per request. Exhausted budgets, timeouts without a terminal
-event, observed usage or content, and failures that an identical attempt cannot fix
+event or observed scheduled retry, observed usage or content, and failures that an identical attempt cannot fix
 (`usageLimitExceeded`, `unauthorized`, `badRequest`, `modelNotFound`,
 `contextWindowExceeded`, `sessionBudgetExceeded`, `sandboxError`) still need the
 explicit `retry` or the owner's local decision. Set `terminal_retries` to 0 to
 keep the previous behaviour.
 
-The runtime accepts retained model policies from the 2026-11-29 and 2026-11-30
-tags when every setting other than the implementation fingerprint still matches,
+The runtime accepts retained model policies from the 2026-11-29, 2026-11-30 and
+2026-11-30-r2 tags and v3.8.0 to v3.9.1 when every setting other than the implementation fingerprint still matches,
 including the selected catalog and binary digests. The worker retains the
 original policy and receipts. Other policy changes still require reconciliation.
 

@@ -386,6 +386,27 @@ def test_profile_rejects_silent_model_substitution_and_unsupported_budgets(
         memory_runtime.profile(path)
 
 
+def test_profile_selects_the_native_turn_deadline(setup, tmp_path):
+    memory, inbox, state, _, context, _, _ = setup
+    value = configuration(tmp_path, memory, inbox, state, context)
+    value["generation"]["timeout_seconds"] = 300
+    path = tmp_path / "profile.json"
+    checkpoint(path, value)
+    with pytest.raises(ValueError, match="generation profile"):
+        memory_runtime.profile(path)  # the text API keeps its own fixed deadline
+    value["generation"] = dict(provider="openai-codex-native", model="gpt-6.2-sol", effort="low",
+                               output_token_limit=6000, timeout_seconds=600)
+    value["review"].update(model="gpt-6.2-sol", credential_file=str(tmp_path / "auth.json"),
+                           binary=str(tmp_path / "codex"))
+    checkpoint(path, value)
+    assert memory_runtime.profile(path)["generation"]["timeout_seconds"] == 600
+    for bad in (29, 601, "600"):
+        value["generation"]["timeout_seconds"] = bad
+        checkpoint(path, value)
+        with pytest.raises(ValueError, match="timeout_seconds"):
+            memory_runtime.profile(path)
+
+
 def test_explicit_credit_recovery_preserves_failure_and_retries_only_once(
     setup, tmp_path, monkeypatch
 ):

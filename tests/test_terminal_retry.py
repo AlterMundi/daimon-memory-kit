@@ -168,3 +168,74 @@ def test_tagged_policy_continues_with_identical_settings(tmp_path, monkeypatch, 
             dict(GENERATION, output_token_limit=1000), model.review, model.scope,
         )(REQUEST, state)
     assert len(calls) == 2
+
+
+def scheduled(path, root, native_error="responseStreamDisconnected", attempt="a1"):
+    """Deadline expired while native Codex waited to retry a failed attempt (#119)."""
+    checkpoint(root / "dispatches" / path.name, dict(
+        request_sha256=path.stem, state="failed", error_type="TimeoutError",
+        provider_reservation={"cycleId": "c", "attemptId": "a1", "ordinal": 1},
+        native_retry_scheduled={"attempt_id": attempt, "ordinal": 1, "notifications": 1,
+                                "native_error": native_error, "http_status": 503},
+        usage=None, seconds=300.02))
+
+
+def test_deadline_during_provider_scheduled_retry_is_superseded(tmp_path, monkeypatch):
+    calls = install(monkeypatch, [scheduled, completed])
+    model, state = models(tmp_path), tmp_path / "work"
+    with pytest.raises(ProviderProblem):
+        model(REQUEST, state)
+    original = calls[0].parent.parent / "dispatches" / calls[0].name
+    retained = original.read_bytes()
+    result = model(REQUEST, state)
+    assert result["selection"] == {"outcome": "omitted"} and len(calls) == 2
+    assert original.read_bytes() == retained
+    decision = json.loads((calls[0].parent.parent / "retries" / calls[0].name).read_text())
+    assert decision["automatic"]["rule"] == "deadline_during_provider_scheduled_retry/v1"
+    assert decision["automatic"]["prior_attempt"] == "a1"
+    assert decision["automatic"]["prior_native_error"] == "responseStreamDisconnected"
+    assert model(REQUEST, state) == result and len(calls) == 2
+
+
+@pytest.mark.parametrize("variant", ["usage", "content", "other-attempt", "permanent", "budget"])
+def test_scheduled_retry_without_clean_evidence_keeps_the_guard(tmp_path, monkeypatch, variant):
+    def outcome(path, root):
+        scheduled(path, root, native_error="usageLimitExceeded" if variant == "permanent" else
+                  "responseStreamDisconnected", attempt="a2" if variant == "other-attempt" else "a1")
+        receipt = json.loads((root / "dispatches" / path.name).read_text())
+        if variant == "usage":
+            receipt["provider_usage"] = {"usage": {"total_tokens": 5}}
+        if variant == "content":
+            receipt["native_response_content"] = "{}"
+        checkpoint(root / "dispatches" / path.name, receipt)
+    calls = install(monkeypatch, [outcome])
+    model = models(tmp_path, terminal_retries=0 if variant == "budget" else 1)
+    for _ in range(2):
+        with pytest.raises(ProviderProblem):
+            model(REQUEST, tmp_path / "work")
+    assert len(calls) == 1
+
+
+def test_native_turn_deadline_is_configurable_without_changing_policy(tmp_path, monkeypatch):
+    seen = []
+
+    def dispatch(path, root, catalog, **options):
+        seen.append(options.get("timeout"))
+        completed(path, root)
+    monkeypatch.setattr(memory_models.native, "dispatch", dispatch)
+    default, configured = models(tmp_path), Models(
+        dict(GENERATION, timeout_seconds=540), models(tmp_path).review, "fictional")
+    assert configured.policy == default.policy and configured.generation == GENERATION
+    configured(REQUEST, tmp_path / "work")
+    default(REQUEST, tmp_path / "other")
+    assert seen == [540, 300]
+    # A pending batch keeps going when only the deadline changes.
+    configured(REQUEST, tmp_path / "other")
+    assert seen == [540, 300]
+    for bad in (29, 601, "300", 300.0):
+        with pytest.raises(ValueError, match="timeout_seconds"):
+            Models(dict(GENERATION, timeout_seconds=bad), default.review, "fictional")
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        Models(dict(provider="deepseek", model="deepseek-flash", effort="low",
+                    output_token_limit=6000, credential_env="K", timeout_seconds=300),
+               default.review, "fictional")

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from bounded_native_turn import BoundedTurnFailure, run_turn
+from bounded_native_turn import BoundedTurnFailure, execute, run_turn
 
 
 class Exchange:
@@ -55,6 +55,20 @@ class Exchange:
         if self.condition == "second-reservation":
             yield {"id": 71, "method": "turn/providerAttempt/reserve",
                    "params": dict(reservation, attemptId=str(uuid4()))}
+        if self.condition in ("scheduled-retry", "scheduled-retry-after-usage"):
+            yield {"id": 3, "result": {"turn": {"id": "own-turn"}}}
+            if self.condition == "scheduled-retry-after-usage":
+                usage = {k: v for k, v in reservation.items() if k not in ("deadlineUnixMs", "maxRequestBytes")}
+                usage.update(model=None, responseId="receipt-1",
+                             tokenUsage={"inputTokens": 100, "outputTokens": 0, "totalTokens": 100})
+                yield {"id": 72, "method": "turn/providerAttempt/usage", "params": usage}
+            for _ in range(2):
+                yield {"method": "error", "params": {
+                    "threadId": "own-ephemeral", "turnId": "own-turn", "willRetry": True,
+                    "error": {"message": "Private provider capacity text",
+                              "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 503}}}}}
+            # Native Codex now sleeps through the provider backoff; nothing arrives.
+            raise TimeoutError("bounded native I/O deadline")
         if self.condition == "terminal-provider-error":
             yield {"id": 3, "result": {"turn": {"id": "own-turn"}}}
             yield {"method": "turn/completed", "params": {
@@ -133,6 +147,45 @@ def test_terminal_failure_retains_category_without_provider_text():
     }
     assert [name for name, _ in wire.retained] == ["provider_reservation"]
     assert "Private" not in str(error.value)
+
+
+def test_deadline_during_scheduled_retry_retains_category_only():
+    wire = Exchange("scheduled-retry")
+    with pytest.raises(TimeoutError):
+        run_fixture(wire)
+    reservation = wire.retained[0][1]
+    assert [name for name, _ in wire.retained] == [
+        "provider_reservation", "native_retry_scheduled", "native_retry_scheduled"]
+    assert wire.retained[-1][1] == {
+        "attempt_id": reservation["attemptId"], "ordinal": 1, "notifications": 2,
+        "native_error": "responseStreamDisconnected", "http_status": 503,
+    }
+    assert "Private" not in repr(wire.retained)
+
+
+def test_scheduled_retry_after_usage_is_not_recorded_as_unbilled():
+    wire = Exchange("scheduled-retry-after-usage")
+    with pytest.raises(TimeoutError):
+        run_fixture(wire)
+    assert [name for name, _ in wire.retained] == ["provider_reservation", "provider_usage"]
+
+
+def test_deadline_accepts_the_native_ceiling_only():
+    wire = Exchange("ordinary")
+    assert run_turn(
+        wire, model="gpt-6.2-sol", cwd="/unused", text="Fictional data only.",
+        schema={"type": "object"}, output_limit=50,
+        deadline_ms=int(time.time() * 1000) + 590_000, retain=wire.retain,
+    )[0] == "{}"
+    with pytest.raises(BoundedTurnFailure, match="deadline"):
+        run_turn(
+            Exchange("ordinary"), model="gpt-6.2-sol", cwd="/unused", text="x",
+            schema={"type": "object"}, output_limit=50,
+            deadline_ms=int(time.time() * 1000) + 601_000, retain=lambda *_: None,
+        )
+    for timeout in (0, 601, 30.5):
+        with pytest.raises(BoundedTurnFailure, match="deadline"):
+            execute(["/bin/false"], credential_fd=0, timeout=timeout)
 
 
 def test_terminal_failure_omits_unknown_provider_data():

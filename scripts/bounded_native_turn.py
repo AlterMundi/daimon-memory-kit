@@ -11,6 +11,9 @@ MAX_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 MAX_FRAMES = 4096
 MAX_WIRE_BYTES = 16 * 1024 * 1024
+# The native allowance refuses deadlines further than 600 s ahead.
+DEFAULT_TIMEOUT_SECONDS = 300
+MAX_TIMEOUT_SECONDS = 600
 
 
 _NATIVE_ERROR_TYPES = frozenset({
@@ -22,24 +25,30 @@ _NATIVE_ERROR_TYPES = frozenset({
 })
 
 
+def native_category(native_error):
+    """Only the fixed native error category and HTTP status; never provider text."""
+    evidence = {}
+    if not isinstance(native_error, dict):
+        return evidence
+    info = native_error.get("codexErrorInfo")
+    detail = None
+    if isinstance(info, dict) and len(info) == 1:
+        info, detail = next(iter(info.items()))
+    if not isinstance(info, str) or info not in _NATIVE_ERROR_TYPES:
+        return evidence
+    evidence["native_error"] = info
+    status = detail.get("httpStatusCode") if isinstance(detail, dict) else None
+    if type(status) is int and 100 <= status <= 599:
+        evidence["http_status"] = status
+    return evidence
+
+
 class BoundedTurnFailure(ValueError):
     """A fixed protocol failure label, separate from private provider messages."""
 
     def __init__(self, code, message, native_error=None):
         super().__init__(message)
-        self.evidence = {"code": code}
-        if not isinstance(native_error, dict):
-            return
-        info = native_error.get("codexErrorInfo")
-        detail = None
-        if isinstance(info, dict) and len(info) == 1:
-            info, detail = next(iter(info.items()))
-        if not isinstance(info, str) or info not in _NATIVE_ERROR_TYPES:
-            return
-        self.evidence["native_error"] = info
-        status = detail.get("httpStatusCode") if isinstance(detail, dict) else None
-        if type(status) is int and 100 <= status <= 599:
-            self.evidence["http_status"] = status
+        self.evidence = {"code": code, **native_category(native_error)}
 
 
 class Stdio:
@@ -112,7 +121,7 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
     """
     if model != "gpt-6.2-sol" or type(output_limit) is not int or not 1 <= output_limit <= 32768:
         raise BoundedTurnFailure("invalid_generation_selection", "expected Sol 6.2 with an explicit bounded output budget")
-    if not 0 < deadline_ms - int(time.time() * 1000) <= 300000:
+    if not 0 < deadline_ms - int(time.time() * 1000) <= MAX_TIMEOUT_SECONDS * 1000:
         raise BoundedTurnFailure("invalid_deadline", "invalid native generation deadline")
 
     cycle = str(uuid4())
@@ -126,6 +135,7 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
     usage = None
     final = None
     observed_turn = None
+    scheduled_retries = 0
     step = 1
     wire.send({"id": step, "method": "initialize", "params": {
         "clientInfo": {"name": "dmk-bounded-generation", "version": "1"},
@@ -247,6 +257,21 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
                     if final is not None or not isinstance(item.get("text"), str) or not item["text"]:
                         raise BoundedTurnFailure("invalid_final_message", "expected exactly one final native message")
                     final = item["text"]
+            elif method == "error":
+                # The provider closed the one authorized physical attempt with a
+                # transient error and native Codex scheduled its own retry. That
+                # retry needs a second attempt, which maxProviderAttempts=1 refuses
+                # before sending. Retain only the category, never provider text,
+                # so a deadline that expires during the backoff is recognisable.
+                if (params.get("willRetry") is True and attempt is not None and usage is None
+                        and final is None and completed_turn is None
+                        and (turn_id is None or params.get("turnId") == turn_id)):
+                    scheduled_retries += 1
+                    retain("native_retry_scheduled", {
+                        "attempt_id": attempt["attemptId"], "ordinal": attempt["ordinal"],
+                        "notifications": scheduled_retries,
+                        **native_category(params.get("error")),
+                    })
             elif method == "turn/completed":
                 ended = params["turn"]
                 if ended.get("status") != "completed" or ended.get("error") is not None:
@@ -264,8 +289,10 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
     raise BoundedTurnFailure("response_frame_count_limit", "too many native frames")
 
 
-def execute(argv, *, credential_fd, timeout=300, **request):
+def execute(argv, *, credential_fd, timeout=DEFAULT_TIMEOUT_SECONDS, **request):
     """Run only the caller's isolated child. Never attach to a shared daemon."""
+    if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT_SECONDS:
+        raise BoundedTurnFailure("invalid_deadline", "invalid native generation deadline")
     deadline = time.monotonic() + timeout
     deadline_ms = int(time.time() * 1000) + timeout * 1000
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

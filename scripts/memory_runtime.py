@@ -73,7 +73,7 @@ def profile(path):
         and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", generation["credential_env"])
     )
     native_generation = (
-        set(generation) == generation_fields
+        set(generation) - {"timeout_seconds"} == generation_fields
         and generation["provider"] == "openai-codex-native"
         and generation["model"] == "gpt-6.2-sol"
         and review.get("model") == "gpt-6.2-sol"
@@ -86,6 +86,11 @@ def profile(path):
         or not 1 <= generation["output_token_limit"] <= 32768
     ):
         raise ValueError("explicit supported low-effort bounded generation profile required")
+    # Native turn deadline (#119). Not part of the retained model policy. One
+    # turn stays far below the generated worker unit's TimeoutStartSec=30min.
+    timeout = generation.get("timeout_seconds", 300)
+    if type(timeout) is not int or not 30 <= timeout <= 600:
+        raise ValueError("generation.timeout_seconds must be an integer from 30 to 600")
     if (
         set(review) - {"provider", "model", "effort", "catalog", "credential_file", "binary"}
         or not {"provider", "model", "effort", "catalog"} <= set(review)

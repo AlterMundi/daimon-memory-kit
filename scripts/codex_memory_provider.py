@@ -176,7 +176,10 @@ def command(request, catalog, empty_cwd, logs, binary='codex'):
     return (argv if bounded else argv + ["-"]), stdin
 
 
-def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex'):
+def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex',
+             timeout=bounded_native_turn.DEFAULT_TIMEOUT_SECONDS):
+    if type(timeout) is not int or not 1 <= timeout <= bounded_native_turn.MAX_TIMEOUT_SECONDS:
+        raise ValueError("native turn timeout must be an integer from 1 to 600 seconds")
     root, catalog, request_path = (
         Path(root).resolve(),
         Path(catalog).resolve(),
@@ -252,7 +255,7 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
         usage=None,
         billed_cost_usd=None,
         qualification=False,
-        timeout_seconds=300,
+        timeout_seconds=timeout,
     )
     bounded = request.get("output_token_limit") is not None
     if bounded:
@@ -295,7 +298,7 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
 
             content, usage = bounded_native_turn.execute(
                 isolated, credential_fd=credential_fd, model=model, cwd=str(cwd.resolve()),
-                text=stdin, schema=strict_schema,
+                text=stdin, schema=strict_schema, timeout=timeout,
                 output_limit=request["output_token_limit"], retain=retain,
             )
             receipt["native_response_content"] = content
@@ -311,7 +314,7 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
                 input=stdin,
                 text=True,
                 capture_output=True,
-                timeout=300,
+                timeout=timeout,
                 pass_fds=(credential_fd,),
             )
             events = [
