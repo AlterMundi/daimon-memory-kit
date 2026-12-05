@@ -44,6 +44,10 @@ COMPATIBLE_MEMORY_PRIORITY_PREDECESSOR = 'de1e33d28f026874077663e9a6e6707990ee0f
 COMPATIBLE_PROGRESSIVE_CONTEXT_PREDECESSOR = 'd5fb7e45581ecc4e2aa9c0a53fe563024215050e544cb5ab11fb5739588bb498'
 COMPATIBLE_CONTEXT_BOUND_PREDECESSOR = '460e04fbd1a48982ecb4edb6df96d8b6648c41c33392254435a1481258ad207d'
 COMPATIBLE_PAGE_BUDGET_PREDECESSOR = 'b3b37f136837afd72ca7ded81a85c68a4db3d013ecd6014f250e80e27e3d9542'
+# Producer fingerprint of v3.8.0 and the 2026-11-30 tags. v3.9.0 only counts
+# navigation invocations and treats a legacy journal's retained steps as one, so
+# batches pending under that fingerprint resume instead of being refused.
+COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR = 'a56c4cc30dce36d3d341778373fdae29ac769ab51d93b34316e8eb84ecbdcb81'
 
 
 class CanonicalContextChanged(ValueError):
@@ -67,7 +71,8 @@ def compatible_code_hash(fingerprint, *, current=None):
                            COMPATIBLE_REPEATED_LOOKUP_PREDECESSOR, COMPATIBLE_SOURCE_LIMIT_PREDECESSOR,
                            COMPATIBLE_TOOL_MEDIA_PREDECESSOR, COMPATIBLE_LOOKUP_LIMIT_PREDECESSOR,
                            COMPATIBLE_SOURCE_ENVELOPE_PREDECESSOR, COMPATIBLE_MEMORY_PRIORITY_PREDECESSOR,
-                           COMPATIBLE_PROJECT_MILESTONES_PREDECESSOR}
+                           COMPATIBLE_PROJECT_MILESTONES_PREDECESSOR,
+                           COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR}
 
 
 def _refresh_changed_context(memory, job, job_path):

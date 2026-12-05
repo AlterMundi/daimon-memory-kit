@@ -439,3 +439,27 @@ def test_legacy_navigation_journal_counts_its_retained_steps_as_one_invocation()
     assert selection_navigation.request_for(job)['response_schema'] == selection_navigation.response_schema()
     job['navigation']['invocations'] = selection_navigation.MAX_NAVIGATION_INVOCATIONS + 1
     assert selection_navigation.request_for(job)['response_schema'] != selection_navigation.response_schema()
+
+
+def test_batch_pending_under_the_previous_release_resumes(setup, monkeypatch):
+    """A batch journaled by v3.8.0 (or the 2026-11-30 tags) resumes under the successor."""
+    import portable_capture
+    import portable_producer
+    memory, inbox, state, _, binding, *_ = setup
+    requests = []
+
+    def propose(request, directory):
+        requests.append(request)
+        if request['response_schema'] == portable_capture.block_schema():
+            return {'selection': dict(outcome='omitted', reason='Fixture', records=[], links=[])}
+        return lookup(query=f'distinct query {len(requests)}')
+
+    old = portable_producer.COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR
+    with monkeypatch.context() as patch:
+        patch.setattr(portable_producer, '_code_hash', lambda: old)
+        assert process_once(memory, inbox, state, propose, binding, navigation_steps=1)['state'] == 'pending'
+    job = json.loads((state / 'batch-1.json').read_text())
+    assert job['code_hash'] == old
+    assert portable_producer.compatible_code_hash(old)
+    assert process_once(memory, inbox, state, propose, binding, navigation_steps=1)['state'] == 'pending'
+    assert len(requests) == 2

@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## [3.9.1] — 2026-12-05
+
+- A capture batch left pending by v3.8.0 or the 2026-11-30 tags resumes under
+  this release. v3.9.0 changed the producer fingerprint without accepting the
+  previous one, so a pending batch stopped with `phase_failed`
+  (`pending producer code/binding changed`) instead of continuing its navigation.
+
 ## [3.9.0] — 2026-12-05
 
 - Capture navigation converges across resumed worker invocations. A selection
