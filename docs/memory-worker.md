@@ -278,11 +278,17 @@ navigation associations, not independent factual support.
 Two successive lookup rounds with the same previously observed requests and
 results end navigation. Distinct requests can advance the review for up to 32
 completed lookup rounds per selection attempt, counting retained rounds across
-worker invocations. The final request uses the retained source excerpts and
-complete originals. It may explicitly defer if the evidence is insufficient.
+worker invocations, and for at most three worker invocations that dispatched
+navigation. The next invocation asks for the final decision. The final request
+uses the retained source excerpts and complete originals. It may explicitly
+defer if the evidence is insufficient. A job journaled before this invocation
+count existed counts its retained steps as one invocation.
 For a low-cost daily run, use `max_steps: 3` to visit capture, organization
-and indexing once, and `navigation_steps: 1` to limit capture selection to one
-round. Retained lookups carry over to the next run. Sleep triage has its own
+and indexing once, and a `navigation_steps` budget large enough for a typical
+selection (8 is a good start). Retained lookups carry over to the next run.
+With `navigation_steps: 1` a daily worker advanced one round per day: on
+2026-12-04 one CompAII batch had spent nine days and 16 rounds in lookup while
+every later source waited behind it. Sleep triage has its own
 step budget and runs after the core phases.
 If a paged lookup needs more source context and the final decision defers, the
 worker retains the required byte count. Set a sufficient receiving source limit

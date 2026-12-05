@@ -405,3 +405,37 @@ def test_alternating_previously_seen_lookups_finish_with_existing_source_evidenc
     updated = step(search, dict(status='ok', items=[dict(record_uid='new-match')]))
     job['navigation']['steps'][-2] = updated
     assert selection_navigation.request_for(job)['response_schema'] == selection_navigation.response_schema()
+
+
+def test_navigation_spread_over_invocations_reaches_a_final_request(setup):
+    """A one-step daily budget must not keep a batch in lookup for weeks."""
+    import portable_capture
+    import selection_navigation
+    memory, inbox, state, _, binding, *_ = setup
+    requests = []
+
+    def propose(request, directory):
+        requests.append(request)
+        if request['response_schema'] == portable_capture.block_schema():
+            return {'selection': dict(outcome='omitted', reason='Fixture', records=[], links=[])}
+        return lookup(query=f'distinct query {len(requests)}')
+
+    outcomes = [process_once(memory, inbox, state, propose, binding, navigation_steps=1)
+                for _ in range(selection_navigation.MAX_NAVIGATION_INVOCATIONS)]
+    assert [o['state'] for o in outcomes] == ['pending'] * selection_navigation.MAX_NAVIGATION_INVOCATIONS
+    assert all(r['response_schema'] == selection_navigation.response_schema() for r in requests)
+
+    assert process_once(memory, inbox, state, propose, binding, navigation_steps=1)['state'] == 'complete'
+    assert requests[-1]['response_schema'] == portable_capture.block_schema()
+    assert 'Do not request another lookup' in requests[-1]['messages'][0]['content']
+
+
+def test_legacy_navigation_journal_counts_its_retained_steps_as_one_invocation():
+    import selection_navigation
+    source = dict(id='source', content='New source evidence.', status='new')
+    steps = [dict(proposal=dict(selection=dict(outcome='lookup', requests=[dict(action='search', query=f'q{i}')])),
+                  results=[dict(status='ok', results=[])]) for i in range(3)]
+    job = dict(inputs=dict(sources=[source], context={}), navigation=dict(canon=[], steps=steps))
+    assert selection_navigation.request_for(job)['response_schema'] == selection_navigation.response_schema()
+    job['navigation']['invocations'] = selection_navigation.MAX_NAVIGATION_INVOCATIONS + 1
+    assert selection_navigation.request_for(job)['response_schema'] != selection_navigation.response_schema()

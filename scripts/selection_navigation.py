@@ -123,6 +123,12 @@ def resume_deferred_source(job, job_path, budget):
 
 MAX_SELECTION_CONTEXT_BYTES = 700_000
 MAX_COMPLETED_LOOKUP_ROUNDS = 32
+# Lookups may span resumed invocations, but not indefinitely: a daily worker with
+# a small per-invocation budget otherwise keeps one batch (and every later source)
+# pending for weeks while the selector pages through originals. After this many
+# invocations that dispatched navigation, the next request asks for a final
+# decision (or an explicit deferral naming the missing evidence).
+MAX_NAVIGATION_INVOCATIONS = 3
 
 
 class SelectionContextTooLarge(ValueError):
@@ -177,6 +183,7 @@ def request_for(job, *, final_only=False):
     compact_messages = [message.copy() for message in messages]
     completed_lookups = sum('results' in step for step in state['steps'])
     if (final_only or source_limit or completed_lookups >= MAX_COMPLETED_LOOKUP_ROUNDS
+            or state.get('invocations', 0) > MAX_NAVIGATION_INVOCATIONS
             or _repeated_lookups(state)
             or last_step.get('request', {}).get('response_schema') == final_schema):
         return final_request()
@@ -255,12 +262,18 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
     reader = Reader.live_pool(database, being_ref=binding['subject'],
         body_ref=binding['source_instance'],max_bytes=24000,retrieval=retrieval,backend=backend)
     dispatched = 0
+    counted = False
     while True:
         if state.get('halted_reason'):
             return None, dispatched
         if not state['steps'] or any(k in state['steps'][-1] for k in ('results','feedback')):
             if dispatched >= steps:
                 return None, dispatched
+            if not counted:
+                # A job journaled before this counter existed already spent at
+                # least one invocation on its retained steps.
+                state['invocations'] = state.get('invocations', 1 if state['steps'] else 0) + 1
+                counted = True
             try:
                 request = request_for(job)
             except SelectionContextTooLarge as error:
