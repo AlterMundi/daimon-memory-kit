@@ -39,6 +39,7 @@ def test_plan_selects_owned_deltas_and_explains_every_skip(profile):
     assert set(asked) == {'General', 'Refactor'}
     assert asked['General']['new_turns'] == 2  # the failed turn is not learning evidence
     assert asked['Refactor']['busy_now'] is True  # still planned; the Gateway hold waits for idle
+    assert asked['General']['since'] == '2026-11-28T07:00:00+00:00'  # first harvest: last 7 days only
     reasons = {s['title']: s['reason'] for s in plan['skipped']}
     assert 'excluded' in reasons['SabioGPT'] and 'excluded' in reasons['Sueño']
     assert 'only 1 new turn' in reasons['Lonely']
@@ -65,6 +66,17 @@ def test_same_delta_is_asked_once_and_new_activity_gets_a_new_request(profile):
     assert follow_up['since_turn'] == 11 and follow_up['new_turns'] == 2
     assert follow_up['request_id'] != general['request_id']
     assert follow_up['since'].startswith('2026-12-04T11:02')
+
+
+def test_first_harvest_only_covers_the_recent_lookback(profile):
+    profile['budget']['initial_lookback_days'] = 1  # cutoff 2026-12-04T07:00Z
+    with sqlite3.connect(profile['inventory']['database']) as con:
+        con.executemany('INSERT INTO turns VALUES (?,?,?,?,?)', [
+            (1, 3, 'completed', None, '2026-10-01T10:00:00+00:00'),
+            (2, 3, 'completed', None, '2026-10-02T10:00:00+00:00')])
+    plan = harvest.plan(profile, now=NOW)
+    assert 'Quiet' not in {r['title'] for r in plan['requests']}
+    assert {r['title']: r['new_turns'] for r in plan['requests']}['General'] == 2
 
 
 def test_dry_run_never_records_a_pending_request(profile):

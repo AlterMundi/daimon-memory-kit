@@ -15,7 +15,9 @@ own; the only model work is the answer each conversation gives in its own turn.
 1. **Plan** (model-free, `session_harvest.py plan`). Reads the owner's Gateway
    store read-only: sessions and their completed turns. A session is a candidate
    when it has at least `min_completed_turns` completed turns after its harvest
-   cursor. Failed and cancelled turns are not evidence. The sleep conversation
+   cursor. Failed and cancelled turns are not evidence. A session without a
+   cursor is asked only about the last `initial_lookback_days` (default 7), never
+   about its whole history. The sleep conversation
    itself, arbiter topics and configured exclusions are never asked. Candidates
    are ordered by new activity and capped by `max_sessions_per_night`. An
    optional account-pool snapshot (`quota.status_file`, `remaining_fraction`)
@@ -71,7 +73,7 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
   "inventory": {"kind": "gateway-sqlite", "owner": "compaii",
                 "database": "/private/gateway/store.sqlite3",
                 "sleep_topic": "Sueño", "exclude_titles": ["SabioGPT", "SabioClaude"]},
-  "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2},
+  "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2, "initial_lookback_days": 7},
   "window": {"hold_hours": 6},
   "quota": {"status_file": "/private/account-pool/status.json", "min_remaining_fraction": 0.25},
   "routing": {

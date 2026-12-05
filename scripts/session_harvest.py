@@ -80,6 +80,16 @@ def now_utc():
     return dt.datetime.now(dt.timezone.utc)
 
 
+def parse_time(value):
+    """Gateway stores RFC3339 with nanoseconds; keep microseconds for Python."""
+    value = value.strip().replace('Z', '+00:00')
+    match = re.match(r'^(.*?\.\d{6})\d*(.*)$', value)
+    if match:
+        value = match.group(1) + match.group(2)
+    parsed = dt.datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+
+
 def load_profile(path):
     profile = json.loads(Path(path).read_text())
     if profile.get('schema') != PROFILE_SCHEMA:
@@ -170,12 +180,16 @@ def plan(profile, *, now=None):
     budget = profile['budget']
     max_sessions = int(budget.get('max_sessions_per_night', 6))
     min_turns = int(budget.get('min_completed_turns', 2))
+    # A session with no cursor yet is asked only about recent work, never its whole history.
+    lookback = now - dt.timedelta(days=float(budget.get('initial_lookback_days', 7)))
     quota = quota_state(profile)
     candidates, skipped = [], []
     for session in inventory(profile):
         cursor = cursors.get(str(session['id']), {})
         since_turn = cursor.get('through_turn', 0)
         delta = [t for t in session['turns'] if t[0] > since_turn]
+        if 'through_turn' not in cursor:
+            delta = [t for t in delta if parse_time(t[1]) >= lookback]
         record = dict(session_id=session['id'], title=session['title'])
         if session['excluded']:
             if delta:
@@ -190,7 +204,7 @@ def plan(profile, *, now=None):
         if pending and pending.get('through_turn') == delta[-1][0]:
             skipped.append(dict(record, reason='already asked for this delta; waiting for its answer'))
             continue
-        since = cursor.get('through_at') or f'its first turn ({delta[0][1][:10]})'
+        since = cursor.get('through_at') or lookback.replace(microsecond=0).isoformat()
         through_turn, through_at = delta[-1]
         candidates.append(dict(
             record, busy_now=session['busy'], new_turns=len(delta),
@@ -430,7 +444,8 @@ def night_report(result, profile):
         lines += ['## Would ask' if result['mode'] == 'dry-run' else '## Asked', '',
                   '| Session | New turns | Since | Through | Busy now | Request |', '|---|---|---|---|---|---|']
         for item in result['requests']:
-            lines.append(f"| {item['title']} | {item['new_turns']} | {item['since'][:16]} | {item['through_at'][:16]} | "
+            lines.append(f"| {item['title']} | {item['new_turns']} | {item['since'][:16].replace('T', ' ')} | "
+                         f"{item['through_at'][:16].replace('T', ' ')} | "
                          f"{'yes (held until idle)' if item['busy_now'] else 'no'} | {item['request_id'][:8]} |")
         lines.append('')
     if result['deferred_by_quota']:
