@@ -6,6 +6,16 @@
   `navigation_steps` budget can no longer keep a batch, and every later source,
   pending for weeks. Legacy journals count their retained steps as one invocation.
 
+- Session harvest (`scripts/session_harvest.py`, [docs](docs/session-harvest.md)):
+  during the sleep window, each of the being's own Gateway conversations with new
+  activity is asked once per delta what it learned that should become tribal
+  knowledge. The planning is model-free. Requests are attributed to the sleep
+  conversation and held until the target is idle and has capacity, under
+  per-night session and quota budgets. Answers are routed with provenance:
+  new DMK records (never overwrites; corrections stay as new records), skill and
+  context proposals, and configured experiment logs. Secret-like values are
+  withheld.
+
 - Releases are versioned `vX.Y.Z` tags cut from `main` by the Release workflow,
   with a reproducible runtime archive, a per-file manifest and `SHA256SUMS`.
   `scripts/dmk_release.py` installs a tag (never a branch) after verifying every
