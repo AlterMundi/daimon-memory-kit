@@ -1,8 +1,9 @@
 # DMK rename status and Oliva reconciliation
 
-Read-only observation on 2026-12-03. Nothing on any body was changed to
-produce this record. It complements [dmk-naming.md](dmk-naming.md), which
-holds the naming decision and the compatibility identifiers.
+Read-only observation on 2026-12-03, with the status table updated after the
+2026-12-06 selection of `v3.10.0`. The Oliva sections below are unchanged.
+It complements [dmk-naming.md](dmk-naming.md), which holds the naming
+decision and the compatibility identifiers.
 
 ## Definition of closed
 
@@ -21,8 +22,8 @@ compatible implementation, not text substitution.
 | --- | --- |
 | Repository, skill, docs, CLI | Done. `AlterMundi/daimon-memory-kit`, shared skill `daimon-memory-kit`, `scripts/dmk` primary and `scripts/hmk` forwarding (#3, #108). |
 | Research split | Done. Private archive recorded (#106, #109). |
-| Worker runtime from tags | Seven of eight bodies select `dmk-runtime-*` tags (2026-11-30 receipt in #1). Re-observed on 2026-12-03 for CompAII (`dmk-runtime-2026-11-30-r2`) and Emma (`dmk-runtime-2026-11-30`). Eko, Pixin, Calipso, C-137 and Noodles are reported by that receipt and were not re-observed here. The `dmk-runtime-*` tags are not versioned releases with artifacts. Every body moves again to the first `vX.Y.Z` release. |
-| MCP readers from tags | Open. The observed readers (CompAII, Oliva) run `dmk_mcp.py` from older named release directories, not from a tag. The others were not observed. |
+| Worker runtime from tags | Selected on seven of eight bodies, acceptance pending. On 2026-12-06 CompAII, Eko, Emma, Pixin, Calipso, C-137 and Noodles were moved to `v3.10.0` (main `fd7cd3b`), installed from the release assets with `--expected-commit` and verified, and selected with `dmk_release.py selection` as the last drop-in (previous selection kept for rollback). Before: CompAII and Eko on `v3.9.1`, the other five on `dmk-runtime-2026-11-30`. Acceptance waits for each body's next scheduled run receipt. Oliva is excluded until consent (below). |
+| MCP readers from tags | Repointed for the same seven bodies on 2026-12-06: each existing reader's `dmk_mcp.py` argument points at `runtime/v3.10.0` with its binding unchanged, and a start plus tool listing answered. New or resumed harness processes pick it up; running ones keep their previous reader. Oliva's reader is unchanged. |
 | Oliva | Open. See below. |
 | Legacy repository | Open decision. `nicoechaniz/hermes-memory-kit` is public and not archived. Archiving it, or adding a pointer, is the owner's decision. |
 | Compatibility identifiers | Kept on purpose (see above). Not a blocker for closing. |
