@@ -41,6 +41,9 @@ triage settings or the paired profile:
 "decisions": {"provider": "claude-pool", "socket": "/run/dmk/pool-call.sock"}
 ```
 
+A body in a virtual machine names the host service as `"socket": "vsock:2:<port>"`.
+The host binds that port to the VM's context ID.
+
 The request keeps the same items, window and predicate names, without native
 identifiers, and its retained hash names `claude-haiku-5-5`. Receipts keep the
 same format. Claude's cache reads count as cached input. A request the service

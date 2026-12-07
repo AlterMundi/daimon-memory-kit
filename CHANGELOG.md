@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+## [3.11.1] — 2026-12-07
+
+- The Claude pool provider accepts `"socket": "vsock:2:<port>"` so a body running in
+  a virtual machine reaches the host pool-call service; incus proxy devices on VMs
+  cannot carry a unix socket.
+
 ## [3.11.0] — 2026-12-07
 
 - Sleep triage can use the host's Claude pool-call service (`claude-haiku-5-5`
