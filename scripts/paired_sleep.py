@@ -385,7 +385,7 @@ def verified_binding(profile, config):
     return binding
 
 
-def run(profile, root, *, worker_settings=None):
+def run(profile, root, *, worker_settings=None, retry=None):
     config = json.loads((root/'binding.json').read_bytes())
     if config['schema'] != SCHEMA:
         raise ValueError('unsupported paired binding')
@@ -432,9 +432,13 @@ def run(profile, root, *, worker_settings=None):
     settings = dict(state_dir=str(triage), initial_after=initial, steps=4,
                     human_id=config['human_id'], credential_env='DMK_DECISIONS_API_KEY',
                     max_age_seconds=93600, source_review_report=profile.get('source_review_report'))
+    if profile.get('decisions') is not None:
+        settings['decisions'] = profile['decisions']
     if worker_settings is not None:
         settings.update({key: worker_settings[key] for key in
                          ('steps', 'credential_env', 'max_age_seconds')})
+        if 'decisions' in worker_settings:
+            settings['decisions'] = worker_settings['decisions']
         if 'provider_blocked' in worker_settings:
             settings['provider_blocked'] = worker_settings['provider_blocked']
     value = dict(state_dir=str(root), sleep_triage=settings)
@@ -443,7 +447,7 @@ def run(profile, root, *, worker_settings=None):
                          telegram_text=profile.get('telegram_text') is True,
                          voice_transcripts=profile.get('voice_transcripts') is True,
                          foreground_voice_transcripts=profile.get('foreground_voice_transcripts') is True,
-                         foreground_direct_inputs=foreground_direct_inputs)
+                         foreground_direct_inputs=foreground_direct_inputs, retry=retry)
     out = saved['status']['sleep_triage']
     capture_complete = source['capture_complete'] and not foreground_remaining
     return dict(triage=out, state=('pending' if out['state'] != 'blocked' and not capture_complete else out['state']),
@@ -490,7 +494,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('action', choices=('enroll', 'run'))
     p.add_argument('--profile', required=True, type=Path)
+    p.add_argument('--retry-request', help='Exact hash of a retained request the provider rejected')
+    p.add_argument('--reason', help='Why the rejected request can now be retried')
     args = p.parse_args()
+    if bool(args.retry_request) != bool(args.reason) or (args.retry_request and args.action != 'run'):
+        p.error('--retry-request and --reason go together, with run')
     os.umask(0o077)
     profile = json.loads(args.profile.read_bytes())
     root = Path(profile['state_dir'])
@@ -504,12 +512,14 @@ def main():
             print(json.dumps(dict(state='enrolled')))
             return
         backup = maintain_backup(profile, root) if 'backup_profile' in profile else None
-        credential = os.environ.get('CREDENTIALS_DIRECTORY')
-        key = (Path(credential)/'dmk-decisions').read_text().strip() if credential else sys.stdin.read(1025).strip()
-        if not 10 < len(key) <= 1024 or any(char.isspace() for char in key):
-            raise ValueError('existing scoped Decisions credential required')
-        os.environ['DMK_DECISIONS_API_KEY'] = key
-        outcome = run(profile, root)
+        if profile.get('decisions') is None:
+            # OpenAI Decisions needs its scoped key; the Claude pool provider needs none.
+            credential = os.environ.get('CREDENTIALS_DIRECTORY')
+            key = (Path(credential)/'dmk-decisions').read_text().strip() if credential else sys.stdin.read(1025).strip()
+            if not 10 < len(key) <= 1024 or any(char.isspace() for char in key):
+                raise ValueError('existing scoped Decisions credential required')
+            os.environ['DMK_DECISIONS_API_KEY'] = key
+        outcome = run(profile, root, retry=(args.retry_request, args.reason) if args.retry_request else None)
         if backup is not None:
             outcome['backup'] = backup
         checkpoint(root/'receiving.json', outcome)

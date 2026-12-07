@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+## [3.11.0] — 2026-12-07
+
+- Sleep triage can use the host's Claude pool-call service (`claude-haiku-5-5`
+  through the Claude Code subscription pool) instead of an OpenAI Decisions key:
+  `"decisions": {"provider": "claude-pool", "socket": ...}` in the triage settings
+  or paired profile. No credential is read for it. Same receipts and packets, with
+  the packet's model recorded.
+- A request the provider refused before any work (`remote_completion: rejected`)
+  can be released with the explicit retry, like an HTTP rejection. An OpenAI
+  request rejected over HTTP moves to the pool provider only by explicit retry of
+  its retained hash. `paired_sleep.py run` accepts `--retry-request`/`--reason`.
+- `sleep_memory_review.py --compare-socket` re-scores retained Decisions pages
+  through the pool and reports content-free agreement per route.
+
 ## [3.10.0] — 2026-12-05
 
 - The bounded native turn deadline is configurable as `generation.timeout_seconds`

@@ -16,11 +16,30 @@ import paired_sleep
 import sleep_triage
 
 
-def read_candidate(binding, root, packet_id, item, *, gateway_original=None, telegram_text=False,
-                   voice_transcripts=False, foreground_voice_transcripts=False,
-                   foreground_direct_inputs=False, foreground_after=None, foreground_filter=None):
+def read_candidate(binding, root, packet_id, item, **selection):
     """Reconstruct one exact authorized human excerpt without reopening its session."""
-    if not re.fullmatch(r'[0-9a-f]{64}', packet_id) or type(item) is not int or not 0 <= item < 8:
+    if type(item) is not int or not 0 <= item < 8:
+        raise ValueError('select a packet hash and a human item index')
+    packet, owner, row, page, context = read_page(binding, root, packet_id, item=item, **selection)
+    source = page[item]
+    receipt = packet['decision']
+    followup = packet['context_decision']
+    candidate = dict(
+        schema='dmk.sleep-memory-review/v1', packet_id=packet_id, item=item,
+        owner=owner, state=packet['state'], revision=row['revision'],
+        delta_sha256=row['delta_sha256'], model=packet['model'],
+        probability=receipt['scores'].get(f'memory_{item}'),
+        context_probability=(followup['scores'].get(f'memory_{item}') if followup else None),
+        assistant_context=context, source=source,
+    )
+    return {**candidate, 'fingerprint': sha(wire(candidate).encode())}
+
+
+def read_page(binding, root, packet_id, *, item=0, gateway_original=None, telegram_text=False,
+              voice_transcripts=False, foreground_voice_transcripts=False,
+              foreground_direct_inputs=False, foreground_after=None, foreground_filter=None):
+    """Reconstruct one retained packet's exact page and assistant context."""
+    if not isinstance(packet_id, str) or not re.fullmatch(r'[0-9a-f]{64}', packet_id):
         raise ValueError('select a packet hash and a human item index')
     if binding.get('schema') != 'hmk.codex-hook-binding/v2':
         raise ValueError('explicit existing forward capture binding required')
@@ -78,18 +97,49 @@ def read_candidate(binding, root, packet_id, item, *, gateway_original=None, tel
             pointers = [{k: v for k, v in piece.items() if k != 'text'} for piece in context]
             if pointers != packet['assistant_context']:
                 raise ValueError('assistant context differs from retained evidence')
-    source = page[item]
-    receipt = packet['decision']
-    followup = packet['context_decision']
-    candidate = dict(
-        schema='dmk.sleep-memory-review/v1', packet_id=packet_id, item=item,
-        owner=owner, state=packet['state'], revision=row['revision'],
-        delta_sha256=row['delta_sha256'], model=packet['model'],
-        probability=receipt['scores'].get(f'memory_{item}'),
-        context_probability=(followup['scores'].get(f'memory_{item}') if followup else None),
-        assistant_context=context, source=source,
-    )
-    return {**candidate, 'fingerprint': sha(wire(candidate).encode())}
+    return packet, owner, row, page, context
+
+
+def compare(binding, root, transport, *, limit=20, **selection):
+    """Re-score retained Decisions pages with another provider; report agreement only, never text."""
+    root = Path(root)
+    retained = []
+    for path in (root / 'packets').glob('*.json'):
+        packet = json.loads(path.read_bytes())
+        decision = packet.get('decision')
+        if (packet.get('state') in {'classified', 'needs_review'} and isinstance(decision, dict)
+                and isinstance(decision.get('scores'), dict) and packet.get('model') == sleep_triage.MODEL):
+            retained.append((packet['observation'], packet['packet_id'], decision['scores']))
+    retained.sort(reverse=True)
+    pairs, refused, failed = {}, 0, 0
+    for _, packet_id, old in retained[:limit]:
+        _, owner, row, page, _ = read_page(binding, root, packet_id, **selection)
+        request = sleep_triage.request_for(page, model=sleep_triage.POOL_MODEL)
+        request['input'][0]['content'][0]['data']['window'] = sha(wire([owner, packet_id]).encode())
+        try:
+            new, rejected = sleep_triage.decisions(request, transport(request))
+        except ValueError:
+            failed += 1
+            continue
+        refused += len(rejected)
+        for name, score in new.items():
+            if name in old:
+                pairs.setdefault(name.rsplit('_', 1)[0], []).append((old[name], score))
+    report = {}
+    for route, values in sorted(pairs.items()):
+        entry = dict(questions=len(values),
+                     mean_abs_difference=round(sum(abs(a - b) for a, b in values) / len(values), 3))
+        for threshold in (0.5, 0.8):
+            key = str(threshold)
+            entry['agreement_at_' + key] = round(sum((a >= threshold) == (b >= threshold)
+                                                     for a, b in values) / len(values), 3)
+            entry['previous_only_at_' + key] = sum(a >= threshold > b for a, b in values)
+            entry['new_only_at_' + key] = sum(b >= threshold > a for a, b in values)
+            entry['previous_at_' + key] = sum(a >= threshold for a, _ in values)
+        report[route] = entry
+    return dict(schema='dmk.sleep-decisions-comparison/v1', previous_model=sleep_triage.MODEL,
+                model=sleep_triage.POOL_MODEL, pages=min(len(retained), limit) - failed,
+                failed_pages=failed, refused_answers=refused, routes=report)
 
 
 def apply_review(ledger, binding, candidate, fingerprint, decision):
@@ -160,12 +210,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', help='Existing canonical worker profile, when available')
     parser.add_argument('--paired-profile', help='Owner-local paired Decisions profile, if separate from the canonical worker')
-    parser.add_argument('--packet', required=True)
-    parser.add_argument('--item', required=True, type=int)
+    parser.add_argument('--packet')
+    parser.add_argument('--item', type=int)
+    parser.add_argument('--compare-socket', help='Re-score retained Decisions pages through this Claude pool-call socket')
+    parser.add_argument('--limit', type=int, default=20, help='Most recent retained pages to compare')
     parser.add_argument('--decision', help='Private JSON with fingerprint and reviewed CaptureLedger decision')
     args = parser.parse_args()
     if not args.profile and not args.paired_profile:
         parser.error('an existing worker or paired profile is required')
+    if args.compare_socket:
+        if args.packet or args.item is not None or args.decision or not 1 <= args.limit <= 200:
+            parser.error('--compare-socket takes no packet, item or decision, and a limit of 1-200')
+    elif not args.packet or args.item is None:
+        parser.error('--packet and --item are required')
     profile = memory_runtime.profile(args.profile) if args.profile else None
     binding = None
     if profile is not None:
@@ -218,6 +275,14 @@ def main():
         if args.decision:
             work = stack.enter_context(open(str(Path(binding['inbox']).resolve()) + '.worker.lock', 'a+b'))
             fcntl.flock(work, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.compare_socket:
+            selection = dict(gateway_original=resolver, telegram_text=telegram_text,
+                             voice_transcripts=voice_transcripts,
+                             foreground_voice_transcripts=foreground_voice_transcripts,
+                             foreground_direct_inputs=foreground_direct_inputs, **foreground)
+            print(json.dumps(compare(binding, root, sleep_triage.pool_transport(args.compare_socket),
+                                     limit=args.limit, **selection), indent=2))
+            return
         result = read_candidate(binding, root, args.packet, args.item,
                                 gateway_original=resolver, telegram_text=telegram_text,
                                 voice_transcripts=voice_transcripts,
