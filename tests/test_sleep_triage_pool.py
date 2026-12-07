@@ -156,3 +156,33 @@ def test_unreachable_pool_records_an_unsent_request(context, tmp_path):
 def test_provider_settings_are_validated(settings):
     with pytest.raises(ValueError, match='unsupported Decisions provider'):
         sleep_triage.provider(settings)
+
+
+def test_vm_guest_reaches_the_pool_over_vsock(context, tmp_path, pool):
+    import socket
+    binding, source, event = context
+    append(source, turn('visit', 'Renata visited.'))
+    capture(binding, event)
+    server, settings = pool()
+    assert sleep_triage.provider({'provider': 'claude-pool', 'socket': 'vsock:2:41271'})
+    for bad in ('vsock:3:41271', 'vsock:2:80', 'vsock:2:'):
+        with pytest.raises(ValueError):
+            sleep_triage.provider({'provider': 'claude-pool', 'socket': bad})
+    seen = []
+
+    class Bridge(socket.socket):
+        """Record the vsock address, then reach the fixture over its unix socket."""
+
+        def __init__(self, family, kind):
+            seen.append(family)
+            super().__init__(socket.AF_UNIX, kind)
+
+        def connect(self, address):
+            seen.append(address)
+            super().connect(settings['socket'])
+
+    send = sleep_triage.pool_transport('vsock:2:41271', connect=Bridge)
+    page = [dict(source_id='s', channel='c', received_at='t', start_char=0, text='Renata visited.')]
+    request = sleep_triage.request_for(page, model=sleep_triage.POOL_MODEL)
+    assert send(request)['answers'][0]['probability'] in (0.1, 0.9)
+    assert seen == [socket.AF_VSOCK, (2, 41271)]

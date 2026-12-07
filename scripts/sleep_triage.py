@@ -30,6 +30,8 @@ ENDPOINT = 'https://api.openai.com/v1/decisions'
 POOL_MODEL = 'claude-haiku-5-5'
 POOL_SCHEMA = 'daimon.pool-call.predicates/v1'
 POOL_TIMEOUT = 330
+# A VM guest reaches the host service over vsock: host context ID 2 and a port.
+VSOCK = re.compile(r'vsock:2:([1-9][0-9]{3,9})')
 POLICY = 'dmk.sleep-triage/v2'
 LEGACY_MEMORY_PRIORITY = 'something of lasting value that would help this being recognize its history, understand what changed, or find the thread again. Visits, encounters, relationships, first evidenced appearances of ideas, preferences and lessons are examples, never a closed list. Casual disclosures count. Routine work status alone does not'
 PREVIOUS_MEMORY_PRIORITY = 'a memorable interaction or lived experience, including people, relationships, places and what made it matter. Casual disclosures, evolving ideas and enduring preferences may qualify. A lasting decision or transferable lesson may qualify if it adds value beyond the project record. Omit operational details already answered there'
@@ -217,23 +219,31 @@ def provider(settings):
         return None
     if (not isinstance(settings, dict) or settings.get('provider') != 'claude-pool'
             or set(settings) - {'provider', 'socket', 'model'}
-            or not isinstance(settings.get('socket'), str) or not os.path.isabs(settings['socket'])
+            or not isinstance(settings.get('socket'), str)
+            or not (os.path.isabs(settings['socket']) or VSOCK.fullmatch(settings['socket']))
             or settings.get('model', POOL_MODEL) != POOL_MODEL):
         raise ValueError('unsupported Decisions provider settings')
     return dict(settings, model=POOL_MODEL)
 
 
 def pool_transport(path, *, connect=socket.socket):
-    """Send one Decisions-shaped request through the host's Claude pool-call socket."""
+    """Send one Decisions-shaped request through the host's Claude pool-call socket.
+
+    `path` is a unix socket path, or `vsock:2:<port>` from a virtual machine guest.
+    """
+    vsock = VSOCK.fullmatch(path)
+    family, address = ((socket.AF_VSOCK, (2, int(vsock.group(1)))) if vsock
+                       else (socket.AF_UNIX, path))
+
     def send(request):
         data = request['input'][0]['content'][0]['data']
         call = dict(schema=POOL_SCHEMA, model=request['model'], data=data,
                     questions=[dict(name=q['name'], instructions=q['instructions']) for q in request['questions']])
-        conn = connect(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn = connect(family, socket.SOCK_STREAM)
         try:
             conn.settimeout(POOL_TIMEOUT)
             try:
-                conn.connect(path)
+                conn.connect(address)
             except OSError:
                 raise PoolProblem('transport_error', False) from None
             conn.sendall(wire(call).encode() + b'\n')
