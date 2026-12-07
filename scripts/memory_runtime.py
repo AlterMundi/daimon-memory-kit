@@ -288,7 +288,7 @@ def run_paired_sleep(value, inbox, result):
 
 def run_sleep_triage(value, inbox, binding, result, *, gateway_original=None,
                      telegram_text=False, voice_transcripts=False, foreground_voice_transcripts=False,
-                     foreground_direct_inputs=False):
+                     foreground_direct_inputs=False, retry=None):
     from codex_coordinator import checkpoint
     from provider_status import ACTIONS, Alerts, ProviderProblem
     import sleep_health
@@ -306,8 +306,10 @@ def run_sleep_triage(value, inbox, binding, result, *, gateway_original=None,
         alerts = Alerts(inbox)
         after = None if (root / "cursor.json").exists() else settings["initial_after"]
         blocked = settings.get("provider_blocked")
+        decisions = settings.get("decisions")
+        provider_name = "claude-pool-decisions" if decisions else "openai-decisions"
         if blocked:
-            failure = ProviderProblem("openai-decisions", operation, {"code": blocked})
+            failure = ProviderProblem(provider_name, operation, {"code": blocked})
             receipt = dict(state="blocked", reason_code=blocked,
                            alert_id=alerts.report(operation, "selection", failure))
         else:
@@ -331,7 +333,9 @@ def run_sleep_triage(value, inbox, binding, result, *, gateway_original=None,
                                                                      after=cursor["after"])
                         foreground.update(foreground_after=cutoff, foreground_filter=exclude)
                     receipt = sleep_triage.run(binding, root, after=after, steps=settings["steps"],
-                                               api_key=os.environ.get(settings["credential_env"]),
+                                               api_key=(None if decisions else
+                                                        os.environ.get(settings["credential_env"])),
+                                               decisions=decisions, retry=retry,
                                                human_id=settings.get("human_id"), gateway_original=gateway_original,
                                                telegram_text=telegram_text, voice_transcripts=voice_transcripts,
                                                foreground_voice_transcripts=foreground_voice_transcripts,
@@ -358,10 +362,10 @@ def run_sleep_triage(value, inbox, binding, result, *, gateway_original=None,
                     problem = attempt.get("problem")
                     if not isinstance(problem, dict) or problem.get("code") not in ACTIONS:
                         problem = {"code": "dispatch_unresolved"}
-                    failure = ProviderProblem("openai-decisions", attempt.get("request_sha256", operation), problem)
+                    failure = ProviderProblem(provider_name, attempt.get("request_sha256", operation), problem)
                     incident = operation
                 elif isinstance(error, sleep_triage.CredentialRequired):
-                    failure = ProviderProblem("openai-decisions", operation, {"code": "authentication_failed"})
+                    failure = ProviderProblem(provider_name, operation, {"code": "authentication_failed"})
                     incident = operation
                 else:
                     failure = ProviderProblem("dmk", local_operation, {"code": "observation_unreadable"})

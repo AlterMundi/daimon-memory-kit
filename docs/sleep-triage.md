@@ -28,6 +28,40 @@ is provisional until measured against labeled examples.
 
 The result is probabilities and exact source pointers. No generated prose,
 tools, or second model is used. Usage is recorded when the service returns it.
+
+### Claude pool provider
+
+Instead of an OpenAI key, a body can send the same questions to the host's
+Claude pool-call service (DaimonApp `adapters/claude/pool-call.py`). That service
+answers through Claude Code with `claude-haiku-5-5` on a slot of the host's
+subscription pool. DMK reads no credential for it. Select it in the sleep
+triage settings or the paired profile:
+
+```json
+"decisions": {"provider": "claude-pool", "socket": "/run/dmk/pool-call.sock"}
+```
+
+The request keeps the same items, window and predicate names, without native
+identifiers, and its retained hash names `claude-haiku-5-5`. Receipts keep the
+same format. Claude's cache reads count as cached input. A request the service
+refuses before reaching the provider is recorded with `remote_completion:
+rejected`: a daily cap, exhausted pool, invalid request or unreachable socket.
+That rejection can be released with the explicit retry below. A timeout or
+provider error stays uncertain and is not retried.
+
+When a body changes provider while it holds an OpenAI request that the
+provider rejected over HTTP, the run keeps it held. The explicit retry names
+that retained hash. DMK checks that the current page reproduces it with the
+earlier request, archives the rejection with its reason, and sends the
+current provider's request. A paired profile runs the retry with
+`paired_sleep.py run --profile ... --retry-request <hash> --reason '<why>'`.
+
+Probabilities from a different model are not calibrated like Decisions. Before
+relying on them, compare on retained pages:
+`sleep_memory_review.py --paired-profile ... --compare-socket <socket> --limit 20`
+re-scores the most recent pages that Decisions classified. It reports only
+per-route agreement at 0.5 and 0.8, mean differences and counts. It writes no
+triage state and returns no text.
 Reconcile actual cost with [organization Decisions usage](https://developers.openai.com/api/docs/guides/decisions#monitor-usage)
 and account billing before projecting cost. Low scores remain reviewable and
 refused predicates remain unresolved during qualification.

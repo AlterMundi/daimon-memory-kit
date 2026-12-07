@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Review selected forward-capture deltas via OpenAI Decisions; retain private proposals."""
+"""Review selected forward-capture deltas with a Decisions provider; retain private proposals.
+
+Providers: OpenAI Decisions (an API key) or the host's Claude pool-call service
+(claude-haiku-5-5 through the Claude Code subscription pool, no key here)."""
 import argparse
 from contextlib import closing
 import fcntl
@@ -9,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import time
 import urllib.request
@@ -18,11 +22,14 @@ from paired_sleep import FOREGROUND_SCHEMA
 from codex_coordinator import checkpoint
 from codex_hook_capture import MAX_SOURCE_BYTES
 from portable_capture import block_sources, codex_sources
-from provider_status import classify
+from provider_status import ACTIONS, classify
 from sleep_usage import summarize
 
 MODEL = 'gpt-6-luna'
 ENDPOINT = 'https://api.openai.com/v1/decisions'
+POOL_MODEL = 'claude-haiku-5-5'
+POOL_SCHEMA = 'daimon.pool-call.predicates/v1'
+POOL_TIMEOUT = 330
 POLICY = 'dmk.sleep-triage/v2'
 LEGACY_MEMORY_PRIORITY = 'something of lasting value that would help this being recognize its history, understand what changed, or find the thread again. Visits, encounters, relationships, first evidenced appearances of ideas, preferences and lessons are examples, never a closed list. Casual disclosures count. Routine work status alone does not'
 PREVIOUS_MEMORY_PRIORITY = 'a memorable interaction or lived experience, including people, relationships, places and what made it matter. Casual disclosures, evolving ideas and enduring preferences may qualify. A lasting decision or transferable lesson may qualify if it adds value beyond the project record. Omit operational details already answered there'
@@ -135,7 +142,7 @@ def human_text(text, *, human_id=None):
         return ''
 
 
-def request_for(page, *, context=(), targets=None, memory_priority=None):
+def request_for(page, *, context=(), targets=None, memory_priority=None, model=MODEL):
     evidence = [dict(item=idx, channel=piece['channel'],
                      received_at=piece['received_at'], text=piece['text'])
                 for idx, piece in enumerate(page) if targets is None or idx in targets]
@@ -161,7 +168,7 @@ def request_for(page, *, context=(), targets=None, memory_priority=None):
                 'distinguish an idea from an outcome, or avoid a material misclassification? '
                 'Do not request context for routine replies, acknowledgments, or self-contained items.'
             )))
-    return dict(model=MODEL, input=[dict(role='user', content=[
+    return dict(model=model, input=[dict(role='user', content=[
         dict(type='input_json', data=dict(items=evidence, assistant_context=[
             dict(channel=part['channel'], text=part['text']) for part in context
         ]))
@@ -196,30 +203,103 @@ class CredentialRequired(ValueError):
     """An eligible request has not been sent because the worker has no key."""
 
 
-def dispatch(request, path, api_key, *, opener=urllib.request.urlopen):
+class PoolProblem(ValueError):
+    """A pool-call outcome other than complete; `sent` is False when nothing reached the provider."""
+
+    def __init__(self, code, sent):
+        super().__init__(code)
+        self.code, self.sent = code, sent
+
+
+def provider(settings):
+    """Validated Decisions provider settings: None (OpenAI key) or the Claude pool socket."""
+    if settings is None:
+        return None
+    if (not isinstance(settings, dict) or settings.get('provider') != 'claude-pool'
+            or set(settings) - {'provider', 'socket', 'model'}
+            or not isinstance(settings.get('socket'), str) or not os.path.isabs(settings['socket'])
+            or settings.get('model', POOL_MODEL) != POOL_MODEL):
+        raise ValueError('unsupported Decisions provider settings')
+    return dict(settings, model=POOL_MODEL)
+
+
+def pool_transport(path, *, connect=socket.socket):
+    """Send one Decisions-shaped request through the host's Claude pool-call socket."""
+    def send(request):
+        data = request['input'][0]['content'][0]['data']
+        call = dict(schema=POOL_SCHEMA, model=request['model'], data=data,
+                    questions=[dict(name=q['name'], instructions=q['instructions']) for q in request['questions']])
+        conn = connect(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            conn.settimeout(POOL_TIMEOUT)
+            try:
+                conn.connect(path)
+            except OSError:
+                raise PoolProblem('transport_error', False) from None
+            conn.sendall(wire(call).encode() + b'\n')
+            with conn.makefile('rb') as stream:
+                raw = stream.readline(262145)
+        except PoolProblem:
+            raise
+        except OSError:
+            raise PoolProblem('timeout', True) from None
+        finally:
+            conn.close()
+        answer = json.loads(raw) if raw else None
+        if not isinstance(answer, dict):
+            raise PoolProblem('provider_error', True)
+        if answer.get('state') == 'rejected':
+            code = {'invalid_request': 'invalid_request', 'daily_cap': 'rate_limited',
+                    'pool_unavailable': 'rate_limited', 'rate_limited': 'rate_limited'}.get(answer.get('code'))
+            raise PoolProblem(code or 'provider_error', code is None)
+        if answer.get('state') != 'complete':
+            raise PoolProblem('timeout' if answer.get('code') == 'timeout' else 'provider_error', True)
+        usage = answer.get('usage') if isinstance(answer.get('usage'), dict) else {}
+        cached = usage.get('cache_read_input_tokens')
+        # Claude reports cache reads apart from input; count them as cached input.
+        usage = {k: usage[k] for k in ('input_tokens', 'output_tokens', 'cache_creation_input_tokens')
+                 if type(usage.get(k)) is int and usage[k] >= 0}
+        if type(cached) is int and cached >= 0 and 'input_tokens' in usage:
+            usage['input_tokens'] += cached
+            usage['input_tokens_details'] = dict(cached_tokens=cached)
+        return dict(answers=answer.get('answers'), usage=usage, id=None)
+    return send
+
+
+def problem_for(error):
+    if isinstance(error, PoolProblem):
+        return dict(code=error.code, http_status=None, action=ACTIONS[error.code], provider='claude-pool',
+                    remote_completion='unknown' if error.sent else 'rejected')
+    return classify(error)
+
+
+def dispatch(request, path, api_key, *, opener=urllib.request.urlopen, transport=None):
     request_hash = sha(wire(request).encode())
     if path.exists():
         receipt = json.loads(path.read_text())
         if receipt['request_sha256'] != request_hash or receipt['state'] != 'complete':
             raise ValueError('retained dispatch needs explicit reconciliation; no automatic retry')
         return receipt
-    if not api_key:
+    if transport is None and not api_key:
         raise CredentialRequired('an OpenAI API credential is required for Decisions')
     checkpoint(path, dict(state='started', request_sha256=request_hash))
     started = time.monotonic()
-    call = urllib.request.Request(
-        ENDPOINT, data=wire(request).encode(),
-        headers={'Authorization': 'Bearer ' + api_key, 'Content-Type': 'application/json'},
-    )
     try:
-        with opener(call, timeout=30) as stream:
-            raw = stream.read(262145)
-        if len(raw) > 262144:
-            raise ValueError('Decisions response exceeds the receipt limit')
-        result = json.loads(raw)
+        if transport is not None:
+            result = transport(request)
+        else:
+            call = urllib.request.Request(
+                ENDPOINT, data=wire(request).encode(),
+                headers={'Authorization': 'Bearer ' + api_key, 'Content-Type': 'application/json'},
+            )
+            with opener(call, timeout=30) as stream:
+                raw = stream.read(262145)
+            if len(raw) > 262144:
+                raise ValueError('Decisions response exceeds the receipt limit')
+            result = json.loads(raw)
         scores, refused = decisions(request, result)
     except (OSError, ValueError, TypeError) as error:
-        problem = classify(error)
+        problem = problem_for(error)
         checkpoint(path, dict(state='failed', request_sha256=request_hash, problem=problem,
                               seconds=time.monotonic() - started))
         raise ValueError(problem['code'] + ': inspect retained Decisions attempt') from None
@@ -330,7 +410,8 @@ def assistant_context(con, row, binding, page):
     return context
 
 
-def write_packet(path, row, page, receipt, context=(), followup=None, context_requested=False, *, omission=None):
+def write_packet(path, row, page, receipt, context=(), followup=None, context_requested=False, *, omission=None,
+                 model=MODEL):
     sources = [{k: v for k, v in piece.items() if k != 'text'} for piece in page]
     review = receipt and (receipt['refused'] or (context_requested and (not followup or followup['refused'])))
     status = 'needs_review' if review else 'classified' if receipt else 'no_dialogue'
@@ -338,7 +419,7 @@ def write_packet(path, row, page, receipt, context=(), followup=None, context_re
                   conversation=row['conversation'], observation=row['id'],
                   revision=row['revision'], file_start=row['file_start'],
                   file_end=row['file_end'], delta_sha256=row['delta_sha256'],
-                  sources=sources, decision=receipt, model=MODEL if receipt else None,
+                  sources=sources, decision=receipt, model=model if receipt else None,
                   assistant_context=[{k: v for k, v in item.items() if k != 'text'} for item in context],
                   context_decision=followup)
     if omission is not None:
@@ -355,7 +436,8 @@ def release_rejection(root, active, request_hash, retry):
     receipt = json.loads(active.read_text())
     if (expected_hash != request_hash or receipt.get('request_sha256') != request_hash
             or receipt.get('state') != 'failed'
-            or receipt.get('problem', {}).get('http_status') not in {400, 401, 402, 403, 404, 429}
+            or (receipt.get('problem', {}).get('http_status') not in {400, 401, 402, 403, 404, 429}
+                and receipt.get('problem', {}).get('remote_completion') != 'rejected')
             or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500):
         raise ValueError('exact rejected HTTP request and explicit reason required; preserve uncertain effects')
     archive = root / 'rejections'
@@ -383,11 +465,14 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
         gateway_original=None, telegram_text=False, voice_transcripts=False,
         foreground_voice_transcripts=False, foreground_direct_inputs=False,
         foreground_after=None, foreground_filter=None,
-        opener=urllib.request.urlopen):
+        opener=urllib.request.urlopen, decisions=None):
     if binding.get('schema') != 'hmk.codex-hook-binding/v2':
         raise ValueError('explicit existing forward capture binding required')
     if type(steps) is not int or not 1 <= steps <= 32:
         raise ValueError('steps must be between 1 and 32')
+    selected_provider = provider(decisions)
+    model = selected_provider['model'] if selected_provider else MODEL
+    transport = pool_transport(selected_provider['socket']) if selected_provider else None
     if after is not None and (type(after) is not int or after < 0):
         raise ValueError('invalid starting observation')
     if omit is not None and (retry is not None or steps != 1 or not valid_omission(omit)):
@@ -487,8 +572,9 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
                 if (attempt.exists() and json.loads(attempt.read_text()).get('request_sha256')
                         in current.get('consumed_dispatches', [])):
                     attempt.unlink()
-            request = request_for(page) if page else None
+            request = request_for(page, model=model) if page else None
             memory_priority = None
+            legacy_hash = None
             # Fence identical text from distinct source windows without sending
             # native identifiers to the provider.
             if request:
@@ -498,12 +584,22 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
                     retained_hash = json.loads(active.read_text())['request_sha256']
                     if sha(wire(request).encode()) != retained_hash:
                         for previous in (PREVIOUS_MEMORY_PRIORITY, LEGACY_MEMORY_PRIORITY):
-                            prior = request_for(page, memory_priority=previous)
+                            prior = request_for(page, memory_priority=previous, model=model)
                             prior['input'][0]['content'][0]['data']['window'] = scope
                             if sha(wire(prior).encode()) == retained_hash:
                                 request = prior
                                 memory_priority = previous
                                 break
+                        else:
+                            # A rejected request retained from the earlier provider is
+                            # released only by an explicit retry; the current provider's
+                            # request then replaces it.
+                            for previous in (None, PREVIOUS_MEMORY_PRIORITY, LEGACY_MEMORY_PRIORITY):
+                                prior = request_for(page, memory_priority=previous)
+                                prior['input'][0]['content'][0]['data']['window'] = scope
+                                if model != MODEL and sha(wire(prior).encode()) == retained_hash:
+                                    legacy_hash = retained_hash
+                                    break
             omission = None
             if existed:
                 retained = json.loads(packet.read_text()).get('omission')
@@ -520,28 +616,30 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
                     raise ValueError('omission requires the exact undispatched page')
                 omit = None
             if retry and active.exists() and json.loads(active.read_text())['state'] != 'complete':
-                if request is None or not active.exists() or not api_key:
+                if request is None or not active.exists() or not (api_key or transport):
                     raise ValueError('current rejected request and credential required')
-                release_rejection(root, active, sha(wire(request).encode()), retry)
+                release_rejection(root, active, legacy_hash or sha(wire(request).encode()), retry)
                 retry = None
-            receipt = dispatch(request, active, api_key, opener=opener) if request and omission is None else None
+            receipt = (dispatch(request, active, api_key, opener=opener, transport=transport)
+                       if request and omission is None else None)
             targets = context_targets(receipt, page)
             context = assistant_context(con, row, binding, [page[i] for i in targets]) if targets else []
             followup = None
             if context:
                 contextual = request_for(page, context=context, targets=targets,
-                                         memory_priority=memory_priority)
+                                         memory_priority=memory_priority, model=model)
                 contextual['input'][0]['content'][0]['data']['window'] = scope
                 if retry:
-                    if not second.exists() or not api_key:
+                    if not second.exists() or not (api_key or transport):
                         raise ValueError('current rejected request and credential required')
                     release_rejection(root, second, sha(wire(contextual).encode()), retry)
                     retry = None
-                followup = dispatch(contextual, second, api_key, opener=opener)
+                followup = dispatch(contextual, second, api_key, opener=opener, transport=transport)
             if retry:
                 raise ValueError('no pending request matches the explicit retry')
             recorded_omission = dict(request_sha256=omission[0], reason=omission[1]) if omission else None
-            write_packet(packet, row, page, receipt, context, followup, bool(targets), omission=recorded_omission)
+            write_packet(packet, row, page, receipt, context, followup, bool(targets), omission=recorded_omission,
+                         model=model)
             page_receipts = [r for r in (receipt, followup) if r]
             current['consumed_dispatches'] = [r['request_sha256'] for r in page_receipts]
             receipts.extend(page_receipts)
@@ -572,6 +670,7 @@ def main():
     parser.add_argument('--state-dir', required=True, type=Path)
     parser.add_argument('--after', type=int, help='Starting observation, only on initialization')
     parser.add_argument('--steps', type=int, default=12)
+    parser.add_argument('--pool-socket', help='Use the host Claude pool-call socket instead of OPENAI_API_KEY')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--retry-request', help='Exact hash of a confirmed HTTP rejection')
     action.add_argument('--omit-page', help='Exact request hash of one reviewed, undispatched page')
@@ -583,7 +682,8 @@ def main():
         result = run(json.loads(args.binding.read_text()), args.state_dir, after=args.after,
                      steps=args.steps, api_key=os.environ.get('OPENAI_API_KEY'),
                      retry=(args.retry_request, args.reason) if args.retry_request else None,
-                     omit=(args.omit_page, args.reason) if args.omit_page else None)
+                     omit=(args.omit_page, args.reason) if args.omit_page else None,
+                     decisions=dict(provider='claude-pool', socket=args.pool_socket) if args.pool_socket else None)
     except (ValueError, KeyError, IndexError, OSError, sqlite3.Error) as error:
         parser.exit(2, f'Sleep triage pending: {error}\n')
     print(json.dumps(result))
