@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.11.0] — 2026-12-07
+
 - Sleep triage can use the host's Claude pool-call service (`claude-haiku-5-5`
   through the Claude Code subscription pool) instead of an OpenAI Decisions key:
   `"decisions": {"provider": "claude-pool", "socket": ...}` in the triage settings
