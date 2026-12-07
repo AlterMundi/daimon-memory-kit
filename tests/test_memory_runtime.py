@@ -548,3 +548,19 @@ def test_worker_profile_selects_progressive_capture_without_changing_provider(se
     assert index['after']==2 and 'window_paging' not in index
     assert len(seen)>1 and inbox.restore(2)==oversized
     assert memory_runtime.run(memory_runtime.profile(config))['status']['state']=='idle'
+
+
+def test_profile_accepts_only_a_valid_claude_pool_decisions_provider(setup, tmp_path):
+    memory, inbox, state, _, context, _, _ = setup
+    value = configuration(tmp_path, memory, inbox, state, context)
+    value["sleep_triage"] = dict(state_dir=str(Path(value["state_dir"]) / "triage"), initial_after=0, steps=1,
+                                 credential_env="DMK_DECISIONS_API_KEY",
+                                 source_review_report=str(tmp_path / "report.json"), max_age_seconds=93600,
+                                 decisions=dict(provider="claude-pool", socket="/run/dmk/pool-call.sock"))
+    path = tmp_path / "profile.json"
+    checkpoint(path, value)
+    assert memory_runtime.profile(path)["sleep_triage"]["decisions"]["provider"] == "claude-pool"
+    value["sleep_triage"]["decisions"]["model"] = "claude-opus-5-5"
+    checkpoint(path, value)
+    with pytest.raises(ValueError, match="unsupported Decisions provider"):
+        memory_runtime.profile(path)

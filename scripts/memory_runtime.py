@@ -138,7 +138,7 @@ def profile(path):
     if "sleep_triage" in value:
         settings = value["sleep_triage"]
         if (not isinstance(settings, dict)
-                or set(settings) - {"provider_blocked", "paired_profile", "foreground_profile"} != {
+                or set(settings) - {"provider_blocked", "paired_profile", "foreground_profile", "decisions"} != {
                     "state_dir", "initial_after", "steps", "credential_env",
                     "source_review_report", "max_age_seconds"}
                 or ("provider_blocked" in settings and settings["provider_blocked"] != "access_denied")
@@ -156,6 +156,10 @@ def profile(path):
                 or not isinstance(settings["credential_env"], str)
                 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", settings["credential_env"])):
             raise ValueError("explicit bounded sleep triage profile required")
+        if "decisions" in settings:
+            import sleep_triage
+
+            sleep_triage.provider(settings["decisions"])
     return value
 
 
