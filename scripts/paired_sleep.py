@@ -536,6 +536,161 @@ def reselect_workspace(profile, root, *, reason, _fault=None):
                 passed_over_bytes=receipt['passed_over']['bytes'], model_calls=0)
 
 
+def unanswered_turn(data, turn_id):
+    """Return the start time of a closed native turn that produced no reply.
+
+    A retained scope gap qualifies only if it is exactly one native turn:
+    task_started ... task_complete of the same turn, no turn_context, and no
+    assistant message, agent message or final agent message.
+    """
+    items = []
+    for line in data.split(b'\n')[:-1]:
+        item = json.loads(line)
+        if not isinstance(item, dict) or not isinstance(item.get('payload', {}), dict):
+            raise ValueError('scope gap is not a native turn')
+        items.append(item)
+    if not items or data[-1:] != b'\n':
+        raise ValueError('scope gap is not a native turn')
+    first, last = items[0].get('payload', {}), items[-1].get('payload', {})
+    if (items[0].get('type'), first.get('type'), first.get('turn_id')) != ('event_msg', 'task_started', turn_id) \
+            or (items[-1].get('type'), last.get('type'), last.get('turn_id')) != ('event_msg', 'task_complete', turn_id) \
+            or last.get('last_agent_message') is not None:
+        raise ValueError('scope gap is not one closed native turn')
+    for item in items:
+        event = item.get('payload', {})
+        if (item.get('type') == 'turn_context'
+                or (event.get('type') == 'message' and event.get('role') == 'assistant')
+                or (item.get('type') == 'event_msg' and event.get('type') in ('agent_message', 'agent_reasoning'))
+                or (item.get('type') == 'event_msg' and event.get('type') == 'task_started'
+                    and item is not items[0])):
+            raise ValueError('scope gap carries a native reply or scope; reconcile it separately')
+    return items[0].get('timestamp')
+
+
+def review_scope_gaps(profile, root, *, reason):
+    """Explicitly review retained scope gaps of unanswered native turns.
+
+    Each open gap must still match its exact source bytes and be one closed
+    turn with no turn context and no reply, started at or after the current
+    Claude selection boundary: the Gateway retained that human input and the
+    selected Claude source carries the conversation from then on. The gaps stay
+    gaps; nothing is admitted, the cursor is unchanged and no model is called.
+    One immutable receipt lets the Codex source report complete capture.
+    """
+    import paired_claude
+    from rebind_forward_source import verify_retained
+
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        raise ValueError('bounded explicit reason required')
+    config = json.loads((root/'binding.json').read_bytes())
+    if config['schema'] != SCHEMA:
+        raise ValueError('unsupported paired binding')
+    binding = verified_binding(profile, config)
+    selection = paired_claude.verify(profile, root, config)
+    if selection is None:
+        raise ValueError('a current Claude selection is required to review Codex scope gaps')
+    boundary = paired_claude.moment(selection['starts_at_or_after'])
+    session, path = binding['selected_session_id'], Path(config['transcript'])
+    if path.resolve() != path or not path.is_relative_to(Path(binding['source_root']).resolve(strict=True)):
+        raise ValueError('native source is outside its owner journal')
+    inbox = Inbox(binding['inbox'], binding)
+    owner = sha(inbox.binding.encode())
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        with inbox.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            policy = con.execute('SELECT value FROM forward_policy').fetchone()
+            if policy is None or json.loads(policy[0])['binding_sha256'] != owner:
+                raise ValueError('forward policy binding differs')
+            row = con.execute('SELECT value FROM forward_cursors WHERE source=?', (session,)).fetchone()
+            if row is None:
+                raise ValueError('an existing forward cursor is required')
+            cursor = json.loads(row[0])
+            if (cursor['path'] != str(path) or [cursor['device'], cursor['inode']] != [before.st_dev, before.st_ino]
+                    or before.st_size < cursor['offset']
+                    or forward_capture.guard(fd, cursor['offset']) != cursor['guard']):
+                raise ValueError('source identity or boundary differs; reconcile the source first')
+            checked, ranges, gaps, digest = verify_retained(con, inbox, fd, session, cursor['offset'])
+            pending = forward_capture.open_scope_gaps(con, binding, session)
+            previous = forward_capture.gap_reviews(con, binding, session)
+            if not pending:
+                return dict(reviewed=False, open_scope_gaps=0, receipts=len(previous), model_calls=0)
+            reviewed = []
+            for turn_id, start, end, delta in pending:
+                data = os.pread(fd, end - start, start)
+                if sha(data) != delta:
+                    raise ValueError('retained scope gap differs')
+                started = unanswered_turn(data, turn_id)
+                if not isinstance(started, str) or paired_claude.moment(started) < boundary:
+                    raise ValueError('scope gap precedes the Claude selection; reconcile it separately')
+                reviewed.append(dict(turn_id=turn_id, file_start=start, file_end=end,
+                                     delta_sha256=delta, started_at=started))
+            receipt = dict(schema=forward_capture.GAP_REVIEW_SCHEMA, source=session, binding_sha256=owner,
+                           human_id=config['human_id'], transcript=str(path), reason=reason.strip(),
+                           at_ns=time.time_ns(), claude_selection=selection['receipt_sha256'],
+                           claude_starts_at_or_after=selection['starts_at_or_after'],
+                           cursor_offset=cursor['offset'], verified_bytes=checked, verified_ranges=ranges,
+                           retained_scope_gaps=gaps, ranges_sha256=digest, gaps=reviewed,
+                           previous_receipt_sha256=previous[-1][1] if previous else None)
+            value = wire(receipt)
+            value_sha = sha(value.encode())
+            con.execute('CREATE TABLE IF NOT EXISTS forward_gap_reviews(id INTEGER PRIMARY KEY, value TEXT NOT NULL)')
+            con.execute('INSERT INTO forward_gap_reviews(value) VALUES(?)', (value,))
+            after = os.fstat(fd)
+            if ((after.st_dev, after.st_ino) != (before.st_dev, before.st_ino) or after.st_size < before.st_size
+                    or forward_capture.guard(fd, cursor['offset']) != cursor['guard']):
+                raise ValueError('source changed during verification')
+        receipts = root/'scope-gap-reviews'
+        receipts.mkdir(mode=0o700, exist_ok=True)
+        copy = receipts/f'{value_sha}.json'
+        if not copy.exists():
+            out = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(out, 'wb') as target:
+                target.write(value.encode())
+                target.flush()
+                os.fsync(target.fileno())
+    finally:
+        os.close(fd)
+    return dict(reviewed=True, receipt_sha256=value_sha, gaps=len(reviewed), source_offset=cursor['offset'],
+                verified_bytes=checked, verified_ranges=ranges, claude_selection=selection['receipt_sha256'],
+                model_calls=0)
+
+
+def drain_capture(profile, root, *, max_steps):
+    """Model-free bounded intake of the selected Codex and Claude sources.
+
+    This only seals originals into the inbox, as each run does; review stays
+    with the worker's cursor and page allowance.
+    """
+    import paired_claude
+
+    if type(max_steps) is not int or not 1 <= max_steps <= 64:
+        raise ValueError('bounded positive step count required')
+    config = json.loads((root/'binding.json').read_bytes())
+    if config['schema'] != SCHEMA:
+        raise ValueError('unsupported paired binding')
+    binding = verified_binding(profile, config)
+    selection = paired_claude.verify(profile, root, config)
+    inbox = Inbox(binding['inbox'], binding)
+    payload = dict(hook_event_name='Stop', session_id=binding['selected_session_id'],
+                   transcript_path=config['transcript'], cwd=config['cwd'])
+    codex, claude, previous, sealed = None, None, None, 0
+    for step in range(max_steps):
+        codex = capture(binding, payload)
+        if codex['error'] not in (None, 'capture_deferred', 'session_scope_unverified'):
+            raise ValueError('captured source is unavailable')
+        claude = paired_claude.capture(profile, config, selection, inbox) if selection is not None else None
+        sealed += claude['captured'] if claude else 0
+        stalled = codex.get('source_offset') == previous and not (claude and claude['captured'])
+        previous = codex.get('source_offset')
+        if (codex['capture_complete'] and not (claude and claude['remaining'])) or stalled:
+            break
+    return dict(steps=step + 1, codex_capture_complete=codex['capture_complete'], codex_error=codex['error'],
+                codex_remaining_bytes=codex.get('remaining_bytes'),
+                claude_sealed=sealed, claude_remaining=bool(claude and claude['remaining']), model_calls=0)
+
+
 def run(profile, root, *, worker_settings=None, retry=None):
     config = json.loads((root/'binding.json').read_bytes())
     if config['schema'] != SCHEMA:
@@ -657,12 +812,14 @@ def maintain_backup(profile, root):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('enroll', 'run', 'reselect-workspace', 'select-claude'))
+    p.add_argument('action', choices=('enroll', 'run', 'reselect-workspace', 'select-claude',
+                                      'review-scope-gaps', 'drain-capture'))
     p.add_argument('--profile', required=True, type=Path)
     p.add_argument('--retry-request', help='Exact hash of a retained request the provider rejected')
     p.add_argument('--reason', help='Why the rejected request can now be retried, why the same '
                                     'conversation moved to its new working directory, or the Claude '
                                     'selection made')
+    p.add_argument('--max-steps', type=int, default=8, help='drain-capture: bounded intake steps')
     p.add_argument('--starts-at-or-after', help='select-claude: earliest Claude-served original to capture')
     p.add_argument('--exclude-original', action='append', default=[],
                    help='select-claude: an exact original reviewed and left out of capture')
@@ -672,9 +829,12 @@ def main():
             p.error('select-claude requires --reason and --starts-at-or-after')
     elif args.starts_at_or_after or args.exclude_original:
         p.error('--starts-at-or-after and --exclude-original belong to select-claude')
-    elif args.action == 'reselect-workspace':
+    elif args.action in ('reselect-workspace', 'review-scope-gaps'):
         if not args.reason or args.retry_request:
-            p.error('reselect-workspace requires --reason and no --retry-request')
+            p.error(f'{args.action} requires --reason and no --retry-request')
+    elif args.action == 'drain-capture':
+        if args.reason or args.retry_request:
+            p.error('drain-capture takes no --reason or --retry-request')
     elif bool(args.retry_request) != bool(args.reason) or (args.retry_request and args.action != 'run'):
         p.error('--retry-request and --reason go together, with run')
     os.umask(0o077)
@@ -691,6 +851,12 @@ def main():
             return
         if args.action == 'reselect-workspace':
             print(json.dumps(reselect_workspace(profile, root, reason=args.reason)))
+            return
+        if args.action == 'review-scope-gaps':
+            print(json.dumps(review_scope_gaps(profile, root, reason=args.reason)))
+            return
+        if args.action == 'drain-capture':
+            print(json.dumps(drain_capture(profile, root, max_steps=args.max_steps)))
             return
         if args.action == 'select-claude':
             import paired_claude

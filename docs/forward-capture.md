@@ -26,6 +26,9 @@ turn identity, exact source range and byte hash as a private unresolved
 scope gap, then continues at a later independently scoped turn. Unverified
 bytes remain in the native original and do not enter the inbox revisions or
 worker. An open gap prevents a complete source receipt even at end of file.
+For a paired conversation, `paired_sleep.py review-scope-gaps` closes gaps of
+unanswered turns covered by a Claude selection with an explicit receipt; the
+reviewed bytes still stay only in the native original.
 Rebinding verifies gap bytes alongside admitted ranges. Use a handler that
 recognizes these gaps when resuming capture after a rollback.
 
@@ -40,7 +43,10 @@ forward `read_budget_bytes` (default 4 MiB). If the very first JSONL record
 does not fit, that read may extend to preserve the single complete record,
 up to the existing binding's `max_source_bytes`. This limit bounds each
 indivisible record, not total session history. Complete
-JSONL records form per-turn source segments. Larger backlogs retain their cursor
+JSONL records form per-turn source segments. When a turn's records before
+its `turn_context` exceed one batch, the read widens (doubling, up to
+`max_source_bytes`) until the context is reached; a larger prefix reports
+`source_exceeds_capture_limit`. Larger backlogs retain their cursor
 and report `capture_deferred`; repeated explicit capture can continue without
 models. `drain --binding ... --payload ... --max-steps 32` performs bounded
 catch-up with an explicitly selected native payload; it stops on completion, no

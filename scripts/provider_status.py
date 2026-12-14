@@ -31,6 +31,30 @@ ACTIONS = {
 }
 
 
+# The receiving Alerts contract (daimon-alerts/v1 IncidentInput.problem_code)
+# accepts this closed list. A DMK code outside it is projected as its nearest
+# accepted code; the summary and action keep the precise DMK condition.
+ALERTS_PROBLEM_CODES = frozenset((
+    'payment_required', 'quota_exhausted', 'authentication_failed', 'access_denied',
+    'rate_limited', 'service_unavailable', 'timeout', 'transport_error', 'invalid_request',
+    'response_incomplete', 'dispatch_unresolved', 'provider_error', 'worker_stopped',
+    'worker_stalled', 'observation_stale', 'observation_unreadable',
+    'notification_unavailable', 'storage_pressure'))
+ALERTS_PROJECTED_CODES = {
+    # The selected source cannot observe the paired conversation's current
+    # native session: an observation coverage condition, not a provider failure.
+    'native_source_unselected': 'observation_unreadable',
+}
+
+
+def alerts_problem_code(code):
+    """Return the Alerts-accepted problem code for one DMK alert code."""
+    projected = ALERTS_PROJECTED_CODES.get(code, code)
+    if code not in ACTIONS or projected not in ALERTS_PROBLEM_CODES:
+        raise ValueError('unsupported operational projection')
+    return projected
+
+
 def classify(error):
     status = error.code if isinstance(error,urllib.error.HTTPError) else None
     code = {400:'invalid_request',401:'authentication_failed',402:'payment_required',
@@ -162,15 +186,16 @@ def safe_projection(inbox, *, after=0, limit=100):
         # Existing index incidents use "embedding" internally. Preserve their
         # journal history while exposing the shared receiving phase name.
         phase='index' if row['phase']=='embedding' else row['phase']
-        if code not in ACTIONS or phase not in {'capture','selection','organization','consolidation','index','backup'}:
+        if phase not in {'capture','selection','organization','consolidation','index','backup'}:
             raise ValueError('unsupported operational projection')
         if row['state'] not in {'open','resolved'}:
             raise ValueError('unsupported processing state')
+        projected=alerts_problem_code(code)
         created=row['created_ns']//1_000_000_000
         updated=row['updated_ns']//1_000_000_000
         items.append(dict(incident_id=digest(['hmk-alert',row['id']]),
             operation_id=digest(['hmk-operation',row['operation_key']]),phase=phase,
-            severity='error' if row['state']=='open' else 'info',problem_code=code,
+            severity='error' if row['state']=='open' else 'info',problem_code=projected,
             summary=(f'Memory {phase} pending: {code.replace("_"," ")}.' if row['state']=='open'
                      else f'Memory {phase} completed after explicit producer recovery.'),
             action=(('Inspect the retained backup attempt and explicitly refresh protection; do not repeat memory writes.'

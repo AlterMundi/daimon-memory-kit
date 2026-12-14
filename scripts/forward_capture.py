@@ -19,6 +19,7 @@ from sqlite_snapshot import verified_snapshot
 
 SCHEMA = 'dmk.forward-capture/v1'
 WORKSPACE_SCHEMA = 'dmk.forward-workspace-reselection/v1'
+GAP_REVIEW_SCHEMA = 'dmk.forward-scope-gap-review/v1'
 GUARD_BYTES = 256
 
 
@@ -54,6 +55,37 @@ def workspace_receipts(con, binding, source):
         if receipt['source'] == source:
             receipts.append((receipt, sha(value.encode())))
     return receipts
+
+
+def gap_reviews(con, binding, source):
+    """Return explicit review receipts for retained scope gaps of one source.
+
+    A reviewed gap stays a gap: its bytes remain only in the native original
+    and are never admitted. The receipt only records that an operator reviewed
+    that exact range, so it no longer withholds a complete source receipt.
+    """
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_gap_reviews'").fetchone():
+        return []
+    owner = sha(wire(binding).encode())
+    receipts = []
+    for (value,) in con.execute('SELECT value FROM forward_gap_reviews ORDER BY id'):
+        receipt = json.loads(value)
+        if receipt.get('schema') != GAP_REVIEW_SCHEMA or receipt.get('binding_sha256') != owner:
+            raise ValueError('scope gap review differs from the inbox binding')
+        if receipt.get('source') == source:
+            receipts.append((receipt, sha(value.encode())))
+    return receipts
+
+
+def open_scope_gaps(con, binding, source):
+    """Retained scope gaps of one source without an explicit review receipt."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_scope_gaps'").fetchone():
+        return []
+    reviewed = {(gap['turn_id'], gap['file_start'], gap['file_end'], gap['delta_sha256'])
+                for receipt, _ in gap_reviews(con, binding, source) for gap in receipt['gaps']}
+    return [tuple(row) for row in con.execute(
+        'SELECT turn_id, file_start, file_end, delta_sha256 FROM forward_scope_gaps '
+        'WHERE source=? ORDER BY file_start', (source,)) if tuple(row) not in reviewed]
 
 
 def reselected_workspaces(binding, source):
@@ -231,71 +263,84 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
                 or cursor['guard'] != guard(fd,cursor['offset'])):
             return deferred('source_changed_during_capture')
         start = cursor['offset']
-        data, oversized = read_window(
-            fd, start, before.st_size, selected['read_budget_bytes'], binding['max_source_bytes'])
-        if not data and start < before.st_size:
-            return deferred('source_exceeds_capture_limit' if oversized else 'source_changed_during_capture')
-        end = start+len(data)
-        after = os.fstat(fd)
-        if (after.st_size < before.st_size or guard(fd,start) != cursor['guard']
-                or os.pread(fd,len(data),start) != data):
-            return deferred('source_changed_during_capture')
-        offset = start
-        groups = []
-        for line in data.splitlines(keepends=True):
-            before_line = dict(cursor)
-            line_start = offset
-            offset += len(line)
-            if not cursor['aligned']:
-                cursor['aligned'] = True
-                continue
-            try:
-                item = json.loads(line)
-                event = item.get('payload',{})
-                if not isinstance(event,dict):
+        initial = dict(cursor)
+        budget = selected['read_budget_bytes']
+        while True:
+            # A turn's records before its turn_context (for example a large
+            # compaction) can exceed one ordinary batch. Without progress, read
+            # a larger window, bounded by the binding's max_source_bytes.
+            cursor = dict(initial)
+            data, oversized = read_window(
+                fd, start, before.st_size, budget, binding['max_source_bytes'])
+            if not data and start < before.st_size:
+                return deferred('source_exceeds_capture_limit' if oversized else 'source_changed_during_capture')
+            end = start+len(data)
+            after = os.fstat(fd)
+            if (after.st_size < before.st_size or guard(fd,start) != cursor['guard']
+                    or os.pread(fd,len(data),start) != data):
+                return deferred('source_changed_during_capture')
+            offset = start
+            groups = []
+            for line in data.splitlines(keepends=True):
+                before_line = dict(cursor)
+                line_start = offset
+                offset += len(line)
+                if not cursor['aligned']:
+                    cursor['aligned'] = True
+                    continue
+                try:
+                    item = json.loads(line)
+                    event = item.get('payload',{})
+                    if not isinstance(event,dict):
+                        return deferred('source_header_incomplete')
+                except (ValueError, AttributeError):
                     return deferred('source_header_incomplete')
-            except (ValueError, AttributeError):
-                return deferred('source_header_incomplete')
-            if item.get('type') == 'event_msg' and event.get('type') == 'task_started':
-                turn_id = event.get('turn_id')
-                if not isinstance(turn_id,str) or not turn_id:
-                    return deferred('session_scope_unverified')
-                cursor.update(awaiting_turn=False, segment=f'{sid}:forward:{line_start}',
-                              turn_id=turn_id, segment_start=line_start, admitted=None)
-            if cursor['awaiting_turn']:
-                continue
-            if not groups or groups[-1]['segment'] != cursor['segment']:
-                groups.append(dict(segment=cursor['segment'],start=line_start,end=offset,
-                                   turn_id=cursor['turn_id'],admitted=cursor['admitted'],
-                                   cursor_before=before_line,parts=[line]))
-            else:
-                groups[-1]['parts'].append(line)
-                groups[-1]['end'] = offset
-            if item.get('type') == 'turn_context':
-                if event.get('turn_id') != cursor['turn_id'] and cursor['turn_id'] is not None:
-                    return deferred('session_scope_unverified')
-                admitted = event.get('cwd') in allowed
-                if cursor['admitted'] is not None and admitted != cursor['admitted']:
-                    return deferred('session_scope_unverified')
-                cursor['admitted'] = admitted
-                groups[-1]['admitted'] = admitted
-            if (cursor['admitted'] is None and item.get('type') == 'event_msg'
-                    and event.get('type') == 'task_complete'
-                    and cursor['turn_id'] is not None and event.get('turn_id') == cursor['turn_id']):
-                # A native turn can terminate before Codex records turn_context.
-                # Keep its exact source reference without giving its bytes the
-                # scope of a neighboring turn.
-                groups[-1]['scope_gap'] = True
-                cursor.update(awaiting_turn=True, segment=None, segment_start=None,
-                              turn_id=None, admitted=None)
-        # A chunk may end before a new turn's context arrives. Commit earlier
-        # verified groups, but keep that turn's start for the next bounded read.
-        for index, group in enumerate(groups):
-            if group['admitted'] is None and not group.get('scope_gap'):
-                end = group['start']
-                cursor = group['cursor_before']
-                groups = groups[:index]
+                if item.get('type') == 'event_msg' and event.get('type') == 'task_started':
+                    turn_id = event.get('turn_id')
+                    if not isinstance(turn_id,str) or not turn_id:
+                        return deferred('session_scope_unverified')
+                    cursor.update(awaiting_turn=False, segment=f'{sid}:forward:{line_start}',
+                                  turn_id=turn_id, segment_start=line_start, admitted=None)
+                if cursor['awaiting_turn']:
+                    continue
+                if not groups or groups[-1]['segment'] != cursor['segment']:
+                    groups.append(dict(segment=cursor['segment'],start=line_start,end=offset,
+                                       turn_id=cursor['turn_id'],admitted=cursor['admitted'],
+                                       cursor_before=before_line,parts=[line]))
+                else:
+                    groups[-1]['parts'].append(line)
+                    groups[-1]['end'] = offset
+                if item.get('type') == 'turn_context':
+                    if event.get('turn_id') != cursor['turn_id'] and cursor['turn_id'] is not None:
+                        return deferred('session_scope_unverified')
+                    admitted = event.get('cwd') in allowed
+                    if cursor['admitted'] is not None and admitted != cursor['admitted']:
+                        return deferred('session_scope_unverified')
+                    cursor['admitted'] = admitted
+                    groups[-1]['admitted'] = admitted
+                if (cursor['admitted'] is None and item.get('type') == 'event_msg'
+                        and event.get('type') == 'task_complete'
+                        and cursor['turn_id'] is not None and event.get('turn_id') == cursor['turn_id']):
+                    # A native turn can terminate before Codex records turn_context.
+                    # Keep its exact source reference without giving its bytes the
+                    # scope of a neighboring turn.
+                    groups[-1]['scope_gap'] = True
+                    cursor.update(awaiting_turn=True, segment=None, segment_start=None,
+                                  turn_id=None, admitted=None)
+            # A chunk may end before a new turn's context arrives. Commit earlier
+            # verified groups, but keep that turn's start for the next bounded read.
+            for index, group in enumerate(groups):
+                if group['admitted'] is None and not group.get('scope_gap'):
+                    end = group['start']
+                    cursor = group['cursor_before']
+                    groups = groups[:index]
+                    break
+            if end > start or start+len(data) >= before.st_size:
                 break
+            if budget >= binding['max_source_bytes']:
+                # One unscoped turn prefix exceeds the bound: keep it visible.
+                return deferred('source_exceeds_capture_limit')
+            budget = min(budget*2, binding['max_source_bytes'])
         revisions = []
         for group in groups:
             if group.get('scope_gap'):
@@ -330,10 +375,7 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
             revisions.append(revision)
         cursor.update(offset=end,guard=guard(fd,end))
         con.execute('INSERT INTO forward_cursors VALUES(?,?) ON CONFLICT(source) DO UPDATE SET value=excluded.value', (sid,wire(cursor)))
-        has_gap_table = con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_scope_gaps'").fetchone()
-        has_scope_gap = bool(has_gap_table and con.execute(
-            'SELECT 1 FROM forward_scope_gaps WHERE source=? LIMIT 1', (sid,)).fetchone())
+        has_scope_gap = bool(open_scope_gaps(con, binding, sid))
         if _fault:
             _fault('before_commit')
     if _fault:

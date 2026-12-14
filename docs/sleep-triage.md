@@ -320,6 +320,8 @@ Every paired run therefore checks the entry's turns since the binding boundary.
 A turn on a native session that no binding captures blocks the run with
 `native_source_unselected` and an open alert. It does not report a caught-up
 cycle with zero pages. The run continues only after explicit reconciliation.
+The receiving Alerts projection reports it under the accepted
+`observation_unreadable` code with the precise summary and action.
 
 1. Add `claude_source_root` to the private paired profile: the absolute Claude
    projects directory of the serving body, for example
@@ -445,7 +447,28 @@ cursor. Originals, ranges, revisions, packets, dispatches and alerts history
 remain unchanged, and no model is called.
 
 Retained scope gaps have no turn context to verify. They stay gaps and are not
-re-admitted. An interruption after the inbox receipt keeps intake blocked until
+re-admitted. A gap withholds complete capture, and with it the resolution
+of the paired source alert, until it is reviewed explicitly.
+
+## Review unanswered Codex turns after a Claude failover
+
+A Codex turn that failed before its `turn_context` (for example while the
+Gateway failed over to Claude) is retained as a scope gap. Once a Claude
+selection covers the conversation from before that turn, protect the state
+directory with a critical backup and run
+`paired_sleep.py review-scope-gaps --profile "$profile" --reason '<verified failover>'`.
+The command verifies the binding, cursor, every retained range and gap against
+the original bytes, and accepts each open gap only if it is exactly one closed
+native turn with no `turn_context`, no assistant or agent message and no final
+agent message, started at or after the Claude selection boundary. Anything else
+is refused unchanged. It appends one chained receipt (reason, Claude selection
+receipt, gap ranges and hashes) to the inbox `forward_gap_reviews` table and
+writes the same bytes under `scope-gap-reviews/`. The gaps stay gaps, the cursor
+is unchanged and no model is called. A later gap is open again.
+
+`paired_sleep.py drain-capture --profile "$profile" --max-steps 8` then performs
+the same bounded intake as a run, without review or models, so a backlog of
+Claude-served originals can be sealed before the next run. An interruption after the inbox receipt keeps intake blocked until
 the same command is repeated, which completes the same receipt. Repeating it
 after completion is a no-op. A later move, including a move back, appends a
 chained receipt. Hooks for other sessions in a reselected directory are still
