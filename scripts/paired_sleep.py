@@ -548,8 +548,12 @@ def run(profile, root, *, worker_settings=None, retry=None):
     cursor = triage/'cursor.json'
     initial = None if cursor.exists() else 0
     foreground_direct_inputs = profile.get('foreground_direct_inputs') is True
+    import paired_claude
+
+    claude = None
     try:
         verified_binding(profile, config)
+        selection = paired_claude.verify(profile, root, config)
         payload = dict(hook_event_name='Stop', session_id=binding['selected_session_id'],
                        transcript_path=config['transcript'], cwd=config['cwd'])
         source = capture(binding, payload)
@@ -568,11 +572,17 @@ def run(profile, root, *, worker_settings=None, retry=None):
                 raise ValueError('Avatar source selection requires an unadvanced triage cursor')
             foreground_remaining = capture_foreground(profile, binding, config['human_id'], inbox,
                                                        after=current['after'])
+        if selection is not None:
+            claude = paired_claude.capture(profile, config, selection, inbox)
+    except paired_claude.UnselectedNativeSource:
+        error = ProviderProblem('dmk', operation, dict(code='native_source_unselected'))
+        alert = alerts.report(operation, 'selection', error, reopen=True)
+        return dict(state='blocked', reason_code='native_source_unselected', alert_id=alert)
     except (ValueError, KeyError, OSError, sqlite3.Error):
         error = ProviderProblem('dmk', operation, dict(code='observation_unreadable'))
         alert = alerts.report(operation, 'selection', error, reopen=True)
         return dict(state='blocked', reason_code='observation_unreadable', alert_id=alert)
-    if source['capture_complete']:
+    if source['capture_complete'] and not (claude and claude['remaining']):
         alerts.resolve(operation)
     status = dict(schema='hmk.worker-status/v1', state='complete', observed=True,
                   owner='paired-sleep', updated_ns=time.time_ns(), phases={})
@@ -600,9 +610,13 @@ def run(profile, root, *, worker_settings=None, retry=None):
                          foreground_voice_transcripts=profile.get('foreground_voice_transcripts') is True,
                          foreground_direct_inputs=foreground_direct_inputs, retry=retry)
     out = saved['status']['sleep_triage']
-    capture_complete = source['capture_complete'] and not foreground_remaining
-    return dict(triage=out, state=('pending' if out['state'] != 'blocked' and not capture_complete else out['state']),
-                capture_complete=capture_complete)
+    capture_complete = (source['capture_complete'] and not foreground_remaining
+                        and not (claude and claude['remaining']))
+    outcome = dict(triage=out, state=('pending' if out['state'] != 'blocked' and not capture_complete else out['state']),
+                   capture_complete=capture_complete)
+    if claude is not None:
+        outcome['claude'] = claude
+    return outcome
 
 
 def owner_backup_profile(profile, binding):
@@ -643,13 +657,22 @@ def maintain_backup(profile, root):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('enroll', 'run', 'reselect-workspace'))
+    p.add_argument('action', choices=('enroll', 'run', 'reselect-workspace', 'select-claude'))
     p.add_argument('--profile', required=True, type=Path)
     p.add_argument('--retry-request', help='Exact hash of a retained request the provider rejected')
-    p.add_argument('--reason', help='Why the rejected request can now be retried, or why the '
-                                    'same conversation moved to its new working directory')
+    p.add_argument('--reason', help='Why the rejected request can now be retried, why the same '
+                                    'conversation moved to its new working directory, or the Claude '
+                                    'selection made')
+    p.add_argument('--starts-at-or-after', help='select-claude: earliest Claude-served original to capture')
+    p.add_argument('--exclude-original', action='append', default=[],
+                   help='select-claude: an exact original reviewed and left out of capture')
     args = p.parse_args()
-    if args.action == 'reselect-workspace':
+    if args.action == 'select-claude':
+        if not args.reason or not args.starts_at_or_after or args.retry_request:
+            p.error('select-claude requires --reason and --starts-at-or-after')
+    elif args.starts_at_or_after or args.exclude_original:
+        p.error('--starts-at-or-after and --exclude-original belong to select-claude')
+    elif args.action == 'reselect-workspace':
         if not args.reason or args.retry_request:
             p.error('reselect-workspace requires --reason and no --retry-request')
     elif bool(args.retry_request) != bool(args.reason) or (args.retry_request and args.action != 'run'):
@@ -668,6 +691,19 @@ def main():
             return
         if args.action == 'reselect-workspace':
             print(json.dumps(reselect_workspace(profile, root, reason=args.reason)))
+            return
+        if args.action == 'select-claude':
+            import paired_claude
+            config = json.loads((root/'binding.json').read_bytes())
+            if config['schema'] != SCHEMA:
+                raise ValueError('unsupported paired binding')
+            selected = paired_claude.select(profile, root, config, reason=args.reason,
+                                            starts_at_or_after=args.starts_at_or_after,
+                                            exclude=args.exclude_original)
+            print(json.dumps(dict(state='selected', receipt_sha256=selected['receipt_sha256'],
+                                  sessions=[item['session_id'] for item in selected['sessions']],
+                                  starts_at_or_after=selected['starts_at_or_after'],
+                                  unselected_sessions=selected['unselected_sessions'])))
             return
         backup = maintain_backup(profile, root) if 'backup_profile' in profile else None
         if profile.get('decisions') is None:

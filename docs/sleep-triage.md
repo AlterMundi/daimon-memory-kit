@@ -308,6 +308,70 @@ the native conversation is excluded from native review because the Gateway feed
 owns the original. Use the existing `sleep_memory_review.py --profile` command
 to review packets from either source.
 
+### A paired general served through the Claude harness
+
+A Gateway can serve the enrolled general entry through the Claude harness
+(`general_harness = "claude"`). Its turns then run in Claude Code sessions and
+record `turns.execution_harness = 'claude'` with the Claude session as
+`turns.native_thread_id`, while `sessions.codex_thread_id` still names the
+enrolled Codex thread. The Codex binding receives nothing from those turns.
+
+Every paired run therefore checks the entry's turns since the binding boundary.
+A turn on a native session that no binding captures blocks the run with
+`native_source_unselected` and an open alert. It does not report a caught-up
+cycle with zero pages. The run continues only after explicit reconciliation.
+
+1. Add `claude_source_root` to the private paired profile: the absolute Claude
+   projects directory of the serving body, for example
+   `/home/agent/.claude-body/projects`.
+2. Review the entry and select its Claude sessions:
+
+   ```sh
+   python3 scripts/paired_sleep.py select-claude --profile "$profile" \
+     --starts-at-or-after 2026-12-10T00:00:00+00:00 \
+     --reason 'Gateway serves the paired general through Claude since 2026-12-10'
+   ```
+
+   The command verifies the existing Codex binding and lists every
+   Claude-served native session of the entry since the given time. It locates
+   exactly one main transcript `<root>/<project>/<session>.jsonl` for each
+   session. Each transcript must be a regular, owner-private file inside the
+   root, and its marked prompts must run in the entry's working directory. The
+   time may not precede the paired binding's own boundary. The command records
+   an immutable receipt under `claude-selections/` and the current selection in
+   `claude-binding.json`. The receipt names the previous selection, the reason,
+   the reviewed turn high-water mark, and any other native session it left
+   unselected. Repeat the command when the Gateway renews the Claude session.
+   A reselection keeps every earlier session and never captures an original
+   twice.
+3. Start the next run: `systemctl start dmk-paired-sleep.service`, or wait for
+   the timer.
+
+The run seals up to four batches of eight originals in the existing inbox as
+`dmk.paired-claude-inputs/v1` observations. These are reviewed under the
+same cursor, page allowance and Decisions provider as the Codex source. A
+captured original must meet every condition below:
+
+- it is a retained Gateway `conversation_inputs` original of the enrolled
+  human and entry, with `paired_actor`, a Claude `portable` route for this
+  being, and no Tribu source;
+- it is linked to a turn of the same human on a selected Claude session;
+- it is settled as `claude_replied`, or `claude_unconfirmed` once the
+  transcript proves receipt;
+- the transcript carries that exact text under its `[Gateway original <id>]`
+  marker as a direct packet, a labelled `[paired-human text]` block or a queued
+  steer. The match tolerates only an optional `From:` surface line and the
+  trailing whitespace that the console trims.
+
+Gateway deliveries, heartbeats and attributed session context remain outside
+this intake. A replied original without that transcript receipt blocks the run
+with `observation_unreadable`. Inspect it and, if appropriate, exclude that
+exact original with `select-claude --exclude-original <id> --reason ...`. The
+exclusion is retained in the next receipt. An unconfirmed original that never
+reached the transcript is counted as `unreceived` and is not captured. The
+packet and canonical review keep the private `conversation:<id>` reference and
+omit it from the classification request. Capture makes no model call.
+
 For a receiver without a daily worker, run
 `paired_sleep.py run --profile "$profile"` from the selected receiving
 service once daily at 08:00 America/Argentina/Buenos_Aires. Use the existing

@@ -26,6 +26,7 @@ ACTIONS = {
     'dispatch_unresolved':'Reconcile the retained dispatch before another billable request.',
     'provider_error':'Inspect the retained provider status before resuming.',
     'observation_unreadable':'Repair the sleep input or retained checkpoint; preserve the source and running cursor.',
+    'native_source_unselected':'The paired conversation continues on a native session this binding does not capture; review it and explicitly reselect the source.',
     'storage_pressure':'Restore backup storage capacity and explicitly refresh the periodic backup; ordinary committed memory is preserved.',
 }
 

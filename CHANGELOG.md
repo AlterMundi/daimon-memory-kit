@@ -6,6 +6,13 @@
   in the new directory was already passed over, and appends a chained receipt to
   the inbox `forward_workspaces` table. The inbox binding and every owner hash stay
   unchanged, so capture resumes from the existing cursor.
+- Paired sleep fails loudly (`native_source_unselected`) when the enrolled general
+  entry runs on a native session no binding captures, instead of a caught-up
+  cycle with zero pages. `paired_sleep.py select-claude` explicitly selects the
+  entry's Claude-served sessions (Gateway `general_harness = "claude"`) from a
+  bounded time with a retained receipt; each run then captures the paired human's
+  Gateway originals that the Claude transcript received exactly, without
+  duplicates and without model calls (`dmk.paired-claude-inputs/v1`).
 
 ## [3.11.1] — 2026-12-07
 
