@@ -323,7 +323,15 @@ cycle with zero pages. The run continues only after explicit reconciliation.
 
 1. Add `claude_source_root` to the private paired profile: the absolute Claude
    projects directory of the serving body, for example
-   `/home/agent/.claude-body/projects`.
+   `/home/agent/.claude-body/projects`. A body served through a Claude account
+   pool names the pool root instead, for example
+   `/home/debian/.local/state/claude-altermundi`, whose slots hold
+   `<slot>/config/projects/<project>/<session>.jsonl`. The pool may move a
+   session to another slot by copying its transcript. Each run therefore
+   locates the session by ID across the slots. Every copy must be a regular,
+   owner-private file inside the root. When copies differ, every shorter copy
+   must be a byte prefix of the longest, which is then current. Any other
+   duplicate is refused as ambiguous.
 2. Review the entry and select its Claude sessions:
 
    ```sh
@@ -336,7 +344,8 @@ cycle with zero pages. The run continues only after explicit reconciliation.
    Claude-served native session of the entry since the given time. It locates
    exactly one main transcript `<root>/<project>/<session>.jsonl` for each
    session. Each transcript must be a regular, owner-private file inside the
-   root, and its marked prompts must run in the entry's working directory. The
+   root, and its marked prompts must run in the entry's working directory or in
+   a workspace the paired binding already admits (enrolled or reselected). The
    time may not precede the paired binding's own boundary. The command records
    an immutable receipt under `claude-selections/` and the current selection in
    `claude-binding.json`. The receipt names the previous selection, the reason,

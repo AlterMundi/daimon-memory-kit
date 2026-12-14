@@ -39,7 +39,8 @@ SETTLED = ('claude_replied', 'claude_unconfirmed')
 BATCH = 8
 BATCHES_PER_RUN = 4
 MAX_TEXT_BYTES = 65536
-MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024
+MAX_TRANSCRIPT_BYTES = 512 * 1024 * 1024
+COMPARE_CHUNK = 1024 * 1024
 MARKER = re.compile(r'\s*(<pasted_content\b[^>]*>\s*)?\[Gateway original '
                     r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\n')
 SURFACE = re.compile(r'From: [^\n]{1,80}\n')
@@ -111,23 +112,66 @@ def private_file(path, root):
     return os.fdopen(fd, 'rb')
 
 
+def same_prefix(shorter, longer):
+    """Whether one open transcript is a byte prefix of another (a pool slot copy)."""
+    shorter.seek(0); longer.seek(0)
+    while chunk := shorter.read(COMPARE_CHUNK):
+        if longer.read(len(chunk)) != chunk:
+            return False
+    return True
+
+
 def locate(root, session):
-    """The one main transcript of a Claude session directly under a project directory."""
+    """The one current main transcript of a Claude session under the configured root.
+
+    The root is a Claude projects directory (``<root>/<project>/<session>.jsonl``)
+    or a pool of account slots (``<root>/<slot>/config/projects/<project>/...``).
+    The pool may move a session to another slot by copying its transcript, so the
+    session is located by ID at each use. Several copies are accepted only when
+    every other copy is a byte prefix of the longest one, which is then current;
+    any other duplicate is ambiguous and refused.
+    """
     root = Path(root).resolve(strict=True)
-    found = [path for path in root.glob(f'*/{native_id(session)}.jsonl')]
-    if len(found) != 1:
+    name = f'{native_id(session)}.jsonl'
+    found = sorted({*root.glob(f'*/{name}'), *root.glob(f'*/config/projects/*/{name}')})
+    if not found:
         raise ValueError('one Claude transcript for the selected session required')
-    with private_file(found[0], root):
-        pass
-    return str(found[0])
+    opened = []
+    try:
+        for path in found:
+            opened.append((path, private_file(path, root)))
+        opened.sort(key=lambda item: os.fstat(item[1].fileno()).st_size)
+        current, longest = opened[-1]
+        if any(not same_prefix(other, longest) for _, other in opened[:-1]):
+            raise ValueError('ambiguous Claude transcripts for the selected session')
+    finally:
+        for _, source in opened:
+            source.close()
+    return str(current)
 
 
-def prompts(path, root, session, cwd):
+def workspaces(config, cwd):
+    """Working directories authorized for the paired entry: current, enrolled and reselected."""
+    import forward_capture
+
+    binding = config['binding']
+    values = [cwd, *binding['allowed_cwds'],
+              *forward_capture.reselected_workspaces(binding, binding['selected_session_id'])]
+    return [value for index, value in enumerate(values)
+            if isinstance(value, str) and value not in values[:index]]
+
+
+def transcript_lines(path, root):
+    """Stream one private transcript; the bound applies when it is opened."""
+    with private_file(path, root) as source:
+        yield from source
+
+
+def prompts(path, root, session, cwds):
     """Gateway-marked prompts of the main thread: {original: [(entry, line sha, body)]}."""
     marked = {}
-    with private_file(path, root) as source:
-        data = source.read(MAX_TRANSCRIPT_BYTES + 1)
-    for raw in data.splitlines(keepends=True):
+    cwds = [cwds] if isinstance(cwds, str) else list(cwds)
+    for raw in transcript_lines(path, root):
         if not raw.endswith(b'\n'):
             break  # The native writer may still be appending this line.
         try:
@@ -150,8 +194,8 @@ def prompts(path, root, session, cwd):
         if not isinstance(prompt, str) or not (found := MARKER.match(prompt)):
             continue
         where = row.get('cwd')
-        if not isinstance(cwd, str) or (where is not None and not (
-                isinstance(where, str) and Path(where).is_relative_to(cwd))):
+        if not cwds or not all(isinstance(value, str) for value in cwds) or (where is not None and not (
+                isinstance(where, str) and any(Path(where).is_relative_to(value) for value in cwds))):
             raise ValueError('Claude prompt ran outside the selected working directory')
         body = prompt[found.end():]
         if found.group(1):
@@ -262,12 +306,12 @@ def select(profile, root, config, *, reason, starts_at_or_after, exclude=()):
         if any(item['session_id'] not in kept for item in previous['sessions']):
             raise ValueError('a reselection keeps every previously selected Claude session')
     for item in sessions:
-        prompts(item['transcript'], claude_root, item['session_id'], cwd)
+        prompts(item['transcript'], claude_root, item['session_id'], workspaces(config, cwd))
     value = dict(schema=SELECTION_SCHEMA, selected_at=datetime.now(timezone.utc).isoformat(),
                  reason=reason.strip(), previous=previous['receipt_sha256'] if previous else None,
                  subject=binding['subject'], source_instance=binding['source_instance'],
                  human_id=config['human_id'], entry_session=session, entry_chat=chat, entry_topic=topic,
-                 cwd=cwd, codex_session=binding['selected_session_id'], claude_root=str(claude_root),
+                 cwd=cwd, cwds=workspaces(config, cwd), codex_session=binding['selected_session_id'], claude_root=str(claude_root),
                  starts_at_or_after=start.isoformat(), sessions=sessions,
                  reviewed_through_turn=max(turn for turn, *_ in turns),
                  unselected_sessions=unselected, excluded_originals=excluded)
@@ -337,8 +381,9 @@ def capture(profile, config, selection, inbox):
                 or not isinstance(text, str) or not text.strip() or len(text.encode()) > MAX_TEXT_BYTES):
             raise ValueError('retained Claude-served original differs from its paired Gateway binding')
         if native not in transcripts:
-            transcripts[native] = prompts(sessions[native]['transcript'], selection['claude_root'],
-                                          native, selection['cwd'])
+            # Located by session ID at each run: the pool may move it to another slot.
+            transcripts[native] = prompts(locate(selection['claude_root'], native), selection['claude_root'],
+                                          native, selection.get('cwds', [selection['cwd']]))
         proofs = [(entry_id, line) for entry_id, line, value in transcripts[native].get(ref, ())
                   if received(value, text)]
         if not proofs:
