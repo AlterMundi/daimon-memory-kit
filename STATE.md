@@ -12,5 +12,6 @@ Milestone: [D1 Portable memory](https://github.com/AlterMundi/daimon-memory-kit/
 - 2026-12-03 · Close the rename: move every body and MCP reader to the first vX.Y.Z release; reconcile Oliva (batch 18, legacy-compatible worker) only with Oliva and her paired human consenting.
 - 2026-12-14 · A paired conversation moved to a new Gateway workspace keeps its immutable inbox binding and owner hash; an explicit reselect-workspace receipt adds the new working directory for the same selected session after verifying retained ranges and passed-over bytes.
 - 2026-12-14 · A paired general served through Claude blocks paired sleep until select-claude explicitly selects its Claude sessions with a receipt; capture keeps only Gateway originals of the paired human received exactly in the transcript.
+- 2026-12-14 · A Claude-served paired source follows a Claude account pool by session ID across slots; a moved session is accepted only when older copies are byte prefixes of the current one.
 
 Read the selected installation for active runtime state. See [AGENTS.md](AGENTS.md).

@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+## [3.12.1] — 2026-12-14
+
+- The Claude-served paired source follows a Claude account pool:
+  `claude_source_root` may name the pool root, and each run locates a selected
+  session by ID across `<slot>/config/projects/`. A session the pool moved to
+  another slot is followed when the older copies are byte prefixes of the
+  current one; diverging copies are refused. Transcripts are streamed up to
+  512 MiB. Marked prompts may run in any workspace the paired binding already
+  admits (enrolled or reselected), so a backfill spanning a Gateway workspace
+  move is kept.
+
 ## [3.12.0] — 2026-12-14
 
 - `paired_sleep.py reselect-workspace --profile ... --reason '...'` follows the same

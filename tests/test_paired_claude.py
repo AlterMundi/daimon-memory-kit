@@ -257,3 +257,66 @@ def test_marked_prompt_outside_the_entry_workspace_is_refused(world):
     with pytest.raises(ValueError, match='outside the selected working directory'):
         select(world)
     assert not (world.root / paired_claude.BINDING).exists()
+
+
+def pool_world(world):
+    """Rearrange the fixture as a Claude pool: <root>/<slot>/config/projects/<project>/."""
+    pool = world.tmp / 'pool'
+    for slot in ('slot-a', 'slot-b'):
+        (pool / slot / 'config' / 'projects' / '-topics-Topic--501-1').mkdir(parents=True)
+    world.profile['claude_source_root'] = str(pool)
+    world.slot = lambda slot, session: pool / slot / 'config' / 'projects' / '-topics-Topic--501-1' / f'{session}.jsonl'
+    return pool
+
+
+def write_slot(world, slot, session, data):
+    path = world.slot(slot, session)
+    path.write_bytes(data)
+    path.chmod(0o600)
+
+
+def test_pool_slot_move_locates_the_session_by_id_at_each_run(world):
+    pool_world(world)
+    turn = world.add_turn('claude', CLAUDE)
+    world.original(1, 'Hola.', turn)
+    first = prompt(CLAUDE, f'[Gateway original {ref(1)}]\nHola.')
+    write_slot(world, 'slot-a', CLAUDE, first)
+    selected = select(world)
+    assert selected['sessions'][0]['transcript'] == str(world.slot('slot-a', CLAUDE))
+    assert paired_sleep.run(world.profile, world.root)['claude']['captured'] == 1
+
+    # The pool copies the session to another slot and continues it there; the old
+    # copy stays behind as a byte prefix. Capture follows the session by ID.
+    turn = world.add_turn('claude', CLAUDE, offset=3)
+    world.original(2, 'Seguimos.', turn, offset=4)
+    write_slot(world, 'slot-b', CLAUDE, first + prompt(CLAUDE, f'[Gateway original {ref(2)}]\nSeguimos.'))
+    assert paired_claude.locate(world.tmp / 'pool', CLAUDE) == str(world.slot('slot-b', CLAUDE))
+    outcome = paired_sleep.run(world.profile, world.root)
+    assert outcome['claude']['captured'] == 1 and outcome['state'] != 'blocked'
+    assert [item for payload in observations(world) for item in payload['originals']] == [ref(1), ref(2)]
+
+
+def test_pool_copies_that_diverge_are_refused_as_ambiguous(world):
+    pool = pool_world(world)
+    write_slot(world, 'slot-a', CLAUDE, prompt(CLAUDE, f'[Gateway original {ref(1)}]\nHola.'))
+    write_slot(world, 'slot-b', CLAUDE, prompt(CLAUDE, f'[Gateway original {ref(1)}]\nOtra cosa.'))
+    with pytest.raises(ValueError, match='ambiguous'):
+        paired_claude.locate(pool, CLAUDE)
+    # A linked copy is never followed, even when it would extend the transcript.
+    world.slot('slot-b', CLAUDE).unlink()
+    outside = world.tmp / 'outside.jsonl'
+    outside.write_bytes(prompt(CLAUDE, f'[Gateway original {ref(1)}]\nHola.') * 2)
+    world.slot('slot-b', CLAUDE).symlink_to(outside)
+    with pytest.raises(ValueError, match='outside its configured root'):
+        paired_claude.locate(pool, CLAUDE)
+
+
+def test_prompts_in_an_enrolled_workspace_of_the_same_entry_are_admitted(world):
+    turn = world.add_turn('claude', CLAUDE)
+    world.original(1, 'Hola.', turn)
+    enrolled = world.config['binding']['allowed_cwds'][0]
+    assert enrolled != TOPIC
+    world.write(CLAUDE, prompt(CLAUDE, f'[Gateway original {ref(1)}]\nHola.', cwd=enrolled))
+    selected = select(world)
+    assert selected['cwds'] == [TOPIC, enrolled]
+    assert paired_sleep.run(world.profile, world.root)['claude']['captured'] == 1
