@@ -18,6 +18,7 @@ from capture_inbox import Inbox, sha, wire
 from sqlite_snapshot import verified_snapshot
 
 SCHEMA = 'dmk.forward-capture/v1'
+WORKSPACE_SCHEMA = 'dmk.forward-workspace-reselection/v1'
 GUARD_BYTES = 256
 
 
@@ -32,6 +33,46 @@ def policy(inbox_path):
             return None
         row = con.execute('SELECT value FROM forward_policy').fetchone()
         return json.loads(row[0]) if row else None
+
+
+def workspace_receipts(con, binding, source):
+    """Return explicit workspace reselections for one selected native session.
+
+    The immutable inbox binding keeps its identity (and every owner hash derived
+    from it). A receipt only adds a working directory for the same selected
+    session; it never widens the session selection.
+    """
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_workspaces'").fetchone():
+        return []
+    owner = sha(wire(binding).encode())
+    receipts = []
+    for (value,) in con.execute('SELECT value FROM forward_workspaces ORDER BY id'):
+        receipt = json.loads(value)
+        if (receipt.get('schema') != WORKSPACE_SCHEMA or receipt.get('binding_sha256') != owner
+                or receipt.get('source') != binding.get('selected_session_id')):
+            raise ValueError('workspace reselection differs from the inbox binding')
+        if receipt['source'] == source:
+            receipts.append((receipt, sha(value.encode())))
+    return receipts
+
+
+def reselected_workspaces(binding, source):
+    """Read reselected working directories without creating a missing inbox."""
+    if binding.get('selected_session_id') is None or source != binding['selected_session_id']:
+        return ()
+    if not Path(binding['inbox']).exists():
+        return ()
+    with sqlite3.connect(Path(binding['inbox']).resolve().as_uri()+'?mode=rw', uri=True) as con:
+        return tuple(receipt['cwd'] for receipt, _ in workspace_receipts(con, binding, source))
+
+
+def workspace_receipt_hashes(binding):
+    """Receipt digests for the selected session, in reselection order."""
+    source = binding.get('selected_session_id')
+    if source is None or not Path(binding['inbox']).exists():
+        return []
+    with sqlite3.connect(Path(binding['inbox']).resolve().as_uri()+'?mode=rw', uri=True) as con:
+        return [digest for _, digest in workspace_receipts(con, binding, source)]
 
 
 def guard(fd, offset):
@@ -152,6 +193,8 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
             raise ValueError('forward policy binding differs')
         if not selected['enabled']:
             return deferred()
+        allowed = {*binding['allowed_cwds'],
+                   *(receipt['cwd'] for receipt, _ in workspace_receipts(con, binding, sid))}
         row = con.execute('SELECT value FROM forward_cursors WHERE source=?', (sid,)).fetchone()
         if row:
             cursor = json.loads(row[0])
@@ -231,7 +274,7 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
             if item.get('type') == 'turn_context':
                 if event.get('turn_id') != cursor['turn_id'] and cursor['turn_id'] is not None:
                     return deferred('session_scope_unverified')
-                admitted = event.get('cwd') in binding['allowed_cwds']
+                admitted = event.get('cwd') in allowed
                 if cursor['admitted'] is not None and admitted != cursor['admitted']:
                     return deferred('session_scope_unverified')
                 cursor['admitted'] = admitted

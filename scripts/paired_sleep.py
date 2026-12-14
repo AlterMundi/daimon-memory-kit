@@ -367,6 +367,10 @@ def enroll(profile, root):
     if saved.exists():
         existing = json.loads(saved.read_bytes())
         config['binding']['sessions_started_at_or_after'] = existing['binding']['sessions_started_at_or_after']
+        if 'workspace_reselections' in existing:
+            # The binding keeps its enrolled scope; receipts add the moved workspace.
+            config['binding']['allowed_cwds'] = existing['binding']['allowed_cwds']
+            config['workspace_reselections'] = existing['workspace_reselections']
         if existing != config or not forward_capture.policy(binding['inbox']):
             raise ValueError('existing paired source requires explicit reconciliation')
         return
@@ -374,15 +378,162 @@ def enroll(profile, root):
     checkpoint(saved, config)
 
 
-def verified_binding(profile, config):
+def owned_binding(profile, config):
     binding = config['binding']
     if (binding['subject'] != profile['being_ref'] or binding['source_instance'] != profile['body_ref']
             or Path(binding['source_root']).resolve() != Path(profile['source_root']).resolve()):
         raise ValueError('the authorized paired source owner has changed')
+    return binding
+
+
+def verified_binding(profile, config):
+    binding = owned_binding(profile, config)
     actual = enrolled_thread(profile)
     if actual != (config['human_id'], binding['selected_session_id'], config['transcript'], config['cwd']):
         raise ValueError('the authorized native entry has changed')
+    if forward_capture.workspace_receipt_hashes(binding) != config.get('workspace_reselections', []):
+        raise ValueError('paired workspace reselection is incomplete; repeat it explicitly')
     return binding
+
+
+def passed_over_turns(con, fd, sid, path, end, cwd, limit):
+    """Return passed-over bytes after proving none carried a turn in cwd.
+
+    Forward capture skips turns outside the selected workspaces without
+    retaining them. Before a new workspace is selected, every unretained byte
+    between the activation boundary and the cursor is read once (bounded), so a
+    turn that already ran in that workspace cannot be silently lost.
+    """
+    covered = [tuple(row) for row in con.execute(
+        'SELECT file_start, file_end FROM forward_ranges WHERE source=?', (sid,))]
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_scope_gaps'").fetchone():
+        covered += [tuple(row) for row in con.execute(
+            'SELECT file_start, file_end FROM forward_scope_gaps WHERE source=?', (sid,))]
+    baseline = con.execute('SELECT offset FROM forward_baselines WHERE path=?', (str(path),)).fetchone()
+    start = baseline[0] if baseline else min((first for first, _ in covered), default=end)
+    holes, position = [], start
+    for first, last in sorted(covered):
+        if first > position:
+            holes.append((position, min(first, end)))
+        position = max(position, last)
+    if position < end:
+        holes.append((position, end))
+    holes = [(first, last) for first, last in holes if first < last]
+    total = sum(last - first for first, last in holes)
+    if total > limit:
+        raise ValueError('passed-over source exceeds the verifiable bound')
+    for first, last in holes:
+        for line in os.pread(fd, last - first, first).split(b'\n'):
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue  # A boundary fragment cannot carry a complete turn context.
+            if (isinstance(item, dict) and item.get('type') == 'turn_context'
+                    and isinstance(item.get('payload'), dict) and item['payload'].get('cwd') == cwd):
+                raise ValueError('a turn in the reselected workspace was already passed over; '
+                                 'preserve it and reconcile it separately')
+    return dict(start=start, end=end, bytes=total)
+
+
+def reselect_workspace(profile, root, *, reason, _fault=None):
+    """Follow the same enrolled conversation into its moved working directory.
+
+    Only the working directory may differ: the paired human, native session,
+    transcript and owner must be unchanged. Retained ranges are re-verified, the
+    inbox binding and its owner hash stay unchanged, and one receipt adds the new
+    workspace for this exact session. Capture resumes from the existing cursor.
+    """
+    from rebind_forward_source import verify_retained
+
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        raise ValueError('bounded explicit reason required')
+    saved = root/'binding.json'
+    config = json.loads(saved.read_bytes())
+    if config['schema'] != SCHEMA:
+        raise ValueError('unsupported paired binding')
+    binding = owned_binding(profile, config)
+    human, session, transcript, cwd = enrolled_thread(profile)
+    if human != config['human_id']:
+        raise ValueError('the paired human differs; enroll a new paired source')
+    if session != binding['selected_session_id']:
+        raise ValueError('the native session differs; enroll a new paired source')
+    if transcript != config['transcript']:
+        raise ValueError('the native transcript differs; workspace reselection does not apply')
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or os.path.normpath(cwd) != cwd:
+        raise ValueError('an absolute normalized working directory is required')
+    receipts = config.get('workspace_reselections', [])
+    if cwd == config['cwd']:
+        if forward_capture.workspace_receipt_hashes(binding) != receipts:
+            raise ValueError('paired workspace receipts differ from the inbox')
+        return dict(reselected=False, cwd=cwd, receipts=len(receipts))
+    path = Path(transcript)
+    if path.resolve() != path or not path.is_relative_to(Path(binding['source_root']).resolve(strict=True)):
+        raise ValueError('native source is outside its owner journal')
+    inbox = Inbox(binding['inbox'], binding)
+    owner = sha(inbox.binding.encode())
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        with inbox.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            policy = con.execute('SELECT value FROM forward_policy').fetchone()
+            if policy is None or json.loads(policy[0])['binding_sha256'] != owner:
+                raise ValueError('forward policy binding differs')
+            with os.fdopen(os.dup(fd), 'rb') as source:
+                header = source.readline(binding['max_source_bytes'] + 1)
+            meta = json.loads(header) if header.endswith(b'\n') else None
+            if (not isinstance(meta, dict) or meta.get('type') != 'session_meta'
+                    or not isinstance(meta.get('payload'), dict) or meta['payload'].get('id') != session):
+                raise ValueError('source header differs')
+            row = con.execute('SELECT value FROM forward_cursors WHERE source=?', (session,)).fetchone()
+            if row is None:
+                raise ValueError('an existing forward cursor is required')
+            cursor = json.loads(row[0])
+            if (cursor['path'] != str(path) or [cursor['device'], cursor['inode']] != [before.st_dev, before.st_ino]
+                    or cursor['header_sha256'] != sha(header) or before.st_size < cursor['offset']
+                    or forward_capture.guard(fd, cursor['offset']) != cursor['guard']):
+                raise ValueError('source identity or boundary differs; reconcile the source first')
+            checked, ranges, gaps, digest = verify_retained(con, inbox, fd, session, cursor['offset'])
+            passed = passed_over_turns(con, fd, session, path, cursor['offset'], cwd,
+                                       binding['max_source_bytes'])
+            con.execute('CREATE TABLE IF NOT EXISTS forward_workspaces(id INTEGER PRIMARY KEY, value TEXT NOT NULL)')
+            existing = forward_capture.workspace_receipts(con, binding, session)
+            retained = [digest_ for _, digest_ in existing]
+            if retained[:len(receipts)] != receipts or len(retained) > len(receipts) + 1:
+                raise ValueError('paired workspace receipts differ from the inbox')
+            if len(retained) == len(receipts) + 1:
+                # A previous attempt committed its receipt; finish the same selection.
+                receipt, value_sha = existing[-1]
+                if (receipt['previous_cwd'], receipt['cwd']) != (config['cwd'], cwd):
+                    raise ValueError('a different workspace reselection is pending')
+            else:
+                receipt = dict(
+                    schema=forward_capture.WORKSPACE_SCHEMA, source=session, binding_sha256=owner,
+                    human_id=human, transcript=transcript, previous_cwd=config['cwd'], cwd=cwd,
+                    reason=reason.strip(), at_ns=time.time_ns(), cursor=cursor,
+                    verified_bytes=checked, verified_ranges=ranges, preserved_scope_gaps=gaps,
+                    ranges_sha256=digest, passed_over=passed,
+                    previous_receipt_sha256=receipts[-1] if receipts else None)
+                value = wire(receipt)
+                con.execute('INSERT INTO forward_workspaces(value) VALUES(?)', (value,))
+                value_sha = sha(value.encode())
+            # The live conversation may append; verified bytes lie below the cursor.
+            after = os.fstat(fd); live = path.stat()
+            if ((after.st_dev, after.st_ino) != (before.st_dev, before.st_ino) or after.st_size < before.st_size
+                    or (live.st_dev, live.st_ino) != (before.st_dev, before.st_ino)
+                    or forward_capture.guard(fd, cursor['offset']) != cursor['guard']):
+                raise ValueError('source changed during verification')
+        if _fault:
+            _fault()
+        config['cwd'] = cwd
+        config['workspace_reselections'] = receipts + [value_sha]
+        checkpoint(saved, config)
+    finally:
+        os.close(fd)
+    return dict(reselected=True, previous_cwd=receipt['previous_cwd'], cwd=cwd, receipt_sha256=value_sha,
+                source_offset=receipt['cursor']['offset'], verified_bytes=receipt['verified_bytes'],
+                verified_ranges=receipt['verified_ranges'], preserved_scope_gaps=receipt['preserved_scope_gaps'],
+                passed_over_bytes=receipt['passed_over']['bytes'], model_calls=0)
 
 
 def run(profile, root, *, worker_settings=None, retry=None):
@@ -492,12 +643,16 @@ def maintain_backup(profile, root):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('enroll', 'run'))
+    p.add_argument('action', choices=('enroll', 'run', 'reselect-workspace'))
     p.add_argument('--profile', required=True, type=Path)
     p.add_argument('--retry-request', help='Exact hash of a retained request the provider rejected')
-    p.add_argument('--reason', help='Why the rejected request can now be retried')
+    p.add_argument('--reason', help='Why the rejected request can now be retried, or why the '
+                                    'same conversation moved to its new working directory')
     args = p.parse_args()
-    if bool(args.retry_request) != bool(args.reason) or (args.retry_request and args.action != 'run'):
+    if args.action == 'reselect-workspace':
+        if not args.reason or args.retry_request:
+            p.error('reselect-workspace requires --reason and no --retry-request')
+    elif bool(args.retry_request) != bool(args.reason) or (args.retry_request and args.action != 'run'):
         p.error('--retry-request and --reason go together, with run')
     os.umask(0o077)
     profile = json.loads(args.profile.read_bytes())
@@ -510,6 +665,9 @@ def main():
         if args.action == 'enroll':
             enroll(profile, root)
             print(json.dumps(dict(state='enrolled')))
+            return
+        if args.action == 'reselect-workspace':
+            print(json.dumps(reselect_workspace(profile, root, reason=args.reason)))
             return
         backup = maintain_backup(profile, root) if 'backup_profile' in profile else None
         if profile.get('decisions') is None:

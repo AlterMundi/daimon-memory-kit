@@ -12,7 +12,39 @@ import stat
 import time
 
 from capture_inbox import Inbox, sha, wire
-from forward_capture import guard
+from forward_capture import guard, reselected_workspaces
+
+
+def verify_retained(con, inbox, fd, sid, offset):
+    """Compare every retained prefix, range and scope gap below offset with source bytes."""
+    checked = 0; ranges = 0; gaps = 0; proof = hashlib.sha256()
+    legacy = con.execute('SELECT r.* FROM heads h JOIN revisions r ON r.id=h.revision WHERE h.source=?', (sid,)).fetchone()
+    if legacy:
+        prior = inbox.restore(legacy['id'])
+        if len(prior) > offset or os.pread(fd, len(prior), 0) != prior:
+            raise ValueError('retained legacy prefix differs')
+        checked += len(prior)
+        proof.update(wire(['legacy', legacy['id'], sha(prior)]).encode())
+    for r in con.execute('SELECT * FROM forward_ranges WHERE source=? ORDER BY revision', (sid,)):
+        start, end = r['file_start'], r['file_end']
+        if not 0 <= start < end <= offset:
+            raise ValueError('invalid retained range')
+        restored = inbox.restore(r['revision'])
+        delta = restored[-(end-start):]
+        if len(delta) != end-start or sha(delta) != r['delta_sha256'] or os.pread(fd, end-start, start) != delta:
+            raise ValueError('retained source range differs')
+        proof.update(wire([r['revision'], start, end, r['delta_sha256']]).encode())
+        checked += end-start; ranges += 1
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_scope_gaps'").fetchone():
+        for gap in con.execute(
+            'SELECT * FROM forward_scope_gaps WHERE source=? ORDER BY file_start', (sid,)
+        ):
+            start, end = gap['file_start'], gap['file_end']
+            if not 0 <= start < end <= offset or sha(os.pread(fd, end-start, start)) != gap['delta_sha256']:
+                raise ValueError('retained scope gap differs')
+            proof.update(wire(['scope_gap', gap['turn_id'], start, end, gap['delta_sha256']]).encode())
+            gaps += 1
+    return checked, ranges, gaps, proof.hexdigest()
 
 
 def rebind(binding, payload, *, reason, baseline_source_ref=None, _fault=None):
@@ -21,7 +53,8 @@ def rebind(binding, payload, *, reason, baseline_source_ref=None, _fault=None):
     if binding.get('schema') != 'hmk.codex-hook-binding/v2':
         raise ValueError('scoped binding required')
     sid = payload.get('session_id')
-    if not isinstance(sid, str) or not sid or payload.get('cwd') not in binding['allowed_cwds']:
+    if not isinstance(sid, str) or not sid or payload.get('cwd') not in (
+            *binding['allowed_cwds'], *reselected_workspaces(binding, sid)):
         raise ValueError('selected source required')
     from codex_hook_capture import selected_session
     selected = selected_session(binding)
@@ -78,32 +111,7 @@ def rebind(binding, payload, *, reason, baseline_source_ref=None, _fault=None):
                 raise ValueError('source boundary differs')
             if baseline is not None and (os.pread(fd, 1, cursor['offset'] - 1) == b'\n') != cursor['aligned']:
                 raise ValueError('activation baseline alignment differs')
-            checked = 0; ranges = 0; proof = hashlib.sha256()
-            legacy = con.execute('SELECT r.* FROM heads h JOIN revisions r ON r.id=h.revision WHERE h.source=?', (sid,)).fetchone()
-            if legacy:
-                prior = inbox.restore(legacy['id'])
-                if len(prior) > cursor['offset'] or os.pread(fd, len(prior), 0) != prior:
-                    raise ValueError('retained legacy prefix differs')
-                checked += len(prior)
-                proof.update(wire(['legacy', legacy['id'], sha(prior)]).encode())
-            for r in con.execute('SELECT * FROM forward_ranges WHERE source=? ORDER BY revision', (sid,)):
-                start, end = r['file_start'], r['file_end']
-                if not 0 <= start < end <= cursor['offset']:
-                    raise ValueError('invalid retained range')
-                restored = inbox.restore(r['revision'])
-                delta = restored[-(end-start):]
-                if len(delta) != end-start or sha(delta) != r['delta_sha256'] or os.pread(fd, end-start, start) != delta:
-                    raise ValueError('retained source range differs')
-                proof.update(wire([r['revision'], start, end, r['delta_sha256']]).encode())
-                checked += end-start; ranges += 1
-            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_scope_gaps'").fetchone():
-                for gap in con.execute(
-                    'SELECT * FROM forward_scope_gaps WHERE source=? ORDER BY file_start', (sid,)
-                ):
-                    start, end = gap['file_start'], gap['file_end']
-                    if not 0 <= start < end <= cursor['offset'] or sha(os.pread(fd, end-start, start)) != gap['delta_sha256']:
-                        raise ValueError('retained scope gap differs')
-                    proof.update(wire(['scope_gap', gap['turn_id'], start, end, gap['delta_sha256']]).encode())
+            checked, ranges, _, digest = verify_retained(con, inbox, fd, sid, cursor['offset'])
             if _fault:
                 _fault()
             after = os.fstat(fd); live = path.stat()
@@ -117,7 +125,7 @@ def rebind(binding, payload, *, reason, baseline_source_ref=None, _fault=None):
                 return dict(rebound=False, source_offset=cursor['offset'], checked_bytes=checked, checked_ranges=ranges)
             receipt = dict(schema='dmk.forward-rebinding/v1', source=sid, reason=reason.strip(),
                            at_ns=time.time_ns(), previous_cursor=cursor, new_identity=new_identity,
-                           verified_bytes=checked, verified_ranges=ranges, ranges_sha256=proof.hexdigest(),
+                           verified_bytes=checked, verified_ranges=ranges, ranges_sha256=digest,
                            earlier_rebindings=0 if previous is None else json.loads(previous[0])['earlier_rebindings']+1,
                            previous_receipt_sha256=None if previous is None else sha(previous[0].encode()))
             # One bounded receipt per source, preserving the immediate prior cursor.

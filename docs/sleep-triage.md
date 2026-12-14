@@ -330,3 +330,48 @@ owner backup profile. For a receiver with a separate canonical worker, pass
 `--profile "$canonical_profile"` as well. Both routes re-read the original
 reference and use the same explicit review, optional `--decision` and idempotent
 receipt.
+
+## Follow a paired conversation into a moved workspace
+
+A Gateway workspace migration can move the paired human's general conversation
+to a new working directory while the native session and its rollout transcript
+stay the same. Intake then stops with `observation_unreadable`, because the
+enrolled entry no longer matches and later turns carry a working directory
+outside the enrolled scope. `enroll` refuses the changed entry. Do not enroll
+again, clear the cursor or edit `binding.json`.
+
+After confirming the move with the receiving Gateway owner, protect the state
+directory with a critical backup (`backupctl begin --critical`). Then run
+`paired_sleep.py reselect-workspace --profile "$profile" --reason '<verified move>'`
+from the selected runtime. The command proceeds only when the paired human,
+native session, transcript path and owner (`being_ref`, `body_ref`,
+`source_root`) are unchanged. Any other difference is refused. A changed source
+file identity on the same path still uses `rebind_forward_source.py`.
+
+The command holds the paired lock and checks the existing forward cursor, source
+header, file identity and boundary guard. It compares every retained range,
+legacy prefix and scope gap with the original bytes. It also reads, within the
+binding's byte limit, every unretained byte between the activation boundary and
+the cursor. If a turn there already ran in the new working directory, it was
+passed over without being retained. The command then refuses and changes
+nothing. That turn stays in the native original and needs separate
+reconciliation.
+
+The inbox binding and its owner hash stay unchanged. That hash also owns the
+triage cursor, packets, review windows and canonical event IDs. The command
+appends one bounded receipt to the inbox `forward_workspaces` table. The receipt
+records the previous and new working directories, reason, prior cursor,
+verification digest, passed-over byte count, preserved scope gaps and the
+previous receipt. Forward capture then admits turns in the enrolled working
+directories and any reselected one, only for the exact selected session.
+`binding.json` keeps its binding and records the new `cwd` and the ordered
+receipt digests in `workspace_reselections`. Capture resumes from the existing
+cursor. Originals, ranges, revisions, packets, dispatches and alerts history
+remain unchanged, and no model is called.
+
+Retained scope gaps have no turn context to verify. They stay gaps and are not
+re-admitted. An interruption after the inbox receipt keeps intake blocked until
+the same command is repeated, which completes the same receipt. Repeating it
+after completion is a no-op. A later move, including a move back, appends a
+chained receipt. Hooks for other sessions in a reselected directory are still
+skipped.
