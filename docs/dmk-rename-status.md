@@ -1,7 +1,8 @@
 # DMK rename status and Oliva reconciliation
 
 Read-only observation on 2026-12-03, with the status table updated after the
-2026-12-06 selection of `v3.10.0`. The Oliva sections below are unchanged.
+2026-12-06 selection of `v3.10.0`. The Oliva sections below describe 2026-12-03;
+see "Oliva: 2026-12-14" for the current step.
 It complements [dmk-naming.md](dmk-naming.md), which holds the naming
 decision and the compatibility identifiers.
 
@@ -24,7 +25,7 @@ compatible implementation, not text substitution.
 | Research split | Done. Private archive recorded (#106, #109). |
 | Worker runtime from tags | Selected on seven of eight bodies, acceptance pending. On 2026-12-06 CompAII, Eko, Emma, Pixin, Calipso, C-137 and Noodles were moved to `v3.10.0` (main `fd7cd3b`), installed from the release assets with `--expected-commit` and verified, and selected with `dmk_release.py selection` as the last drop-in (previous selection kept for rollback). Before: CompAII and Eko on `v3.9.1`, the other five on `dmk-runtime-2026-11-30`. Acceptance waits for each body's next scheduled run receipt. Oliva is excluded until consent (below). |
 | MCP readers from tags | Repointed for the same seven bodies on 2026-12-06: each existing reader's `dmk_mcp.py` argument points at `runtime/v3.10.0` with its binding unchanged, and a start plus tool listing answered. New or resumed harness processes pick it up; running ones keep their previous reader. Oliva's reader is unchanged. |
-| Oliva | Open. See below. |
+| Oliva | Open. Batch 18 superseded under consent on 2026-12-14; waits on a source budget decision. See below. |
 | Legacy repository | Open decision. `nicoechaniz/hermes-memory-kit` is public and not archived. Archiving it, or adding a pointer, is the owner's decision. |
 | Compatibility identifiers | Kept on purpose (see above). Not a blocker for closing. |
 
@@ -84,6 +85,17 @@ compatible implementation, not text substitution.
 7. **Acceptance.** The next scheduled run exits 0. Capture is no longer
    `phase_failed`. Batch 18 is committed or superseded with receipts. The
    related alert resolves through its producer. Record the receipt in #1.
+
+## Oliva: 2026-12-14
+
+With Oliva and Ani's consent, the `v3.12.4` `reconcile-policy` receipt and one
+superseding call for batch 18 succeeded (30,293 tokens). Batch 18 now waits on
+`source_context_budget_exceeded`: it needs 75,614 bytes and the profile's
+`budgets.source_max_bytes` is 64,000.
+
+Next exact action: Oliva and Ani decide whether to raise
+`budgets.source_max_bytes` to at least 75,614 in a new profile copy. The next
+daily run then commits batch 18 (step 7).
 
 Rollback at any step after 5: remove the new drop-in and reload.
 
