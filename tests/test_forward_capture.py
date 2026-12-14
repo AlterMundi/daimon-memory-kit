@@ -316,3 +316,48 @@ def test_explicit_history_drains_one_existing_session_in_bounded_windows(tmp_pat
         rows = conn.execute('SELECT revision FROM heads ORDER BY revision').fetchall()
     assert [inbox.restore(row['revision']) for row in rows] == [header+raw for raw in turns]
     assert capture(binding, payload)['revisions'] == []
+
+
+def small_budget(context, tmp_path):
+    b, f, e = context
+    set_enabled(b, False)
+    b = {**b, 'inbox': str(tmp_path / 'small.sqlite')}
+    activate(b, tmp_path / 'small-before.sqlite', read_budget_bytes=256)
+    return b, f, e
+
+
+def test_turn_prefix_beyond_one_batch_widens_the_read_until_its_context(context, tmp_path):
+    """A compaction before turn_context must not strand the cursor forever."""
+    b, f, e = small_budget(context, tmp_path)
+    start = f.stat().st_size
+    prefix = line('event_msg', dict(type='task_started', turn_id='large')) + b''.join(
+        line('compacted', dict(message='x' * 200)) for _ in range(4))
+    assert 256 < len(prefix) < b['max_source_bytes']
+    raw = (prefix + line('turn_context', dict(turn_id='large', cwd='/work'))
+           + line('response_item', dict(type='message', role='user', content=[]))
+           + line('event_msg', dict(type='task_complete', turn_id='large')))
+    append(f, raw + turn('next', 'A later turn.'))
+    result = capture(b, e)
+    assert result['revisions'] and result['source_offset'] > start + len(prefix)
+    for _ in range(8):
+        if result['capture_complete']:
+            break
+        result = capture(b, e)
+    assert result['capture_complete'] and result['source_offset'] == f.stat().st_size
+    inbox = Inbox(b['inbox'], b)
+    with inbox.connect() as con:
+        ranges = [tuple(r) for r in con.execute(
+            'SELECT file_start, file_end FROM forward_ranges ORDER BY file_start')]
+    assert ranges[0] == (start, start + len(raw))
+
+
+def test_turn_prefix_beyond_the_binding_bound_stays_visible(context, tmp_path):
+    b, f, e = small_budget(context, tmp_path)
+    start = f.stat().st_size
+    append(f, line('event_msg', dict(type='task_started', turn_id='huge')) + b''.join(
+        line('compacted', dict(message='x' * 200)) for _ in range(12)))
+    result = capture(b, e)
+    assert result['error'] == 'source_exceeds_capture_limit' and not result['capture_complete']
+    with Inbox(b['inbox'], b).connect() as con:
+        cursor = con.execute('SELECT value FROM forward_cursors').fetchone()
+    assert cursor is None or json.loads(cursor[0])['offset'] == start

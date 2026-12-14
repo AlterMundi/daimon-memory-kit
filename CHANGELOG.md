@@ -1,5 +1,25 @@
 ## [Unreleased]
 
+## [3.12.3] — 2026-12-14
+
+- Forward capture no longer strands its cursor when a native turn's records
+  before its `turn_context` (for example a large compaction) exceed one
+  `read_budget_bytes` batch. Without progress, the read widens up to the
+  binding's `max_source_bytes`; beyond it, capture reports
+  `source_exceeds_capture_limit` instead of an endless `capture_deferred`.
+- `paired_sleep.py review-scope-gaps --profile ... --reason '...'` explicitly
+  reviews retained Codex scope gaps of unanswered turns (one closed turn, no
+  `turn_context`, no reply, started at or after the current Claude selection).
+  The gaps stay gaps and nothing is admitted. A chained receipt in the inbox
+  `forward_gap_reviews` table and under `scope-gap-reviews/` lets the source
+  report complete capture; any later gap is open again.
+- `paired_sleep.py drain-capture --profile ... [--max-steps N]` performs bounded,
+  model-free intake of the selected Codex and Claude sources.
+- The Alerts projection maps every DMK code into the receiving contract's
+  accepted `problem_code` list: `native_source_unselected` is projected as
+  `observation_unreadable` with its precise summary and action, so the observer
+  no longer stops at that record.
+
 ## [3.12.2] — 2026-12-14
 
 - A Claude-served paired original is recognized when the Gateway closes its

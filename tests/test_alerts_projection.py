@@ -34,3 +34,44 @@ def test_existing_embedding_incidents_project_as_index_without_rewriting_journal
     projected=safe_projection(inbox)['items'][0]
     assert projected['phase']=='index' and projected['problem_code']=='quota_exhausted'
     assert alerts.status()['alerts'][0]['phase']=='embedding'
+
+
+def test_every_dmk_code_projects_into_the_receiving_alerts_contract(tmp_path):
+    from provider_status import ACTIONS, ALERTS_PROBLEM_CODES, alerts_problem_code
+    inbox=Inbox(tmp_path/'capture.sqlite',{'subject':'fictional'})
+    alerts=Alerts(inbox)
+    for code in ACTIONS:
+        alerts.report('operation-'+code,'selection',ProviderProblem('dmk','fixture',{'code':code}))
+    items=safe_projection(inbox)['items']
+    assert len(items)==len(ACTIONS)
+    assert {item['problem_code'] for item in items} <= ALERTS_PROBLEM_CODES
+    assert all(alerts_problem_code(code)==code for code in ACTIONS if code!='native_source_unselected')
+    for item in items:
+        assert len(item['summary'])<=280 and len(item['action'])<=500
+
+
+def test_unselected_native_source_keeps_its_precise_notice_under_an_accepted_code(tmp_path):
+    from provider_status import ACTIONS
+    inbox=Inbox(tmp_path/'capture.sqlite',{'subject':'fictional'})
+    alerts=Alerts(inbox)
+    alerts.report('paired','selection',ProviderProblem('dmk','paired',{'code':'native_source_unselected'}))
+    alerts.report('later','index',ProviderProblem('dmk','later',{'code':'payment_required'}))
+    first,later=safe_projection(inbox)['items']
+    assert first['problem_code']=='observation_unreadable'
+    assert first['summary']=='Memory selection pending: native source unselected.'
+    assert first['action']==ACTIONS['native_source_unselected']
+    # A record after it still reaches the observer.
+    assert later['problem_code']=='payment_required'
+    # The producer journal keeps the precise DMK code.
+    assert json.loads(alerts.status()['alerts'][0]['problem_json'])['code']=='native_source_unselected'
+
+
+def test_receiving_contract_code_list_matches_the_published_schema():
+    """Fails if the vendored Alerts list drifts from a local Alerts checkout."""
+    import pytest
+    from provider_status import ALERTS_PROBLEM_CODES
+    schema=Path(__file__).resolve().parents[2]/'daimon-alerts'/'schemas'/'daimon-alerts-v1.json'
+    if not schema.is_file():
+        pytest.skip('no local daimon-alerts checkout')
+    published=json.loads(schema.read_text())['$defs']['IncidentInput']['properties']['problem_code']['enum']
+    assert ALERTS_PROBLEM_CODES<=set(published)
