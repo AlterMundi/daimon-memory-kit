@@ -44,6 +44,7 @@ COMPARE_CHUNK = 1024 * 1024
 MARKER = re.compile(r'\s*(<pasted_content\b[^>]*>\s*)?\[Gateway original '
                     r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\n')
 SURFACE = re.compile(r'From: [^\n]{1,80}\n')
+FILES = '\n[Retained original file attachments]\n'
 CHANNELS = {'human_message', 'human_voice_transcription'}
 
 
@@ -199,7 +200,7 @@ def prompts(path, root, session, cwds):
             raise ValueError('Claude prompt ran outside the selected working directory')
         body = prompt[found.end():]
         if found.group(1):
-            body = re.sub(r'\s*</pasted_content>\s*$', '', body)
+            body = re.sub(r'\s*</pasted_content(?:\s[^>]*)?>\s*$', '', body)
         marked.setdefault(found.group(2), []).append((row.get('uuid'), sha(raw), body))
     return marked
 
@@ -213,7 +214,9 @@ def received(body, text):
     # native console trims trailing whitespace; Gateway instructions follow the
     # original only as a separate "[Gateway ...]" block.
     direct = [body] + ([body[SURFACE.match(body).end():]] if SURFACE.match(body) and not SURFACE.match(text) else [])
-    if any(value.rstrip() == exact or value.startswith(exact + '\n\n[Gateway ') for value in direct):
+    # Retained file attachments follow the original as their own Gateway block.
+    if any(value.rstrip() == exact or value.startswith((exact + '\n\n[Gateway ', exact + FILES))
+           for value in direct):
         return True
     # A contextual packet labels the human's text apart from Gateway context.
     surface = '' if SURFACE.match(text) else r'(?:From: [^\n]{1,80}\n)?'

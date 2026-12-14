@@ -246,6 +246,9 @@ def test_transcript_must_be_owner_local_regular_file_inside_root(world, tmp_path
     ('[attributed session context]\nHola.', 'Hola.', False),
     ('seed\n[attributed session context]\nHola.\n[end attributed session context]\n', 'Hola.', False),
     ('seed\n[paired-human text]\nFrom: Telegram\nHola.\n[end paired-human text]\nctx', 'Hola.', True),
+    ('Mirá esto.\n[Retained original file attachments]\n[{"name": "a.png"}]\nnote', 'Mirá esto.', True),
+    ('From: Telegram\nMirá.\n[Retained original file attachments]\n[]', 'Mirá.', True),
+    ('Mirá esto y más.\n[Retained original file attachments]\n[]', 'Mirá esto.', False),
 ])
 def test_exact_receipt_forms(body, text, expected):
     assert paired_claude.received(body, text) is expected
@@ -319,4 +322,13 @@ def test_prompts_in_an_enrolled_workspace_of_the_same_entry_are_admitted(world):
     world.write(CLAUDE, prompt(CLAUDE, f'[Gateway original {ref(1)}]\nHola.', cwd=enrolled))
     selected = select(world)
     assert selected['cwds'] == [TOPIC, enrolled]
+    assert paired_sleep.run(world.profile, world.root)['claude']['captured'] == 1
+
+
+def test_pasted_original_closing_tag_with_attributes_is_framing(world):
+    turn = world.add_turn('claude', CLAUDE)
+    world.original(1, 'Línea uno.\nLínea dos.', turn)
+    world.write(CLAUDE, prompt(CLAUDE, f'<pasted_content id="p1">\n[Gateway original {ref(1)}]\n'
+                                        'Línea uno.\nLínea dos.\n</pasted_content id="p1">\n'))
+    select(world)
     assert paired_sleep.run(world.profile, world.root)['claude']['captured'] == 1

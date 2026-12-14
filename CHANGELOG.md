@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## [3.12.2] — 2026-12-14
+
+- A Claude-served paired original is recognized when the Gateway closes its
+  pasted block with attributes (`</pasted_content id="...">`) or appends its
+  `[Retained original file attachments]` block directly after the text. The
+  match stays exact; any other difference still blocks.
+
 ## [3.12.1] — 2026-12-14
 
 - The Claude-served paired source follows a Claude account pool:
