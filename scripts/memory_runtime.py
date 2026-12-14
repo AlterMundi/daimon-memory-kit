@@ -19,7 +19,7 @@ from capture_inbox import Inbox
 from codex_memory_provider import NATIVE_REVIEW_MODELS
 import account_reconciliation
 import memory_worker
-from memory_models import Models, authorize_retry
+from memory_models import Models, authorize_retry, reconcile_policy
 import snapshot_store
 
 
@@ -438,7 +438,7 @@ def backup_notice(value,inbox,backup):
     return safe
 
 
-def retry(value, request_path, reason):
+def _owner_decision(value, request_path, decide):
     request_path = Path(request_path).absolute()
     state = Path(value["state_dir"]).resolve()
     if (
@@ -464,7 +464,12 @@ def retry(value, request_path, reason):
             raise ValueError(
                 "retry destination differs from established producer owner"
             )
-        decision = authorize_retry(request_path, reason)
+        return decide(request_path)
+
+
+def retry(value, request_path, reason):
+    decision = _owner_decision(
+        value, request_path, lambda path: authorize_retry(path, reason))
     return dict(
         schema="hmk.worker-retry/v1",
         state="authorized",
@@ -473,9 +478,24 @@ def retry(value, request_path, reason):
     )
 
 
+def reconcile(value, request_path, reason):
+    """Record the owner's acceptance of a retained policy for a superseding attempt."""
+    models = Models(value["generation"], value["review"], value["source_scope"])
+    decision = _owner_decision(
+        value, request_path, lambda path: reconcile_policy(path, reason, models.policy))
+    return dict(
+        schema="dmk.worker-policy-reconciliation/v1",
+        state="reconciled",
+        retained_implementation=decision["retained_implementation"],
+        current_implementation=decision["current_implementation"],
+        attempts=[a["request_sha256"] for a in decision["attempts"]],
+        network_invoked=False,
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "status", "retry"])
+    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy"])
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument(
         "--request",
@@ -486,11 +506,13 @@ def main(argv=None):
         "--reason", help="Private record of reconciliation before retrying"
     )
     args = parser.parse_args(argv)
-    if (args.command == "retry") != bool(args.request and args.reason) or (
-        args.command != "retry" and (args.request or args.reason)
+    decision = args.command in {"retry", "reconcile-policy"}
+    if decision != bool(args.request and args.reason) or (
+        not decision and (args.request or args.reason)
     ):
         parser.error(
-            "retry requires --request and --reason; other commands accept neither"
+            "retry and reconcile-policy require --request and --reason; "
+            "other commands accept neither"
         )
     try:
         value = profile(args.profile)
@@ -498,6 +520,8 @@ def main(argv=None):
             result = memory_worker.observe(value["state_dir"])
         elif args.command == "retry":
             result = retry(value, args.request, args.reason)
+        elif args.command == "reconcile-policy":
+            result = reconcile(value, args.request, args.reason)
         else:
             result = run(value)["status"]
     except Exception as error:
