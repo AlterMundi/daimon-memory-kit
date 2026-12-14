@@ -19,6 +19,7 @@ import urllib.request
 
 from capture_inbox import sha, wire
 from paired_sleep import FOREGROUND_SCHEMA
+import paired_claude
 from codex_coordinator import checkpoint
 from codex_hook_capture import MAX_SOURCE_BYTES
 from portable_capture import block_sources, codex_sources
@@ -338,14 +339,16 @@ def next_observation(con, after, through):
                coalesce(f.file_end,r.size) AS file_end,
                coalesce(f.delta_sha256,r.sha256) AS delta_sha256,
                f.source IS NULL AS foreground,
+               CASE WHEN f.source IS NULL THEN json_extract(o.payload,'$.schema') END AS gateway_schema,
                r.offset, length(r.delta) AS delta_size
         FROM observations o LEFT JOIN forward_ranges f ON f.revision=o.revision
         JOIN revisions r ON r.id=o.revision
         WHERE o.id>? AND o.id<=?
           AND (f.revision IS NOT NULL OR (o.source GLOB 'gateway-foreground:*'
+               AND json_extract(o.payload,'$.schema')=?) OR (o.source GLOB 'gateway-claude:*'
                AND json_extract(o.payload,'$.schema')=?))
         ORDER BY o.id LIMIT 1
-    ''', (after, through, FOREGROUND_SCHEMA)).fetchone()
+    ''', (after, through, FOREGROUND_SCHEMA, paired_claude.CLAUDE_SCHEMA)).fetchone()
 
 
 def delta_bytes(con, row, binding):
@@ -366,6 +369,9 @@ def delta_bytes(con, row, binding):
 def source_pages(con, row, binding, *, human_id=None, gateway_original=None,
                  foreground_after=None, foreground_filter=None):
     delta, section = delta_bytes(con, row, binding)
+    if row['gateway_schema'] == paired_claude.CLAUDE_SCHEMA:
+        return list(split_pages(paired_claude.pages(json.loads(delta), json.loads(row['payload']),
+                                                    row['conversation'], delta)))
     if row['foreground']:
         batch = json.loads(delta)
         refs = [item['ref'] for item in batch]
@@ -566,7 +572,9 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
             row = next_observation(con, current['after'], through)
             if row is None:
                 break
-            if row['foreground'] and not (foreground_direct_inputs or (
+            if row['gateway_schema'] == paired_claude.CLAUDE_SCHEMA and human_id is None:
+                raise ValueError('retained Claude-served source requires its paired human')
+            if row['gateway_schema'] == FOREGROUND_SCHEMA and not (foreground_direct_inputs or (
                     foreground_after is not None and row['id'] > foreground_after)):
                 raise ValueError('retained Avatar source requires its paired intake policy')
             packet_id = sha(wire([POLICY, row['event_key'], current['page']]).encode())
