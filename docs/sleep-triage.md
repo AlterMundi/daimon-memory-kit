@@ -369,8 +369,10 @@ captured original must meet every condition below:
   transcript proves receipt;
 - the transcript carries that exact text under its `[Gateway original <id>]`
   marker as a direct packet, a labelled `[paired-human text]` block or a queued
-  steer. The match tolerates only an optional `From:` surface line and the
-  trailing whitespace that the console trims.
+  steer. The match tolerates only an optional `From:` surface line, the
+  trailing whitespace that the console trims, the Gateway's pasted-block
+  closing tag and its `[Retained original file attachments]` block after the
+  text.
 
 Gateway deliveries, heartbeats and attributed session context remain outside
 this intake. A replied original without that transcript receipt blocks the run
