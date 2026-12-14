@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.12.0] — 2026-12-14
+
 - `paired_sleep.py reselect-workspace --profile ... --reason '...'` follows the same
   paired conversation (same human, native session and transcript) into a working
   directory moved by the Gateway. It re-verifies retained ranges, refuses if a turn
