@@ -212,6 +212,10 @@ verification aborts the transaction. It updates only device/inode, with a bounde
 per-source receipt retaining the prior cursor. Offset, pause, scope, revisions,
 source bytes and policy remain unchanged. Replay is a no-op.
 
+A paired conversation that keeps its session and transcript while its Gateway
+working directory moves uses `paired_sleep.py reselect-workspace` instead; see
+[sleep triage](sleep-triage.md#follow-a-paired-conversation-into-a-moved-workspace).
+
 For a source moved before its first capture, add
 `--baseline-source-ref <source_ref from the matching retained capture attempt>`.
 The control needs the exact activation-inventoried path, matching native session

@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+- `paired_sleep.py reselect-workspace --profile ... --reason '...'` follows the same
+  paired conversation (same human, native session and transcript) into a working
+  directory moved by the Gateway. It re-verifies retained ranges, refuses if a turn
+  in the new directory was already passed over, and appends a chained receipt to
+  the inbox `forward_workspaces` table. The inbox binding and every owner hash stay
+  unchanged, so capture resumes from the existing cursor.
+
 ## [3.11.1] — 2026-12-07
 
 - The Claude pool provider accepts `"socket": "vsock:2:<port>"` so a body running in

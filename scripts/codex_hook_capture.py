@@ -60,9 +60,13 @@ def capture(binding, payload, *, _fault=None):
     if not isinstance(payload, dict) or payload.get('hook_event_name') not in EVENTS:
         raise ValueError('unsupported hook event')
     if payload.get('cwd') not in binding['allowed_cwds']:
-        if scoped:
+        if not scoped:
+            raise ValueError('working directory outside selected scope')
+        # Only the exact selected session may use an explicitly reselected workspace.
+        from forward_capture import reselected_workspaces
+        if (selected is None or payload.get('session_id') != selected
+                or payload.get('cwd') not in reselected_workspaces(binding, selected)):
             return dict(capture_complete=False,skipped=True,reason='unselected_working_directory')
-        raise ValueError('working directory outside selected scope')
     sid = payload.get('session_id')
     if not isinstance(sid, str) or not sid:
         raise ValueError('session ID required')
