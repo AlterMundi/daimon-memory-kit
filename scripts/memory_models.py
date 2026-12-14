@@ -111,7 +111,39 @@ COMPATIBLE_POLICY_IMPLEMENTATIONS = frozenset({
     # 2026-11-30-r2 and v3.8.0 to v3.9.1. #119 added the configurable native
     # deadline and the scheduled-retry recovery rule; requests are unchanged.
     "9e68f4a61fba02788275e59059755f633a83790244aa126b02cd4d314d75e4e5",
+    # v3.10.0 to v3.12.3. The next release only adds the explicit policy
+    # reconciliation below; requests, transport and responses are unchanged.
+    "bf33aa4c7c53af72dd861c5a047b73ebd3a951ba869bee17f4d6807a1c93f365",
 })
+
+
+# Retained implementations whose requests are identical but whose transport or
+# response handling is not. They never continue implicitly. The owner may
+# reconcile one pending directory explicitly (`memory_runtime.py
+# reconcile-policy`); the receipt records these differences and the superseding
+# attempt then runs under the current implementation.
+POLICY_RECONCILIATION = "model-policy-reconciliation.json"
+POLICY_RECONCILIATION_SCHEMA = "dmk.model-policy-reconciliation/v1"
+RECONCILABLE_POLICY_IMPLEMENTATIONS = {
+    # Oliva's local build `bounded-native-failure-receipts-efe77ee054369be917`
+    # (2026-11-26), which wrote the batch 18 navigation policy. Compared with
+    # dmk-runtime-2026-11-29 (3ece856…): text_memory_provider.py is identical,
+    # request construction in memory_models.py is identical, and only the two
+    # differences below exist.
+    "33f9b40b0366e670556f043781aa0c822680d03289477ae9190977d6327a4f8e": dict(
+        origin="Oliva local build bounded-native-failure-receipts-efe77ee054369be917",
+        differences=[
+            "native transport: the retained build passed the request response_schema to "
+            "Codex unchanged; the current build sends the strict Codex output schema "
+            "(native_response_schema.for_codex), may add the single-result-field "
+            "instruction, retains native_response_schema_sha256 and "
+            "native_response_content, and decodes the answer to the original schema",
+            "response interpretation: the current build gives a completed capture "
+            "response that is not valid JSON one consolidation_review repair in "
+            "completed-json-repair/; the retained build reported response_incomplete",
+        ],
+    ),
+}
 
 
 def terminal_retry_evidence(directory, request_path, receipt):
@@ -171,6 +203,67 @@ def terminal_retry_evidence(directory, request_path, receipt):
                 prior_outcome="failed_before_provider_reservation")
 
 
+def reconcile_policy(request_path, reason, current_policy):
+    """Accept a pending directory's retained policy for one superseding attempt.
+
+    Caller owns the inbox worker lock and receiving path/authority validation.
+    Only a catalogued implementation difference qualifies, every other policy
+    field must match, every retained request must be unchanged and every
+    retained attempt must have failed without usage or output. Nothing is sent,
+    replaced or deleted; the remote effect of retained reservations stays unknown.
+    """
+    request_path = Path(request_path)
+    if request_path.parent.name != "requests" or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("retained request and explicit reconciliation reason required")
+    directory = request_path.parent.parent
+    policy_path = directory / "model-policy.json"
+    if not request_path.is_file() or not policy_path.is_file():
+        raise ValueError("retained request and model policy required")
+    retained = json.loads(policy_path.read_text())
+    implementation = retained.get("implementation")
+    if retained == current_policy or implementation in COMPATIBLE_POLICY_IMPLEMENTATIONS:
+        raise ValueError("retained model policy needs no reconciliation")
+    known = RECONCILABLE_POLICY_IMPLEMENTATIONS.get(implementation)
+    if known is None:
+        raise ValueError("retained implementation has no recorded behavioural difference")
+    if dict(retained, implementation=current_policy["implementation"]) != current_policy:
+        raise ValueError("retained model policy differs beyond its implementation")
+    if (directory / POLICY_RECONCILIATION).exists():
+        raise ValueError("model policy already reconciled for this directory")
+    if (any(directory.glob("retry-*")) or (directory / "completed-json-repair").exists()
+            or (directory / "responses").exists()):
+        raise ValueError("retained directory already holds a later attempt or response")
+    attempts = []
+    for path in sorted((directory / "requests").glob("*.json")):
+        if digest(json.loads(path.read_text())) != path.stem:
+            raise ValueError("retained request changed")
+        receipt_path = directory / "dispatches" / path.name
+        receipt = json.loads(receipt_path.read_text()) if receipt_path.is_file() else None
+        evidence = receipt and terminal_retry_evidence(directory, path, receipt)
+        if not evidence:
+            raise ValueError("every retained attempt must have failed without usage or output")
+        attempts.append(dict(request_sha256=path.stem, receipt_sha256=digest(receipt),
+                             rule=evidence["rule"],
+                             provider_reservation=receipt.get("provider_reservation")))
+    if request_path.stem not in {a["request_sha256"] for a in attempts}:
+        raise ValueError("selected request is not retained in this directory")
+    value = dict(
+        schema=POLICY_RECONCILIATION_SCHEMA,
+        retained_policy_sha256=digest(retained),
+        retained_implementation=implementation,
+        current_implementation=current_policy["implementation"],
+        origin=known["origin"],
+        behavior_differences=known["differences"],
+        unchanged="every policy field except implementation, and every retained request",
+        attempts=attempts,
+        remote_effect="unknown for each retained provider reservation; kept unresolved",
+        reason=reason,
+        reconciled_ns=time.time_ns(),
+    )
+    checkpoint(directory / POLICY_RECONCILIATION, value)
+    return value
+
+
 def retry_depth(directory, key):
     """Number of superseding attempts already chained for this request."""
     depth = 0
@@ -212,6 +305,21 @@ class Models:
         if review.get('binary'):
             self.policy['binary_sha256'] = hashlib.sha256(Path(review['binary']).read_bytes()).hexdigest()
 
+    def _reconciled(self, directory, policy):
+        """The owner's reconciliation receipt, if it binds exactly this policy pair."""
+        path = directory / POLICY_RECONCILIATION
+        if not path.is_file():
+            return None
+        value = json.loads(path.read_text())
+        if (value.get("schema") != POLICY_RECONCILIATION_SCHEMA
+                or value.get("retained_policy_sha256") != digest(policy)
+                or value.get("retained_implementation") != policy.get("implementation")
+                or policy.get("implementation") not in RECONCILABLE_POLICY_IMPLEMENTATIONS
+                or value.get("current_implementation") != self.policy["implementation"]
+                or dict(policy, implementation=self.policy["implementation"]) != self.policy):
+            return None
+        return value
+
     def __call__(self, request, directory, *, reuse_only=False):
         directory = Path(directory)
         policy_path = directory / "model-policy.json"
@@ -223,7 +331,8 @@ class Models:
                 policy.get("implementation") in COMPATIBLE_POLICY_IMPLEMENTATIONS
                 and dict(policy, implementation=self.policy["implementation"]) == self.policy
             )
-            if policy != self.policy and not compatible_predecessor:
+            reconciled = self._reconciled(directory, policy)
+            if policy != self.policy and not compatible_predecessor and not reconciled:
                 retained_review = policy.get("review", {})
                 retained_generation = policy.get("generation", {})
                 native_generation_upgrade = (
@@ -257,6 +366,7 @@ class Models:
         else:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             checkpoint(policy_path, self.policy)
+            reconciled = None
         review = request.get("phase") == "consolidation_review"
         fictional = self.scope == "fictional"
         value = dict(
@@ -301,6 +411,8 @@ class Models:
                 output_token_limit=generation["output_token_limit"],
             )
         key = digest(value)
+        if reconciled and key not in {a["request_sha256"] for a in reconciled["attempts"]}:
+            raise ValueError(policy_changed)  # reconciliation covers only retained requests
         base = directory
         directory = dispatch_directory(directory, key, create=not reuse_only)
         request_path = directory / "requests" / f"{key}.json"

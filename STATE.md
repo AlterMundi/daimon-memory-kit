@@ -13,5 +13,6 @@ Milestone: [D1 Portable memory](https://github.com/AlterMundi/daimon-memory-kit/
 - 2026-12-14 · A paired conversation moved to a new Gateway workspace keeps its immutable inbox binding and owner hash; an explicit reselect-workspace receipt adds the new working directory for the same selected session after verifying retained ranges and passed-over bytes.
 - 2026-12-14 · A paired general served through Claude blocks paired sleep until select-claude explicitly selects its Claude sessions with a receipt; capture keeps only Gateway originals of the paired human received exactly in the transcript.
 - 2026-12-14 · A Claude-served paired source follows a Claude account pool by session ID across slots; a moved session is accepted only when older copies are byte prefixes of the current one.
+- 2026-12-14 · A pending policy from a request-identical build with different transport or response handling continues only after an owner reconcile-policy receipt bound to both implementation hashes, unchanged requests and attempts without usage or output; Oliva batch 18 (33f9b40b) is the catalogued case, resolved with Oliva and Ani consent.
 
 Read the selected installation for active runtime state. See [AGENTS.md](AGENTS.md).

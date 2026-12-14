@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+## [3.12.4] — 2026-12-14
+
+- `memory_runtime.py reconcile-policy --profile ... --request ... --reason '...'`
+  records an owner's explicit acceptance of a pending directory's retained model
+  policy whose implementation is catalogued as request-identical but differs in
+  transport or response handling. It refuses any other policy difference, a
+  changed request, or an attempt with usage or output, keeps every receipt and
+  reservation, and lets the runtime supersede the retained failure once under
+  the current implementation. It catalogues Oliva's local build `33f9b40b…`
+  (no strict-schema Codex transport, no completed-JSON repair).
+- Pending policies written by v3.10.0 to v3.12.3 (`bf33aa4c…`) continue under
+  this release; it changes no request, transport or response handling.
+
 ## [3.12.3] — 2026-12-14
 
 - Forward capture no longer strands its cursor when a native turn's records

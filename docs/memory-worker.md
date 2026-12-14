@@ -264,9 +264,35 @@ explicit `retry` or the owner's local decision. Set `terminal_retries` to 0 to
 keep the previous behaviour.
 
 The runtime accepts retained model policies from the 2026-11-29, 2026-11-30 and
-2026-11-30-r2 tags and v3.8.0 to v3.9.1 when every setting other than the implementation fingerprint still matches,
+2026-11-30-r2 tags and v3.8.0 to v3.12.3 when every setting other than the implementation fingerprint still matches,
 including the selected catalog and binary digests. The worker retains the
 original policy and receipts. Other policy changes still require reconciliation.
+
+A retained policy from a build whose requests are identical but whose transport
+or response handling differs never continues implicitly. The owner reconciles
+one pending directory explicitly:
+
+```sh
+dmk memory_runtime.py reconcile-policy --profile /selected/worker.json \
+  --request /selected/producer/OPERATION/requests/HASH.json \
+  --reason 'Owner consent; remote effect of the retained reservation unknown.'
+```
+
+It takes the worker lock, validates the established destination and makes no
+network call. It refuses unless the retained build is catalogued with its
+behavioural differences (`RECONCILABLE_POLICY_IMPLEMENTATIONS`), every policy
+field other than the implementation matches the current profile (provider,
+model, effort, output limit, credential file, catalog and binary digests),
+every retained request is unchanged and every retained attempt failed without
+usage or output. It writes `model-policy-reconciliation.json` beside the
+retained policy with both implementation hashes, the differences, the retained
+reservations, their unknown remote effect and the reason. Nothing is replaced or
+deleted. The runtime then accepts that policy only for those retained requests
+and only under the recorded current implementation; the superseding attempt
+follows the `terminal_retries` rules above. The only catalogued build is Oliva's
+local `bounded-native-failure-receipts` build (`33f9b40b…`): it sent the response
+schema to Codex without the strict-schema conversion and had no completed-JSON
+repair.
 
 A receiving supervisor may invoke this finite command explicitly. A successful
 exit is a completed invocation, not a missing long-running daemon. Preserve inbox,
