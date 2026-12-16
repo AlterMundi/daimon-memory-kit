@@ -1,0 +1,41 @@
+# Opt-in resident Model2Vec encoder (user unit). See docs/install.md,
+# "Optional resident Model2Vec encoder". Replace @PYTHON@ and @DMK_ROOT@ with
+# the selected interpreter and DMK checkout or release directory, then install
+# as ~/.config/systemd/user/dmk-model2vec-resident.service.
+#
+# The environment file sets HMK_MODEL2VEC_MODEL to exactly the model id that
+# memoryctl selects (HERMES_EMBED_MODEL / HERMES_EMBED_MODEL2VEC_MODEL). The
+# model must already be in the local Hugging Face cache: the unit has no
+# network and runs offline.
+[Unit]
+Description=DMK resident Model2Vec encoder
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+EnvironmentFile=%h/.config/dmk/model2vec-resident.env
+Environment=HF_HUB_OFFLINE=1
+Environment=HMK_MODEL2VEC_SOCKET=%t/dmk-model2vec/encoder.sock
+ExecStart=@PYTHON@ -B @DMK_ROOT@/scripts/model2vec_resident.py serve
+Restart=on-failure
+RestartSec=10
+# Loading a large model can take tens of seconds on a saturated host.
+TimeoutStartSec=180
+# Sized for a ~500 MB model such as potion-multilingual-128M plus its
+# tokenizer; lower it for smaller models.
+MemoryMax=1536M
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+# PrivateNetwork in a user unit needs unprivileged user namespaces; remove
+# this line if the unit fails to start with a namespace error.
+PrivateNetwork=yes
+LockPersonality=yes
+RestrictRealtime=yes
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
