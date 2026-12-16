@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+- Opt-in resident Model2Vec encoder: `scripts/model2vec_resident.py serve`
+  loads one model once and encodes over a private Unix socket (0600 socket in
+  a 0700 directory, length-prefixed JSON, bounded requests, no network, no
+  logging of texts or vectors). With `HMK_MODEL2VEC_SOCKET` set,
+  `embed_texts_model2vec` uses it and falls back silently to the unchanged
+  in-process load on any failure; vectors are identical on both paths. A user
+  unit template is in `templates/systemd/dmk-model2vec-resident.service`.
+
 ## [3.12.4] — 2026-12-14
 
 - `memory_runtime.py reconcile-policy --profile ... --request ... --reason '...'`

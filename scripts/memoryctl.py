@@ -1089,11 +1089,34 @@ def embed_texts_local(texts, input_type="passage", model=None):
     return [list(map(float, row.tolist())) for row in vectors]
 
 
+def embed_texts_model2vec_resident(texts, model):
+    """Encode through the opt-in resident encoder, or return None.
+
+    Enabled only when HMK_MODEL2VEC_SOCKET is set. Any failure (missing or
+    foreign socket, timeout, other model loaded, protocol error) returns None so
+    the caller loads the model in process exactly as before.
+    """
+    socket_path = (read_env_key("HMK_MODEL2VEC_SOCKET") or "").strip()
+    if not socket_path:
+        return None
+    try:
+        import model2vec_resident
+
+        return model2vec_resident.encode_remote(
+            socket_path, model, texts, timeout=read_env_key("HMK_MODEL2VEC_SOCKET_TIMEOUT")
+        )
+    except Exception:
+        return None
+
+
 def embed_texts_model2vec(texts, input_type="passage", model=None):
     """Static embeddings via Model2Vec (CPU-only, no torch in hot path).
     Returns list of float vectors. Default model: minishlab/potion-retrieval-32M.
     No prefix scheme (potion models don't expect query/passage tokens)."""
     model = normalize_embed_model("model2vec", model)
+    vectors = embed_texts_model2vec_resident(texts, model)
+    if vectors is not None:
+        return vectors
     try:
         from model2vec import StaticModel
     except Exception as exc:
