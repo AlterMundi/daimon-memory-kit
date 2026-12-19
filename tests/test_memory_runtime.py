@@ -153,9 +153,41 @@ def test_launch_failure_keeps_old_observation_and_has_nonzero_exit(
     path = tmp_path / "profile.json"
     checkpoint(path, value)
     assert memory_runtime.main(["run", "--profile", str(path)]) == 1
-    result = capsys.readouterr().out
+    captured = capsys.readouterr()
+    result = captured.out
     assert "SECRET" not in result and json.loads(result)["state"] == "failed"
     assert (state / "worker-status.json").read_bytes() == before
+    # The journal line names the exit meaning, type and code location only.
+    line = captured.err.strip().splitlines()[-1]
+    assert line.startswith("dmk-worker command=run exit=1 outcome=launch_failed error_type=")
+    assert " at=" in line and ".py:" in line
+    assert "SECRET" not in captured.err and str(tmp_path) not in captured.err
+
+
+def test_outcome_line_reports_pending_phase_codes_without_private_values(capsys):
+    status = dict(
+        state="pending",
+        budget_exhausted=True,
+        phases=dict(
+            capture=dict(state="pending", reason_code="navigation_budget_exhausted",
+                         processed_through=59),
+            organization=dict(state="idle", reason_code="accounts_current"),
+            index=dict(state="pending", reason_code="phase_failed",
+                       error_type="OperationalError"),
+            other=dict(state="pending", reason_code="SECRET text /home/x"),
+        ),
+        sleep_triage=dict(state="pending", after=367),
+        backup=dict(state="current"),
+    )
+    memory_runtime.outcome_line("run", 2, status=status)
+    line = capsys.readouterr().err.strip()
+    assert line == (
+        "dmk-worker command=run exit=2 outcome=pending"
+        " capture=pending/navigation_budget_exhausted"
+        " organization=idle/accounts_current"
+        " index=pending/phase_failed/OperationalError"
+        " other=pending sleep_triage=pending backup=current budget_exhausted=true"
+    )
 
 
 def test_selected_scope_paid_receipt_reuse_policy_change_and_no_fallback(

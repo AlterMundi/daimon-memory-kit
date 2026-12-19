@@ -13,7 +13,9 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import time
+import traceback
 
 from capture_inbox import Inbox
 from codex_memory_provider import NATIVE_REVIEW_MODELS
@@ -536,9 +538,76 @@ def main(argv=None):
                 )
             )
         )
+        outcome_line(args.command, 1, error=error)
         return 1
     print(json.dumps(result))
-    return 0 if args.command != "run" or result["state"] == "idle" else 2
+    code = 0 if args.command != "run" or result["state"] == "idle" else 2
+    if args.command == "run":
+        outcome_line(args.command, code, status=result)
+    return code
+
+
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,79}")
+
+
+def _closed(value, pattern):
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _origin(error):
+    """Innermost DMK code location (file, line, function); never message text."""
+    frames = traceback.extract_tb(error.__traceback__)
+    scripts = Path(__file__).resolve().parent
+    own = [f for f in frames if Path(f.filename).resolve().parent == scripts] or frames
+    if not own:
+        return None
+    frame = own[-1]
+    return f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+
+
+def outcome_line(command, code, *, status=None, error=None):
+    """Write one closed outcome line to stderr for the service journal.
+
+    stdout keeps the JSON receipt for supervisors. This line lets a failed or
+    pending unit explain itself in the journal: exit meaning, per-phase state
+    and reason codes, or the launch exception type and its DMK code location.
+    Only closed codes, type names and code locations are written; no
+    exception text, memory content, paths, context or credentials.
+    """
+    meaning = {0: "idle", 1: "launch_failed", 2: "pending"}.get(code, "unknown")
+    parts = [f"dmk-worker command={command} exit={code} outcome={meaning}"]
+    if error is not None:
+        parts.append(f"error_type={type(error).__name__}")
+        origin = _origin(error)
+        if origin:
+            parts.append(f"at={origin}")
+    if isinstance(status, dict):
+        for phase, value in (status.get("phases") or {}).items():
+            if not isinstance(value, dict) or not _closed(phase, _CODE):
+                continue
+            item = _closed(value.get("state"), _CODE) or "unknown"
+            reason = _closed(value.get("reason_code"), _CODE)
+            if reason:
+                item += "/" + reason
+            error_type = _closed(value.get("error_type"), _TYPE)
+            if error_type:
+                item += "/" + error_type
+            parts.append(f"{phase}={item}")
+        for extra in ("sleep_triage", "backup"):
+            value = status.get(extra)
+            if isinstance(value, dict) and _closed(value.get("state"), _CODE):
+                item = value["state"]
+                reason = _closed(value.get("reason_code"), _CODE)
+                if reason:
+                    item += "/" + reason
+                parts.append(f"{extra}={item}")
+        if isinstance(status.get("budget_exhausted"), bool):
+            parts.append(f"budget_exhausted={str(status['budget_exhausted']).lower()}")
+    try:
+        print(" ".join(parts), file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 if __name__ == "__main__":

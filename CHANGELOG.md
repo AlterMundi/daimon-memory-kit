@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+## [3.12.5] — 2026-12-19
+
+- `memory_runtime.py run` writes one closed outcome line to stderr after its
+  stdout receipt, so a failed or pending unit explains itself in the service
+  journal: exit meaning (`idle`, `pending`, `launch_failed`), each phase's
+  state, reason code and error type, sleep triage and backup state, and
+  `budget_exhausted`. A launch failure names the exception type and its
+  innermost DMK code location (`file:line:function`). No exception text,
+  memory content, paths, context or credentials are written. Exit codes and
+  the stdout receipt are unchanged.
+
 ## [3.12.4] — 2026-12-14
 
 - `memory_runtime.py reconcile-policy --profile ... --request ... --reason '...'`
