@@ -56,6 +56,8 @@ Use `dmk`; `hmk` remains a compatible alias with the same `HMK_*` configuration:
 ```bash
 ./scripts/dmk memoryctl.py init
 ./scripts/dmk memoryctl.py add-text --shelf library --title foo --raw "content" --tags t1
+./scripts/dmk memoryctl.py add-text --create-only --shelf library --title bar --raw "content"   # conflict if "bar" exists
+./scripts/dmk memoryctl.py update --record-uid UID --if-revision 1 --raw "corrected"           # conflict if UID or revision moved
 ./scripts/dmk memoryctl.py hybrid-pack --query "something" --budget 1800
 ./scripts/dmk continuityctl.py show  # engineering notes only, not dialogue
 ```

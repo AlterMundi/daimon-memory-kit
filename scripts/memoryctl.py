@@ -791,9 +791,20 @@ def delete_chapter_fts(con, row):
 
 
 def add_text(shelf_name, title, raw, tags=None, importance=0.5, source_path=None, source_kind=None, replace=True,
-             engram_type=None, event_ts=None, actor=None, location=None, metadata=None, expected_revision=None, summary=None, _con=None, preserve_text=False):
+             engram_type=None, event_ts=None, actor=None, location=None, metadata=None, expected_revision=None, summary=None, _con=None, preserve_text=False,
+             create_only=False):
+    """Add a record to a shelf, or replace the single record of that title.
+
+    With `create_only=True` the record is created only when the shelf holds no
+    record of that title: the check and the insert share the writer's
+    transaction, so a concurrent create of the same title is refused with a
+    native record conflict and the existing record is left untouched."""
     if type(preserve_text) is not bool:
         raise ValueError("preserve_text must be a boolean")
+    if type(create_only) is not bool:
+        raise ValueError("create_only must be a boolean")
+    if create_only and expected_revision is not None:
+        raise ValueError("create_only creates a new record; it takes no expected revision")
     if preserve_text and (not isinstance(raw, str) or (summary is not None and not isinstance(summary, str))):
         raise ValueError("preserved memory text must be strings")
     if source_kind == "daimon-projection" or shelf_name == "daimon-projection":
@@ -817,6 +828,8 @@ def add_text(shelf_name, title, raw, tags=None, importance=0.5, source_path=None
         if own_connection:
             con.execute("BEGIN IMMEDIATE")
         book_id = upsert_book(con, shelf_name, title, source_path=source_path, source_kind=source_kind or "text", update_existing=False)
+        if create_only and con.execute("SELECT 1 FROM chapters WHERE book_id=? LIMIT 1", (book_id,)).fetchone():
+            raise SystemExit("native record conflict: a record with this title is already on the shelf; existing record preserved")
         existing = con.execute("SELECT * FROM chapters WHERE book_id=? ORDER BY ordinal,id", (book_id,)).fetchall() if replace else []
         if len(existing) > 1:
             raise SystemExit("multi-chapter replacement requires explicit chapter updates; existing history preserved")
@@ -878,6 +891,34 @@ def add_text(shelf_name, title, raw, tags=None, importance=0.5, source_path=None
     finally:
         if own_connection:
             con.close()
+
+
+def create_text(shelf_name, title, raw, **fields):
+    """Create-if-absent with a committed receipt.
+
+    One `BEGIN IMMEDIATE` transaction checks that the shelf holds no record of
+    `title`, inserts it and reads back its immutable `record_uid` and revision
+    before committing, so the receipt names exactly the record this call
+    committed. A record of that title already present (including one committed
+    by a concurrent writer) raises a native record conflict and changes nothing."""
+    for key in ('_con', 'create_only', 'expected_revision'):
+        if key in fields:
+            raise ValueError(f"create_text does not take {key}")
+    init_db()
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        chapter_id = add_text(shelf_name, title, raw, create_only=True, _con=con, **fields)
+        row = con.execute(
+            "SELECT id, record_uid, revision, title, embed_disabled, embed_disable_reason FROM chapters WHERE id=?",
+            (chapter_id,),
+        ).fetchone()
+        con.commit()
+    finally:
+        con.close()
+    return {"chapter_id": row["id"], "record_uid": row["record_uid"], "revision": row["revision"],
+            "shelf": shelf_name, "title": row["title"], "created": True,
+            "embed_disabled": row["embed_disabled"], "embed_disable_reason": row["embed_disable_reason"]}
 
 
 def add_file(path, shelf_name, title=None, tags=None, importance=0.5, replace=True):
@@ -2330,8 +2371,17 @@ def review_link_suggestion(suggestion_id, action, note=None):
 
 def update_chapter(chapter_id, content=None, title=None, tags=None, importance=None,
                    engram_type=None, event_ts=_UNSET, actor=_UNSET, location=_UNSET,
-                   metadata=None, expected_revision=None, source_path=_UNSET, source_kind=None, summary=None, _con=None, preserve_text=False):
+                   metadata=None, expected_revision=None, source_path=_UNSET, source_kind=None, summary=None, _con=None, preserve_text=False,
+                   record_uid=None):
     """Update a chapter in place (v3.8.0+).
+
+    `record_uid` names the record by its immutable identity, resolved inside
+    the writer's transaction: an integer chapter id can be reused by SQLite
+    after a delete, a record UID cannot. When it is given (alone or together
+    with `chapter_id`) and no current record has that UID (or the id is not
+    that record's), the update is a native record conflict and nothing changes.
+    Combined with `expected_revision`, UID and revision are compared together
+    under the writer lock.
 
     Only the fields explicitly passed are changed; the rest are preserved.
     When the embedded surface changes (content or title), all stored
@@ -2350,6 +2400,10 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
     if preserve_text and ((content is not None and not isinstance(content, str))
                           or (summary is not None and not isinstance(summary, str))):
         raise ValueError("preserved memory text must be strings")
+    if record_uid is not None and (not isinstance(record_uid, str) or not record_uid):
+        raise ValueError("record_uid must be a non-empty string")
+    if chapter_id is None and record_uid is None:
+        raise ValueError("update_chapter needs a chapter id or a record_uid")
     if (content is None and title is None and tags is None and importance is None
             and engram_type is None and event_ts is _UNSET and actor is _UNSET
             and location is _UNSET and metadata is None and source_path is _UNSET and source_kind is None and summary is None):
@@ -2361,7 +2415,13 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
     try:
         if own_connection:
             con.execute("BEGIN IMMEDIATE")
-        row = con.execute("SELECT * FROM chapters WHERE id=?", (chapter_id,)).fetchone()
+        if record_uid is not None:
+            row = con.execute("SELECT * FROM chapters WHERE record_uid=?", (record_uid,)).fetchone()
+            if not row or (chapter_id is not None and row['id'] != chapter_id):
+                raise SystemExit("native record conflict: no current record with this record_uid; nothing changed")
+            chapter_id = row['id']
+        else:
+            row = con.execute("SELECT * FROM chapters WHERE id=?", (chapter_id,)).fetchone()
         if not row:
             raise SystemExit(f"chapter not found: {chapter_id}")
         if con.execute(
@@ -2879,7 +2939,10 @@ def main():
     p_add_text.add_argument("--actor")
     p_add_text.add_argument("--summary", help="Self-contained selected recall text; stored as SPR")
     p_add_text.add_argument("--metadata-json", help="Attributed native source metadata; never signed authority")
-    p_add_text.add_argument("--if-revision", type=int)
+    add_mode = p_add_text.add_mutually_exclusive_group()
+    add_mode.add_argument("--if-revision", type=int)
+    add_mode.add_argument("--create-only", action="store_true",
+                          help="create only if the shelf has no record of this title; a present one is a conflict")
 
     p_add_file = sub.add_parser("add-file")
     p_add_file.add_argument("--shelf", required=True, choices=sorted(DEFAULT_SHELVES))
@@ -2917,7 +2980,8 @@ def main():
     p_history_search.add_argument('--limit', type=int, default=12)
 
     p_update = sub.add_parser("update", help="update a chapter in place (content/title/tags/importance)")
-    p_update.add_argument("--id", type=int, required=True)
+    p_update.add_argument("--id", type=int)
+    p_update.add_argument("--record-uid", help="the record's immutable UID, resolved inside the write transaction")
     p_update.add_argument("--raw", help="new content (recomputed spr; drops stored embeddings)")
     p_update.add_argument("--title", help="new title (keeps book title/slug in sync)")
     p_update.add_argument("--tags", help="CSV of tags; replaces the tag set when provided")
@@ -3012,6 +3076,16 @@ def main():
         print(json.dumps(stats(), indent=2))
     elif args.command == "embed-config":
         print(json.dumps(embeddings_capabilities(), indent=2, ensure_ascii=False))
+    elif args.command == "add-text" and args.create_only:
+        receipt = create_text(
+            args.shelf, args.title, args.raw,
+            tags=parse_tags(args.tags),
+            importance=args.importance,
+            engram_type=args.type, event_ts=args.event_ts, actor=args.actor,
+            metadata=json.loads(args.metadata_json) if args.metadata_json else None,
+            summary=args.summary,
+        )
+        print(json.dumps({"ok": True, **receipt}, indent=2, ensure_ascii=False))
     elif args.command == "add-text":
         cid = add_text(
             shelf_name=args.shelf,
@@ -3052,6 +3126,8 @@ def main():
     elif args.command == 'history-search':
         print(json.dumps(history_search(args.query, args.limit), indent=2, ensure_ascii=False))
     elif args.command == "update":
+        if args.id is None and args.record_uid is None:
+            parser.error("update needs --id or --record-uid")
         result = update_chapter(
             args.id,
             content=args.raw,
@@ -3063,6 +3139,7 @@ def main():
             actor=args.actor if args.actor is not None else _UNSET,
             metadata=json.loads(args.metadata_json) if args.metadata_json else None,
             expected_revision=args.if_revision, summary=args.summary,
+            record_uid=args.record_uid,
         )
         print(json.dumps({"ok": True, **result}, indent=2, ensure_ascii=False))
     elif args.command == "delete":
