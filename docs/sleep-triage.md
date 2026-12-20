@@ -408,6 +408,34 @@ owner backup profile. For a receiver with a separate canonical worker, pass
 reference and use the same explicit review, optional `--decision` and idempotent
 receipt.
 
+### Historical intake of the enrolled conversation
+
+The paired source is forward-only from its enrollment. When the owner
+explicitly selects the same conversation's earlier history, create a second
+private profile: a copy of the paired profile with its own `state_dir` and
+`history_of` naming the live paired state directory. Then run
+
+```sh
+python3 scripts/paired_sleep.py enroll-history --profile "$history_profile" \
+  --reason '<the owner-local review and who decided it>'
+```
+
+It verifies the live binding and enrolled entry, and activates a new inbox
+from the session header through the live inbox's forward baseline (an exact
+line-aligned byte offset). The binding keeps the reason, both boundaries and
+the live binding hash; a repeat with the same selection is a no-op and a
+different one is refused. `drain-capture` and `run` work on that profile as on
+the live one: turns after the forward boundary, including Claude-served ones,
+are left to the live source, and Avatar or Telegram feeds are refused. Pages
+are reviewed with `sleep_memory_review.py --paired-profile "$history_profile"`.
+Set `triage_steps` (1–32) in the profile to classify more pages per run;
+keep them within the unit's time budget.
+
+The Gateway may append a `[Controller access for this execution]` block and,
+for an original with files, a `[Retained original file attachments]` block
+after the original in a native Codex input. Only these exact blocks may
+follow the unchanged retained text.
+
 ## Follow a paired conversation into a moved workspace
 
 A Gateway workspace migration can move the paired human's general conversation
