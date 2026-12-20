@@ -22,6 +22,24 @@ from provider_status import Alerts, ProviderProblem
 
 SCHEMA = 'dmk.paired-sleep/v1'
 FOREGROUND_SCHEMA = 'dmk.paired-foreground-inputs/v1'
+HISTORY_SCHEMA = 'dmk.paired-history/v1'
+# Blocks the Gateway appends after the exact original in a native Codex input.
+CONTROLLER_ACCESS = '\n\n[Controller access for this execution]\n'
+FILE_ATTACHMENTS = '\n[Retained original file attachments]\n'
+
+
+def gateway_framed(rendered, original, *, files=False):
+    """Whether a native input carries exactly this original.
+
+    The Gateway may append its own blocks after the original: the controller
+    access note of the execution and, when the original has files, the retained
+    file attachments. Only those exact block headers may follow; the human text
+    itself always comes from the retained original, never from the suffix.
+    """
+    if rendered == original:
+        return True
+    suffixes = (CONTROLLER_ACCESS, FILE_ATTACHMENTS) if files else (CONTROLLER_ACCESS,)
+    return any(rendered.startswith(original + suffix) for suffix in suffixes)
 
 
 def readonly(path):
@@ -121,7 +139,7 @@ def gateway_original(con, coordinates, native, block, *, not_before=None,
             return None
     elif foreground:
         return None
-    elif text != original:
+    elif not gateway_framed(text, original, files=bool(value.get('files'))):
         return None
     if not_before is not None:
         received = datetime.fromisoformat(received_at)
@@ -171,7 +189,7 @@ def committed_voice_matches(rendered, ref, original):
     if not isinstance(voice, dict) or not isinstance(proof, dict) or not proof or proof != voice.get('transcription'):
         return False
     warning = VOICE_WARNINGS.get(proof.get('capture_stop'), '')
-    return parsed[4] == warning + '\n' + original['text']
+    return gateway_framed(parsed[4], warning + '\n' + original['text'], files=bool(original.get('files')))
 
 
 def foreground_original(rendered, original):
@@ -376,6 +394,78 @@ def enroll(profile, root):
         return
     forward_capture.activate(binding, root/'capture-before.sqlite')
     checkpoint(saved, config)
+
+
+def enroll_history(profile, root, *, reason):
+    """Select the enrolled conversation's own history before its forward boundary.
+
+    The profile names the live paired state directory as `history_of`. The same
+    owner, human, native session and transcript must be enrolled there. A new
+    inbox in this state directory starts after the session header and ends at
+    the exact byte where the live inbox's forward capture began, so no original
+    is captured twice. The selection, its reason and both boundaries are kept
+    in this binding; the live paired source is not changed. No model is called.
+    """
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        raise ValueError('bounded explicit reason required')
+    if profile.get('foreground_direct_inputs') is True or profile.get('telegram_text') is True:
+        raise ValueError('historical intake reads the native session only')
+    live_root = Path(profile['history_of'])
+    if not live_root.is_absolute() or live_root.resolve() == root.resolve():
+        raise ValueError('historical intake needs its own state beside the live paired source')
+    live = json.loads((live_root/'binding.json').read_bytes())
+    if live['schema'] != SCHEMA or 'history' in live:
+        raise ValueError('a live paired source is required')
+    live_binding = verified_binding(profile, live)
+    path = Path(live['transcript'])
+    with readonly(live_binding['inbox']) as con:
+        row = con.execute('SELECT offset, aligned FROM forward_baselines WHERE path=?', (str(path),)).fetchone()
+    if row is None or not row[1]:
+        raise ValueError('the live forward baseline of the selected session is required')
+    with path.open('rb') as source:
+        header = source.readline(live_binding['max_source_bytes'] + 1)
+    meta = json.loads(header) if header.endswith(b'\n') else None
+    if (not isinstance(meta, dict) or meta.get('type') != 'session_meta'
+            or not isinstance(meta.get('payload'), dict)
+            or meta['payload'].get('id') != live_binding['selected_session_id']):
+        raise ValueError('source header differs')
+    from codex_hook_capture import timestamp
+    started = timestamp(meta['payload']['timestamp'])
+    through = datetime.fromisoformat(live_binding['sessions_started_at_or_after'])
+    if not started < through:
+        raise ValueError('the selected session has no history before its forward boundary')
+    binding = dict(live_binding, inbox=str(root/'capture.sqlite'),
+                   sessions_started_at_or_after=started.isoformat())
+    config = {key: value for key, value in live.items() if key != 'workspace_reselections'}
+    config.update(binding=binding, history=dict(
+        schema=HISTORY_SCHEMA, through_offset=row[0], through=through.isoformat(),
+        forward_binding_sha256=sha(wire(live_binding).encode()), reason=reason.strip()))
+    saved = root/'binding.json'
+    if saved.exists():
+        existing = json.loads(saved.read_bytes())
+        existing_history = dict(existing.get('history') or {})
+        existing_history.pop('selected_at', None)
+        if {**existing, 'history': existing_history} != config:
+            raise ValueError('existing historical intake requires explicit reconciliation')
+        return existing
+    config['history']['selected_at'] = datetime.now(timezone.utc).isoformat()
+    forward_capture.activate(binding, root/'capture-before.sqlite', include_selected_history=True,
+                             history_through=row[0])
+    checkpoint(saved, config)
+    return config
+
+
+def claude_selection(profile, root, config):
+    """The Claude selection that applies to this paired source, if any."""
+    import paired_claude
+
+    history = config.get('history')
+    if history is None:
+        return paired_claude.verify(profile, root, config)
+    if history.get('schema') != HISTORY_SCHEMA or (Path(root)/paired_claude.BINDING).exists():
+        raise ValueError('historical intake reads only its selected native session')
+    # Later turns, including Claude-served ones, belong to the live paired source.
+    return paired_claude.verify(profile, root, config, until=datetime.fromisoformat(history['through']))
 
 
 def owned_binding(profile, config):
@@ -671,7 +761,7 @@ def drain_capture(profile, root, *, max_steps):
     if config['schema'] != SCHEMA:
         raise ValueError('unsupported paired binding')
     binding = verified_binding(profile, config)
-    selection = paired_claude.verify(profile, root, config)
+    selection = claude_selection(profile, root, config)
     inbox = Inbox(binding['inbox'], binding)
     payload = dict(hook_event_name='Stop', session_id=binding['selected_session_id'],
                    transcript_path=config['transcript'], cwd=config['cwd'])
@@ -708,7 +798,9 @@ def run(profile, root, *, worker_settings=None, retry=None):
     claude = None
     try:
         verified_binding(profile, config)
-        selection = paired_claude.verify(profile, root, config)
+        selection = claude_selection(profile, root, config)
+        if config.get('history') is not None and (foreground_direct_inputs or profile.get('telegram_text') is True):
+            raise ValueError('historical intake reads the native session only')
         payload = dict(hook_event_name='Stop', session_id=binding['selected_session_id'],
                        transcript_path=config['transcript'], cwd=config['cwd'])
         source = capture(binding, payload)
@@ -750,6 +842,11 @@ def run(profile, root, *, worker_settings=None, retry=None):
                     max_age_seconds=93600, source_review_report=profile.get('source_review_report'))
     if profile.get('decisions') is not None:
         settings['decisions'] = profile['decisions']
+    if 'triage_steps' in profile:
+        steps = profile['triage_steps']
+        if type(steps) is not int or not 1 <= steps <= 32:
+            raise ValueError('triage_steps must be between 1 and 32')
+        settings['steps'] = steps
     if worker_settings is not None:
         settings.update({key: worker_settings[key] for key in
                          ('steps', 'credential_env', 'max_age_seconds')})
@@ -812,7 +909,7 @@ def maintain_backup(profile, root):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('enroll', 'run', 'reselect-workspace', 'select-claude',
+    p.add_argument('action', choices=('enroll', 'enroll-history', 'run', 'reselect-workspace', 'select-claude',
                                       'review-scope-gaps', 'drain-capture'))
     p.add_argument('--profile', required=True, type=Path)
     p.add_argument('--retry-request', help='Exact hash of a retained request the provider rejected')
@@ -829,7 +926,7 @@ def main():
             p.error('select-claude requires --reason and --starts-at-or-after')
     elif args.starts_at_or_after or args.exclude_original:
         p.error('--starts-at-or-after and --exclude-original belong to select-claude')
-    elif args.action in ('reselect-workspace', 'review-scope-gaps'):
+    elif args.action in ('reselect-workspace', 'review-scope-gaps', 'enroll-history'):
         if not args.reason or args.retry_request:
             p.error(f'{args.action} requires --reason and no --retry-request')
     elif args.action == 'drain-capture':
@@ -848,6 +945,10 @@ def main():
         if args.action == 'enroll':
             enroll(profile, root)
             print(json.dumps(dict(state='enrolled')))
+            return
+        if args.action == 'enroll-history':
+            history = enroll_history(profile, root, reason=args.reason)['history']
+            print(json.dumps(dict(state='history_enrolled', **history)))
             return
         if args.action == 'reselect-workspace':
             print(json.dumps(reselect_workspace(profile, root, reason=args.reason)))

@@ -219,8 +219,12 @@ def received(body, text):
            for value in direct):
         return True
     # A contextual packet labels the human's text apart from Gateway context.
+    # A device-reported reference to an earlier message precedes the current
+    # input inside the same label as one metadata line and one notice line.
     surface = '' if SURFACE.match(text) else r'(?:From: [^\n]{1,80}\n)?'
-    return re.search(r'\[paired-human text\]\n' + surface + re.escape(exact)
+    device = (r'(?:\[Device-reported conversational context\]\n\{[^\n]*\}\n[^\n]*\n\n'
+              r'\[Current input\]\n)?')
+    return re.search(r'\[paired-human text\]\n' + device + surface + re.escape(exact)
                      + r'\s*\n\[end paired-human text\]\n', body) is not None
 
 
@@ -241,8 +245,11 @@ def load(root, profile, config):
     return current
 
 
-def verify(profile, root, config):
-    """Fail loudly when the entry runs on a native session nothing captures."""
+def verify(profile, root, config, *, until=None):
+    """Fail loudly when the entry runs on a native session nothing captures.
+
+    `until` bounds a historical intake: later turns belong to the live source.
+    """
     from paired_sleep import conversation_registry, readonly
 
     binding = config['binding']
@@ -256,7 +263,7 @@ def verify(profile, root, config):
         after = selection['reviewed_through_turn'] if selection else 0
         claude = {item['session_id'] for item in selection['sessions']} if selection else set()
         for turn, harness, native, started in entry_turns(con, session, after_turn=after):
-            if moment(started) < boundary:
+            if moment(started) < boundary or (until is not None and moment(started) >= until):
                 continue
             if harness in (None, 'codex') and native == binding['selected_session_id']:
                 continue

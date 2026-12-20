@@ -111,14 +111,24 @@ def guard(fd, offset):
     return sha(os.pread(fd, min(GUARD_BYTES, offset), max(0, offset-GUARD_BYTES)))
 
 
-def activate(binding, backup, *, read_budget_bytes=4*1024*1024, include_selected_history=False):
-    """Inventory current EOFs, or start at the explicitly selected historical source."""
+def activate(binding, backup, *, read_budget_bytes=4*1024*1024, include_selected_history=False,
+             history_through=None):
+    """Inventory current EOFs, or start at the explicitly selected historical source.
+
+    `history_through` ends a historical intake at an exact, line-aligned byte
+    offset of the selected source, for example the baseline where another
+    inbox's forward capture of the same session began. Bytes at and after it
+    are never read by this inbox, so the two inboxes cannot overlap.
+    """
     if binding.get('schema') != 'hmk.codex-hook-binding/v2':
         raise ValueError('scoped binding required')
     from codex_hook_capture import selected_session, timestamp
     selected = selected_session(binding)
     if include_selected_history and not selected:
         raise ValueError('historical activation requires one exact native session')
+    if history_through is not None and (not include_selected_history or type(history_through) is not int
+                                        or history_through < 1):
+        raise ValueError('a historical end offset requires an explicit historical activation')
     if type(read_budget_bytes) is not int or read_budget_bytes < 1:
         raise ValueError('positive capture read budget required')
     if policy(binding['inbox']):
@@ -153,6 +163,10 @@ def activate(binding, backup, *, read_budget_bytes=4*1024*1024, include_selected
                         or timestamp(meta['payload'].get('timestamp')) <
                            timestamp(binding['sessions_started_at_or_after'])):
                     raise ValueError('selected historical source is outside its binding')
+            if history_through is not None and (
+                    not len(header) < history_through <= info.st_size
+                    or os.pread(fd, 1, history_through-1) != b'\n'):
+                raise ValueError('historical end offset must be a line boundary after the header')
             size = len(header) if include_selected_history else info.st_size
             aligned = not size or os.pread(fd, 1, size-1) == b'\n'
             baselines.append((str(path.resolve()), info.st_dev, info.st_ino, size,
@@ -164,6 +178,8 @@ def activate(binding, backup, *, read_budget_bytes=4*1024*1024, include_selected
                  read_budget_bytes=min(read_budget_bytes,binding['max_source_bytes']))
     if include_selected_history:
         value['selected_history'] = True
+    if history_through is not None:
+        value['history_through'] = history_through
     with inbox.connect() as con:
         con.execute('BEGIN IMMEDIATE')
         if include_selected_history and con.execute('SELECT 1 FROM heads LIMIT 1').fetchone():
@@ -227,6 +243,9 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
             return deferred()
         allowed = {*binding['allowed_cwds'],
                    *(receipt['cwd'] for receipt, _ in workspace_receipts(con, binding, sid))}
+        # A bounded historical intake treats its end offset as the source end.
+        through = selected.get('history_through')
+        size = before.st_size if through is None else min(before.st_size, through)
         row = con.execute('SELECT value FROM forward_cursors WHERE source=?', (sid,)).fetchone()
         if row:
             cursor = json.loads(row[0])
@@ -271,8 +290,8 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
             # a larger window, bounded by the binding's max_source_bytes.
             cursor = dict(initial)
             data, oversized = read_window(
-                fd, start, before.st_size, budget, binding['max_source_bytes'])
-            if not data and start < before.st_size:
+                fd, start, size, budget, binding['max_source_bytes'])
+            if not data and start < size:
                 return deferred('source_exceeds_capture_limit' if oversized else 'source_changed_during_capture')
             end = start+len(data)
             after = os.fstat(fd)
@@ -335,7 +354,7 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
                     cursor = group['cursor_before']
                     groups = groups[:index]
                     break
-            if end > start or start+len(data) >= before.st_size:
+            if end > start or start+len(data) >= size:
                 break
             if budget >= binding['max_source_bytes']:
                 # One unscoped turn prefix exceeds the bound: keep it visible.
@@ -380,10 +399,10 @@ def capture(binding, payload, source, path, header, before, *, _fault=None):
             _fault('before_commit')
     if _fault:
         _fault('after_commit')
-    error = ('capture_deferred' if end != before.st_size else
+    error = ('capture_deferred' if end != size else
              'session_scope_unverified' if has_scope_gap else None)
     return dict(capture_complete=error is None,error=error,
-                revisions=revisions,source_offset=end,remaining_bytes=before.st_size-end,
+                revisions=revisions,source_offset=end,remaining_bytes=size-end,
                 awaiting_new_turn=cursor['awaiting_turn'],scope=SCHEMA)
 
 
@@ -393,17 +412,19 @@ def main():
     parser.add_argument('--binding',type=Path,required=True)
     parser.add_argument('--backup',type=Path)
     parser.add_argument('--include-selected-history',action='store_true')
+    parser.add_argument('--history-through',type=int,help='historical activation: exact line-aligned end offset')
     parser.add_argument('--read-budget-bytes',type=int,default=4*1024*1024)
     parser.add_argument('--payload',type=Path)
     parser.add_argument('--max-steps',type=int,default=32)
     args = parser.parse_args(); binding = json.loads(args.binding.read_text())
-    if args.include_selected_history and args.command != 'activate':
-        parser.error('--include-selected-history is only valid at activation')
+    if (args.include_selected_history or args.history_through is not None) and args.command != 'activate':
+        parser.error('--include-selected-history and --history-through are only valid at activation')
     if args.command == 'activate':
         if args.backup is None:
             parser.error('--backup is required for activation')
         result = activate(binding,args.backup,read_budget_bytes=args.read_budget_bytes,
-                          include_selected_history=args.include_selected_history)
+                          include_selected_history=args.include_selected_history,
+                          history_through=args.history_through)
     elif args.command == 'drain':
         if args.payload is None or args.max_steps < 1:
             parser.error('--payload and a positive --max-steps are required')

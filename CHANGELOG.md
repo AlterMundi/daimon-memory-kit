@@ -1,5 +1,30 @@
 ## [Unreleased]
 
+## [3.13.0] — 2026-12-20
+
+- Paired Codex originals: the Gateway appends its own blocks after the exact
+  original in a native Codex input, a `[Controller access for this execution]`
+  note and, for an original with files, `[Retained original file attachments]`.
+  `paired_sleep.gateway_original` and committed voice inputs now accept exactly
+  those appended blocks after the unchanged original. Before, every such input
+  was dropped before triage (55 of 176 originals of one receiving body's
+  general conversation, which left whole captured turns as `no_dialogue`).
+  The human text still comes only from the retained original.
+- Claude-served contextual packets: a `[Device-reported conversational context]`
+  reference followed by `[Current input]` inside `[paired-human text]` is
+  recognized as the transcript receipt of the exact original. Before, such an
+  original blocked the run with `observation_unreadable`.
+- `paired_sleep.py enroll-history --profile ... --reason '...'` selects the
+  enrolled conversation's own history before its forward boundary, from a
+  separate state directory named by the profile's `history_of`. A new inbox
+  starts after the session header and ends at the exact byte where the live
+  inbox's forward capture began (`forward_capture.activate(...,
+  history_through=...)`, CLI `--history-through`), so nothing is captured
+  twice. Its runs ignore turns after that boundary, refuse Avatar and Telegram
+  feeds, and use the same resolver, review and backup contracts. The live
+  paired source is unchanged.
+- An optional paired profile `triage_steps` (1–32) sets the pages per run.
+
 ## [3.12.5] — 2026-12-19
 
 - `memory_runtime.py run` writes one closed outcome line to stderr after its
