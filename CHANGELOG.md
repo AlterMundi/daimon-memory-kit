@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+- `memoryctl add-text --create-only` (`create_text()`) creates a record only
+  when its shelf holds no record of that title. The check, the insert and the
+  read of the new record's `record_uid` and revision share one `BEGIN
+  IMMEDIATE` transaction, and the command prints that committed receipt. A
+  title already present, including one committed by a concurrent writer, is a
+  `native record conflict` and changes nothing. Plain `add-text` keeps
+  replacing a record of the same title, as before.
+- `memoryctl update --record-uid UID` (`update_chapter(record_uid=...)`)
+  resolves the record by its immutable UID inside the writer's transaction and
+  compares it there together with `--if-revision`. A UID with no current
+  record, or an `--id` that is no longer that record's row, is a `native record
+  conflict` and changes nothing. Before, a caller that resolved a UID to an
+  integer row id before the write could change another record that SQLite gave
+  the same row id after a delete.
+
 ## [3.13.0] — 2026-12-20
 
 - Paired Codex originals: the Gateway appends its own blocks after the exact
