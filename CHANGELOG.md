@@ -27,6 +27,18 @@
   registered conversations and arbiter exclusions held while an entry is
   unreadable or removed. A renewed request after `expire` gets a distinct
   stable ID. An out-of-range core turn time only skips its entry.
+  Effective targets are read from the receiving Gateway's store the way the
+  Gateway builds them: configured targets, enrollments, owned topics,
+  discovery, owner titles and topic-catalog display titles. Each session is
+  addressed as `general` or by its confirmed `tN` target, and a name that
+  cannot be bound to its conversation is held. Ownership fails closed: a
+  missing owner row means the old engine, an unavailable flag store holds
+  everything, and a core question needs flag proof. Owned entries without a
+  readable session keep their conversation and flag store. Legacy pending
+  mappings persist in `destinations.json`, and unmapped records stay listed.
+  Expired requests keep their range, snapshotted or recovered from the night
+  plan, or explicitly marked unavailable. A new request ID is never one of a
+  retained expired or answered request.
 - `memoryctl add-text --create-only` (`create_text()`) creates a record only
   when its shelf holds no record of that title. The check, the insert and the
   read of the new record's `record_uid` and revision share one `BEGIN

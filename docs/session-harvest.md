@@ -50,10 +50,15 @@ own; the only model work is the answer each conversation gives in its own turn.
    turns that arrive meanwhile wait, and are asked about after the answer.
    `session_harvest.py expire --request-id ID` gives up waiting explicitly, so
    the next plan can ask again under a new request ID (the Gateway keeps a
-   request ID's identity, so a renewed question never reuses one). That ID
-   stays stable through ordinary replans. The expired request is kept, and
-   its late answer is still ingested with its own turn range. The cursor
-   never moves backwards, and ingesting removes the matching expired record.
+   request ID's identity, so a renewed question never reuses one). The new ID
+   is never that of a retained expired or answered request, and it stays
+   stable through ordinary replans. Before expiry the request's range is
+   snapshotted. For a request planned before requests kept their range, the
+   range is recovered from the night plan that asked it. If no plan names it,
+   the answer records `since_turn: null` with a `provenance` note; the range
+   is never inferred from a later cursor. The expired request is kept, and
+   its late answer is still ingested. The cursor never moves backwards, and
+   ingesting removes the matching expired record.
 4. **Consolidate** (`session_harvest.py consolidate [--apply]`). Without
    `--apply`, or in `dry-run` mode, it only prints the effects. With `--apply`
    in `live` mode each item is performed once:
@@ -166,56 +171,80 @@ Before budgeting or recording anything, the plan decides which session, if
 any, may be asked for each conversation. The same decision is repeated when
 `requests` emits a saved plan.
 
-1. **The selector is resolved as the receiving Gateway resolves it**
-   (DaimonApp `app/session_requests.rs` `selected`, `interaction.rs`
-   `resolve`, `store/creation.rs` `interaction_select`). A leading `/self#` or
-   `#` is removed. `general` is the configured general conversation. `tN` or
-   `TN` is target topic N. Configured target names (without case) come before
-   whole titles. Whole titles are compared trimmed, with runs of whitespace as
-   one space and without case, and a title shaped like `tN` or `general`
-   never matches. The selector must reach exactly one conversation key
-   (`chat:thread`), and it must be the session's own conversation. An
-   unresolved selector, an ambiguous one (for example two Gateway topics with
-   the same title) or one that reaches another conversation is deferred.
-   The optional profile block `destinations` describes the receiving Gateway:
-   `chat`, the `general` topic, configured `targets` (`thread`, `name`) and
-   `discover_owned_sessions` (default `true`: inventoried sessions of that
-   chat are targets too, as the Gateway discovers its owned sessions). A
-   Gateway topic is addressed as `general`, as `tN` when it is a configured
-   target, or else by its title. Without `destinations`, every inventoried
-   title is selectable and `general` resolves nowhere.
-2. **Exclusions apply to the resolved conversation.** `exclude_titles` and
+1. **Effective targets come from the receiving Gateway.** The profile block
+   `destinations` describes the Gateway: `human` (owner ID), `chat`, the
+   `general` topic, configured `targets` (`thread`, `name`),
+   `discover_owned_sessions` (default `true`) and optionally `database`
+   (default: the `gateway-sqlite` source's store). From that store, read-only,
+   the harvest builds the effective target inventory the way the Gateway does
+   (DaimonApp `store/creation.rs` `interaction_profile_on`):
+   - configured targets;
+   - enrollments (the Gateway's own enrollment query);
+   - owned new-topic sessions;
+   - discovered owned sessions;
+   - owner titles that rename a target.
+
+   Display titles come from the topic catalog (`interaction_target_labels`),
+   not from the sessions being harvested.
+2. **Each session is addressed by a selector that can only reach it:**
+   `general` for the general topic, or `tN` when topic N is a confirmed
+   target. A session whose topic is not a target is held. A configured
+   selector (`selector` on an entry) is resolved with the Gateway's rules
+   (`selected`, `interaction.rs` `resolve`, `interaction_select`):
+   - strip `/self#` or `#`;
+   - then `general`;
+   - then `tN`/`TN`;
+   - then target names (without case);
+   - then whole display titles. These are trimmed, with runs of whitespace
+     read as one space, and without case; a title shaped like `tN` or
+     `general` never matches.
+
+   The selector must reach exactly the session's own conversation, or the
+   session is held. The same rules apply again when a saved plan is
+   generated, so an enrollment added later cannot redirect a question.
+   Without `destinations` only the earlier Gateway-only behaviour remains: a
+   Gateway topic is addressed by its title (two topics with one title are
+   held), and no core conversation is asked.
+3. **Exclusions apply to the resolved conversation.** `exclude_titles` and
    `sleep_topic` from every source are resolved like selectors.
    `exclude_session_ids` matches session IDs, core session IDs and
    conversation keys. A core conversation marked `arbiter` is excluded. Any
    session whose own conversation, or the conversation its selector reaches,
-   is excluded is never asked. This covers `#Sueño`, `/self#Sueño` and a
-   `tN` that names an excluded topic.
-3. **The engine flag decides ownership, even for a single candidate.** A
-   Gateway session of a conversation the flag gives to `new` is never asked,
-   and neither is a core session of a conversation the flag gives to another
-   engine. A conversation known to both engines (the Gateway lists it and a
-   core entry serves it, now or on an earlier night) whose flag cannot be
-   read is deferred. Flag stores come from the entries (`flag_store`), from
-   any source's `flag_store` and from earlier nights.
-4. **At most one session per conversation.** If more than one active
-   session remains for a conversation, all of them are deferred.
-5. **One outstanding question per conversation.** Each pending request
+   is excluded is never asked.
+4. **Ownership fails closed.** The engine flag stores come from the entries
+   (`flag_store`), from any source's `flag_store` and from earlier nights.
+   - Readable flag: a conversation with no owner row is served by the old
+     engine (the flag's `Owner::DEFAULT`). A core session is asked only when
+     the flag gives its conversation to `new`. A Gateway session is never
+     asked when the flag gives its conversation to `new`.
+   - Unavailable flag (a store missing or unreadable, or stores disagree):
+     nothing is asked.
+   - No flag integration at all: Gateway topics behave as before, a core
+     session is never asked, and a moved conversation is held.
+   - An owned entry whose `core.sqlite` is missing or has no session yet
+     still contributes its declared conversation and flag store.
+5. **At most one session per conversation.** If more than one active
+   session remains for a conversation, all of them are held.
+6. **One outstanding question per conversation.** Each pending request
    records its conversation (`destination`) and its own turn range. A session
    is not asked while any session key, in any source, has a pending request
    for the same conversation. A pending request written before this version
    is mapped through its session's conversation, or through the conversation
-   in its `core:` key. One that cannot be mapped is reported as a note:
-   answer it or expire it.
+   in its `core:` key. The mapping is kept in `destinations.json`, so it
+   survives the source being removed. A request that cannot be mapped stays
+   listed in the plan's `unmapped_pending` and in the notes: answer it or
+   expire it.
 
-`state_dir/destinations.json` keeps what readable entries said about their
-conversations: their key, title, arbiter flag and flag store. While an entry
-is unreadable, or after it is removed from the profile (a rollback to the
-Gateway store alone), its conversation stays held. Its arbiter exclusion
-still applies, and its moved status still requires a readable engine flag.
-An unreadable entry also holds the conversation its `entry.json` names. A
-core turn whose finish time is out of range makes only that entry
-unreadable.
+`state_dir/destinations.json` keeps:
+- what readable entries said about their conversations: key, title, arbiter
+  flag and flag store;
+- the pending mappings.
+
+While an entry is unreadable, or after it is removed from the profile (a
+rollback to the Gateway store alone), its conversation stays held. Its
+arbiter exclusion still applies, and its moved status still requires a
+readable engine flag. A core turn whose finish time is out of range makes
+only that entry unreadable.
 
 Example: CompAII's Gateway store plus its five new-core entries and the
 Integradora's future entry (skipped with a note until it exists). The
@@ -227,7 +256,7 @@ reviewer conversations are excluded, as SabioGPT and SabioClaude are.
   "being": "compaii",
   "mode": "dry-run",
   "state_dir": "/home/debian/.local/state/dmk-session-harvest/compaii",
-  "destinations": {"chat": 160773344, "general": 352477,
+  "destinations": {"human": 160773344, "chat": 160773344, "general": 352477,
                    "targets": [{"thread": 339431, "name": "Nexus"}, {"thread": 348249, "name": "Field"}],
                    "discover_owned_sessions": true},
   "inventory": [
