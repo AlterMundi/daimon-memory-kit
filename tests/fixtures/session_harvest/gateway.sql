@@ -2,7 +2,7 @@
 CREATE TABLE sessions(id INTEGER PRIMARY KEY, session_title TEXT, busy INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE turns(id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, status TEXT NOT NULL,
                    started_at TEXT, completed_at TEXT);
-INSERT INTO sessions VALUES (1,'General',0),(2,'Refactor',1),(3,'Quiet',0),(4,'SabioGPT',0),(5,'Sueño',0),(6,'Lonely',0);
+INSERT INTO sessions VALUES (1,'Studio',0),(2,'Refactor',1),(3,'Quiet',0),(4,'SabioGPT',0),(5,'Sueño',0),(6,'Lonely',0);
 INSERT INTO turns VALUES
  (10,1,'completed','2026-12-04T10:00:00Z','2026-12-04T10:05:00.123456789+00:00'),
  (11,1,'completed','2026-12-04T11:00:00Z','2026-12-04T11:02:00+00:00'),

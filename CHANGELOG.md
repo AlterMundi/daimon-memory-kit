@@ -1,5 +1,51 @@
 ## [Unreleased]
 
+- Session harvest: a `core-entries` inventory source reads the owner's
+  new-core conversations (`entry.json`, `core.sqlite` opened read-only or
+  immutable, and the adapter's native Claude, Codex or Antigravity
+  transcript). `inventory` may now be a list, so one profile covers the
+  Gateway store and any number of entries. A missing entry (one not created
+  yet) is a note, not a failure. Core sessions use string keys
+  (`core:<entry>:<session>`); Gateway profiles are unchanged. `parse_time`
+  also accepts the Gateway's `@<unix seconds>` timestamps (the 2026-12-13 host
+  hotfix). AlterMundi/DaimonApp#1828.
+  Each destination is resolved once across sources and aliases (title,
+  selector, conversation key): exclusions apply everywhere, the engine flag
+  picks between a Gateway topic and the core conversation that replaced it,
+  and an unresolved duplicate is deferred. A store with an incomplete
+  `-wal`/`-shm` pair and an entry of the wrong JSON shape are skipped with a
+  note. A pending request is kept until answered or `expire`d (its late answer
+  is still accepted), and `requests` revalidates a saved plan against the
+  current profile before emitting anything.
+  Selectors are resolved with the receiving Gateway's rules (`/self#`/`#`
+  prefixes, `general`, `tN`, configured names before whole titles; optional
+  profile `destinations` block). Exclusions apply to the resolved
+  conversation, and unresolved, ambiguous or conflicting selectors are
+  deferred. The engine flag decides ownership even for a single candidate.
+  A pending request records its conversation and turn range, and blocks new
+  questions to that conversation from any source. `destinations.json` keeps
+  registered conversations and arbiter exclusions held while an entry is
+  unreadable or removed. A renewed request after `expire` gets a distinct
+  stable ID. An out-of-range core turn time only skips its entry.
+  Effective targets are read from the receiving Gateway's store the way the
+  Gateway builds them: configured targets, enrollments, owned topics,
+  discovery, owner titles and topic-catalog display titles. Each session is
+  addressed as `general` or by its confirmed `tN` target, and a name that
+  cannot be bound to its conversation is held. Ownership fails closed: a
+  missing owner row means the old engine, an unavailable flag store holds
+  everything, and a core question needs flag proof. Owned entries without a
+  readable session keep their conversation and flag store. Legacy pending
+  mappings persist in `destinations.json`, and unmapped records stay listed.
+  Expired requests keep their range, snapshotted or recovered from the night
+  plan, or explicitly marked unavailable. A new request ID is never one of a
+  retained expired or answered request.
+  A configured `selector` is now only a constraint: the controller call
+  carries the canonical `general` or ASCII `tN`, and a saved plan whose
+  selector is not canonical is withheld until a new plan. Topic numbers use
+  the Gateway's signed ASCII i64 grammar everywhere, exclusions included, and
+  the whole-title rule counts bytes and Unicode control characters like the
+  Gateway. A legacy pending mapping learned while `requests` revalidates is
+  persisted. A flag-store disagreement holds only that conversation.
 - `memoryctl add-text --create-only` (`create_text()`) creates a record only
   when its shelf holds no record of that title. The check, the insert and the
   read of the new record's `record_uid` and revision share one `BEGIN
