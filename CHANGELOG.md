@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+- Session harvest: a `core-entries` inventory source reads the owner's
+  new-core conversations (`entry.json`, `core.sqlite` opened read-only or
+  immutable, and the adapter's native Claude, Codex or Antigravity
+  transcript). `inventory` may now be a list, so one profile covers the
+  Gateway store and any number of entries. A missing entry (one not created
+  yet) is a note, not a failure. Core sessions use string keys
+  (`core:<entry>:<session>`); Gateway profiles are unchanged. `parse_time`
+  also accepts the Gateway's `@<unix seconds>` timestamps (the 2026-12-13 host
+  hotfix). AlterMundi/DaimonApp#1828.
 - `memoryctl add-text --create-only` (`create_text()`) creates a record only
   when its shelf holds no record of that title. The check, the insert and the
   read of the new record's `record_uid` and revision share one `BEGIN

@@ -1,7 +1,9 @@
 """Sleep-window session harvest: planning, idempotent deltas, ingestion and routing."""
 import datetime as dt
 import json
+import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -176,3 +178,173 @@ def test_malformed_answers_are_rejected_before_any_cursor_moves(profile):
     cursor = harvest.load_cursors(Path(profile['state_dir']) / 'cursors.json')['sessions']['1']
     assert cursor['pending_request']['request_id'] == general['request_id']
     assert 'through_turn' not in cursor
+
+
+# New-core entries: core.sqlite (daimon-core store schema v1) plus native transcripts.
+
+CLAUDE_NATIVE = 'bbbbbbbb-0000-4000-8000-000000000002'
+CODEX_NATIVE = '01a29000-0000-7000-8000-000000000003'
+AGY_NATIVE = 'cccccccc-0000-4000-8000-000000000004'
+
+
+def make_entry(root, name, store_sql, conversation, harness, *, being='Fixture-Being', adapter_args=()):
+    entry_dir = root / f'daimon-{name}'
+    core = entry_dir / 'core'
+    core.mkdir(parents=True)
+    with closing(sqlite3.connect(core / 'core.sqlite')) as con:
+        con.executescript((FIXTURES / store_sql).read_text())
+    (entry_dir / 'entry.json').write_text(json.dumps(dict(
+        dir=str(core), being=being,
+        adapter=dict(program='/fixture/adapter', args=list(adapter_args)),
+        conversation=dict(id=conversation[0], name=conversation[1], harness=harness))))
+    return entry_dir
+
+
+def write(path, text='{}\n'):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.fixture
+def core_profile(profile, tmp_path):
+    states = tmp_path / 'state'
+    make_entry(states, 'coreclaude', 'core-claude.sql', ('100:1', 'CoreClaude'), 'claude')
+    make_entry(states, 'corecodex', 'core-codex.sql', ('100:2', 'CoreCodex'), 'codex')
+    agy_state = tmp_path / 'agy-state'
+    make_entry(states, 'coreagy', 'core-agy.sql', ('100:3', 'CoreAgy'), 'antigravity',
+               adapter_args=['--state-dir', str(agy_state), '--native', '/fixture/agy'])
+    # Claude keeps one transcript per account config dir that served the session; the newest wins.
+    older = write(tmp_path / 'claude' / 'seat-a' / 'projects' / '-ws' / f'{CLAUDE_NATIVE}.jsonl')
+    os.utime(older, (1, 1))
+    write(tmp_path / 'claude' / 'seat-b' / 'projects' / '-ws' / f'{CLAUDE_NATIVE}.jsonl', '{}\n{}\n')
+    write(tmp_path / 'codex' / 'sessions' / '2026' / '12' / '04' / f'rollout-2026-12-04T10-00-00-{CODEX_NATIVE}.jsonl')
+    write(agy_state / 'agy-sdk' / 'app' / 'brain' / AGY_NATIVE / '.system_generated' / 'logs' / 'transcript.jsonl')
+    gateway = profile['inventory']
+    profile['inventory'] = [gateway, dict(
+        kind='core-entries', owner='fixture-being', sleep_topic='Sueño', exclude_titles=['SabioGPT'],
+        transcript_roots=dict(claude=[str(tmp_path / 'claude' / '*' / 'projects')],
+                              codex=[str(tmp_path / 'codex' / 'sessions')]),
+        entries=[dict(entry=str(states / 'daimon-coreclaude' / 'entry.json')),
+                 dict(entry=str(states / 'daimon-corecodex')),
+                 dict(entry=str(states / 'daimon-coreagy'), name='agy'),
+                 dict(entry=str(states / 'daimon-integradora'))])]
+    return profile
+
+
+def test_core_entries_join_the_gateway_store_in_one_plan(core_profile, tmp_path):
+    plan = harvest.plan(core_profile, now=NOW)
+    asked = {r['title']: r for r in plan['requests']}
+    assert [r['title'] for r in plan['requests']] == ['Refactor', 'CoreCodex', 'General', 'CoreClaude']
+    claude = asked['CoreClaude']
+    # Refused, interrupted and running turns are not evidence; the continuation is.
+    assert claude['session_id'] == 'core:coreclaude:100:1~2' and claude['new_turns'] == 2
+    assert claude['through_turn'] == 12 and claude['through_at'] == '2026-12-04T13:00:00+00:00'
+    assert claude['busy_now'] is True and claude['selector'] == 'CoreClaude'
+    assert claude['transcript'].endswith(f'seat-b/projects/-ws/{CLAUDE_NATIVE}.jsonl')
+    codex = asked['CoreCodex']
+    assert codex['new_turns'] == 3  # the November turn is outside the first-harvest lookback
+    assert codex['transcript'].endswith(f'rollout-2026-12-04T10-00-00-{CODEX_NATIVE}.jsonl')
+    assert codex['request_id'] == harvest.request_id('fixture-being', 'core:corecodex:100:2~1', 8)
+    reasons = {(s['source'], s['title']): s['reason'] for s in plan['skipped']}
+    assert 'archived native session' in reasons[('coreclaude', 'CoreClaude')]
+    assert 'only 1 new turn' in reasons[('agy', 'CoreAgy')]
+    assert plan['sources']['coreclaude'] == dict(sessions=2, completed_turns=4)
+    assert plan['sources']['gateway']['sessions'] == 6
+    assert any(n.startswith('integradora: no entry at') for n in plan['notes'])  # future entry: a note, not a failure
+    assert len(plan['notes']) == 1  # every registered transcript was found
+    report = (Path(core_profile['state_dir']) / 'nights' / '2026-12-05' / 'report.md').read_text()
+    assert '## Sources' in report and 'integradora: no entry' in report and 'CoreCodex' in report
+    calls = harvest.controller_calls(core_profile, plan, parent_instruction='instr-1', now=NOW)
+    assert {c['arguments']['selector'] for c in calls} == {'Refactor', 'General', 'CoreCodex', 'CoreClaude'}
+
+
+def test_core_session_cursor_advances_and_the_same_delta_is_asked_once(core_profile):
+    first = harvest.plan(core_profile, now=NOW)
+    codex = next(r for r in first['requests'] if r['title'] == 'CoreCodex')
+    again = harvest.plan(core_profile, now=NOW)
+    assert 'CoreCodex' not in {r['title'] for r in again['requests']}
+    record = harvest.ingest(core_profile, codex['request_id'], 'nothing new', now=NOW)
+    assert record['session_id'] == 'core:corecodex:100:2~1' and record['through_turn'] == 8
+    cursors = harvest.load_cursors(Path(core_profile['state_dir']) / 'cursors.json')['sessions']
+    assert cursors['core:corecodex:100:2~1']['through_turn'] == 8
+    later = harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))
+    assert 'CoreCodex' not in {r['title'] for r in later['requests'] + later['skipped']}
+
+
+def test_core_exclusions_and_foreign_or_unreadable_entries_are_skipped_with_notes(core_profile, tmp_path):
+    core = core_profile['inventory'][1]
+    core['exclude_titles'].append('CoreCodex')
+    foreign = make_entry(tmp_path / 'state', 'foreign', 'core-codex.sql', ('200:1', 'Foreign'), 'codex',
+                         being='another-being')
+    broken = tmp_path / 'state' / 'daimon-broken'
+    write(broken / 'entry.json', '{"dir": ')
+    core['entries'] += [dict(entry=str(foreign)), dict(entry=str(broken))]
+    plan = harvest.plan(core_profile, now=NOW)
+    assert 'CoreCodex' not in {r['title'] for r in plan['requests']}
+    assert any(s['title'] == 'CoreCodex' and 'excluded' in s['reason'] for s in plan['skipped'])
+    assert 'Foreign' not in {r['title'] for r in plan['requests'] + plan['skipped']}
+    assert any(n.startswith('foreign: entry belongs to another-being') for n in plan['notes'])
+    assert any(n.startswith('broken: unreadable') for n in plan['notes'])
+    assert 'CoreClaude' in {r['title'] for r in plan['requests']}  # the rest of the night goes on
+
+
+def test_missing_native_transcript_is_noted_but_does_not_block(core_profile):
+    core_profile['inventory'][1]['transcript_roots']['claude'] = ['/nonexistent/projects']
+    plan = harvest.plan(core_profile, now=NOW)
+    claude = next(r for r in plan['requests'] if r['title'] == 'CoreClaude')
+    assert 'transcript' not in claude
+    assert any('native transcript of 100:1~2' in n and CLAUDE_NATIVE in n for n in plan['notes'])
+
+
+def test_core_store_is_read_without_writing_beside_it(core_profile, tmp_path):
+    database = tmp_path / 'state' / 'daimon-coreclaude' / 'core' / 'core.sqlite'
+    with closing(sqlite3.connect(database)) as con:
+        con.execute('PRAGMA journal_mode=WAL')
+    before = sorted(p.name for p in database.parent.iterdir()), database.read_bytes()
+    harvest.plan(core_profile, now=NOW)
+    assert (sorted(p.name for p in database.parent.iterdir()), database.read_bytes()) == before
+    assert not database.with_name('core.sqlite-wal').exists()
+
+
+def test_live_core_store_reads_committed_wal_pages(core_profile, tmp_path):
+    database = tmp_path / 'state' / 'daimon-corecodex' / 'core' / 'core.sqlite'
+    writer = sqlite3.connect(database)
+    try:
+        writer.execute('PRAGMA journal_mode=WAL')
+        writer.execute('PRAGMA wal_autocheckpoint=0')
+        writer.execute("INSERT INTO docs VALUES ('turn','t-e0000000009',?)", (json.dumps(dict(
+            id='t-e0000000009', session='100:2~1', conversation='100:2', kind=dict(kind='originals'),
+            state=dict(state='finished', result=dict(result='completed', parts=[]), at=1796396400000))),))
+        writer.commit()
+        assert database.with_name('core.sqlite-wal').exists()
+        plan = harvest.plan(core_profile, now=NOW)
+    finally:
+        writer.close()
+    assert next(r for r in plan['requests'] if r['title'] == 'CoreCodex')['new_turns'] == 4
+
+
+def test_profile_sources_are_validated(core_profile, tmp_path):
+    path = tmp_path / 'profile.json'
+    core_profile['inventory'][1]['owner'] = 'another-being'
+    path.write_text(json.dumps(core_profile))
+    with pytest.raises(ValueError, match="owner's own"):
+        harvest.load_profile(path)
+    core_profile['inventory'][1]['owner'] = 'fixture-being'
+    core_profile['inventory'].append(dict(core_profile['inventory'][0]))
+    path.write_text(json.dumps(core_profile))
+    with pytest.raises(ValueError, match='at most one Gateway store'):
+        harvest.load_profile(path)
+    core_profile['inventory'] = core_profile['inventory'][1:2]
+    core_profile['inventory'][0]['entries'].append(dict(entry='/elsewhere/daimon-corecodex'))
+    path.write_text(json.dumps(core_profile))
+    with pytest.raises(ValueError, match='unique'):
+        harvest.load_profile(path)
+    core_profile['inventory'][0]['entries'].pop()
+    path.write_text(json.dumps(core_profile))
+    assert harvest.load_profile(path)['inventory'][0]['kind'] == 'core-entries'  # core entries alone are enough
+
+
+def test_gateway_epoch_timestamps_parse():
+    assert harvest.parse_time('@1796378400') == dt.datetime(2026, 12, 4, 10, 0, tzinfo=dt.timezone.utc)
+    assert harvest.parse_time('2026-12-04T10:00:00.123456789Z').microsecond == 123456

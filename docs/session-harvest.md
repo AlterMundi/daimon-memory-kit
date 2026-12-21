@@ -13,7 +13,8 @@ own; the only model work is the answer each conversation gives in its own turn.
 ## Flow
 
 1. **Plan** (model-free, `session_harvest.py plan`). Reads the owner's Gateway
-   store read-only: sessions and their completed turns. A session is a candidate
+   store and the owner's new-core entries read-only (see
+   [Inventory sources](#inventory-sources)): sessions and their completed turns. A session is a candidate
    when it has at least `min_completed_turns` completed turns after its harvest
    cursor. Failed and cancelled turns are not evidence. A session without a
    cursor is asked only about the last `initial_lookback_days` (default 7), never
@@ -88,6 +89,98 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
 `inventory.owner` must equal `being`: a profile reads only its owner's own
 Gateway store. Another daimon uses the same mechanism with its own profile,
 store and sleep conversation; nobody harvests another being's sessions.
+
+## Inventory sources
+
+`inventory` is one source object (the shape above) or a list of sources. A
+profile reads at most one `gateway-sqlite` store and any number of
+`core-entries` sources; every source names the same `owner` as the profile.
+
+| Kind | Reads | Session key in cursors and answers |
+|---|---|---|
+| `gateway-sqlite` | the old engine's Gateway store (`sessions`, `turns`) | the Gateway session ID (an integer) |
+| `core-entries` | each entry's `entry.json`, its `core.sqlite` (daimon-core store) and the adapter's native transcript | `core:<entry name>:<core session ID>`, for example `core:sabioastra:160773344:491195~2` |
+
+For each registered new-core entry the harvest:
+
+- reads `entry.json` (an entry path may be the file or its directory). An entry
+  that does not exist yet, such as a conversation that has not moved to the new
+  core, is skipped with a note in the night report. An entry whose `being` is
+  not the profile owner (compared case-insensitively) is skipped with a note,
+  and so is an unreadable entry; the rest of the night goes on.
+- opens `<entry.dir>/core.sqlite` read-only. While the core runs, its `-wal`
+  and `-shm` exist and are read as committed state; when either is missing
+  the store is opened `immutable`, so the harvest never creates files beside
+  it and never writes to the store.
+- takes each core `session` document as one session. Only turns that finished
+  with result `completed` count (originals and own-goal continuations);
+  refused, interrupted and uncertain turns are not evidence. The turn number
+  is the store counter in the turn ID (`t-e0000000263` is 263), and its time is
+  the turn's finish time. A session with a running turn is `busy_now`.
+- excludes the session when its title is in `exclude_titles` or equals
+  `sleep_topic`, when its key (or core session ID) is in
+  `exclude_session_ids`, or when the core marks the conversation an arbiter.
+  An archived native session (the conversation was renewed) is never asked:
+  the conversation answers from its open session, which does not hold the old
+  context.
+- locates the session's native transcript, without opening it for writing,
+  and records its path in the plan as evidence of what the conversation holds.
+  A missing transcript is a note, not a skip. Where it looks, per harness
+  (override with `transcript_roots`, glob patterns allowed, per source or per
+  entry):
+
+  | Harness | Default roots | File |
+  |---|---|---|
+  | `claude` | `$CLAUDE_CONFIG_DIR/projects`, `~/.claude/projects` | `<root>/*/<native_session>.jsonl` (newest copy when several account directories have one) |
+  | `codex` | `$CODEX_HOME/sessions` or `~/.codex/sessions` | `<root>/YYYY/MM/DD/rollout-*-<native_session>.jsonl` |
+  | `antigravity` | `<--state-dir of the adapter>/agy-sdk/app/brain` | `<root>/<native_session>/.system_generated/logs/transcript.jsonl` |
+
+The title of a core session is the entry's `conversation.name`, and it is also
+the `selector` of its controller call. Set `title` or `selector` on an entry to
+override them. The `plan` output and the night report list every source with
+its session and completed-turn counts, and every note.
+
+Example: CompAII's Gateway store plus its five new-core entries and the
+Integradora's future entry (skipped with a note until it exists). The
+reviewer conversations are excluded, as SabioGPT and SabioClaude are.
+
+~~~json
+{
+  "schema": "dmk.session-harvest-profile/v1",
+  "being": "compaii",
+  "mode": "dry-run",
+  "state_dir": "/home/debian/.local/state/dmk-session-harvest/compaii",
+  "inventory": [
+    {"kind": "gateway-sqlite", "owner": "compaii",
+     "database": "/home/debian/.local/state/compaii-telegram/telegram.sqlite3",
+     "sleep_topic": "Sueño", "exclude_titles": ["SabioGPT", "SabioClaude"]},
+    {"kind": "core-entries", "owner": "compaii",
+     "sleep_topic": "Sueño", "exclude_titles": ["SabioAstra", "SabioFable"],
+     "transcript_roots": {"claude": ["/home/debian/.claude/projects",
+                                     "/home/debian/.local/state/claude-altermundi/*/config/projects"]},
+     "entries": [
+       {"entry": "/home/debian/.local/state/daimon-rewrite/entry.json"},
+       {"entry": "/home/debian/.local/state/daimon-ratios/entry.json"},
+       {"entry": "/home/debian/.local/state/daimon-sabioastra/entry.json"},
+       {"entry": "/home/debian/.local/state/daimon-sabiofable/entry.json"},
+       {"entry": "/home/debian/.local/state/daimon-brainstorm/entry.json"},
+       {"entry": "/home/debian/.local/state/daimon-integradora/entry.json"}
+     ]}
+  ],
+  "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2},
+  "window": {"hold_hours": 6},
+  "routing": {"dmk": {"command": ["/owner/workspace/scripts/dmk", "memoryctl.py"], "shelf": "library"}}
+}
+~~~
+
+Entry names default to the entry directory without its `daimon-` prefix
+(`rewrite`, `ratios`, ...); set `name` to choose another. Names must be unique.
+
+A harvest question to a new-core conversation is still a Gateway
+`session_request` from the sleep conversation; the Gateway hands requests for
+conversations served by the new core through their door. Before switching a
+profile with core entries to `live`, confirm that the Gateway resolves each
+core `selector` and applies the `idle` hold to it.
 
 ## Enabling
 
