@@ -9,6 +9,14 @@
   (`core:<entry>:<session>`); Gateway profiles are unchanged. `parse_time`
   also accepts the Gateway's `@<unix seconds>` timestamps (the 2026-12-13 host
   hotfix). AlterMundi/DaimonApp#1828.
+  Each destination is resolved once across sources and aliases (title,
+  selector, conversation key): exclusions apply everywhere, the engine flag
+  picks between a Gateway topic and the core conversation that replaced it,
+  and an unresolved duplicate is deferred. A store with an incomplete
+  `-wal`/`-shm` pair and an entry of the wrong JSON shape are skipped with a
+  note. A pending request is kept until answered or `expire`d (its late answer
+  is still accepted), and `requests` revalidates a saved plan against the
+  current profile before emitting anything.
 - `memoryctl add-text --create-only` (`create_text()`) creates a record only
   when its shelf holds no record of that title. The check, the insert and the
   read of the new record's `record_uid` and revision share one `BEGIN

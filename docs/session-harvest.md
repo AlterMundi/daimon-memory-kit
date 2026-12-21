@@ -27,7 +27,13 @@ own; the only model work is the answer each conversation gives in its own turn.
 2. **Ask** (`session_harvest.py requests`). Prints one Gateway controller call
    per planned session. The being's sleep conversation sends them with
    `session_request` in its own turn, so each question is attributed to that
-   conversation. Each call carries:
+   conversation. Before printing, each saved request is revalidated against
+   the current profile: it is sent only if its session is still an active
+   destination with the same selector and, in `live` mode, is still that
+   session's pending request. A plan made before a rollback (for example back
+   to the Gateway store alone) or a new exclusion therefore emits nothing
+   stale; withheld requests are listed on stderr and keep their pending
+   cursor, so an answer that does arrive is still ingested. Each call carries:
    - a request ID derived from (being, session, last turn of the delta), so the
      same delta is asked at most once even if the plan runs again;
    - `report_to_topic: false` (private; no notice in the human's topic);
@@ -40,6 +46,11 @@ own; the only model work is the answer each conversation gives in its own turn.
    are rejected before the cursor moves. Secret-like values (private keys,
    provider/API tokens, `token: ...`) are replaced and the item is held for the
    owner. The cursor advances to the asked delta only after a valid answer.
+   A session's pending request stays its request until it is answered: new
+   turns that arrive meanwhile wait, and are asked about after the answer.
+   `session_harvest.py expire --request-id ID` gives up waiting explicitly, so
+   the next plan can ask again; the expired request is kept, and its late
+   answer is still ingested (the cursor never moves backwards).
 4. **Consolidate** (`session_harvest.py consolidate [--apply]`). Without
    `--apply`, or in `dry-run` mode, it only prints the effects. With `--apply`
    in `live` mode each item is performed once:
@@ -108,20 +119,26 @@ For each registered new-core entry the harvest:
   core, is skipped with a note in the night report. An entry whose `being` is
   not the profile owner (compared case-insensitively) is skipped with a note,
   and so is an unreadable entry; the rest of the night goes on.
+- validates the shape of `entry.json` and of every core document it reads; a
+  wrong shape (for example a JSON array) is an "unreadable" note for that
+  entry only.
 - opens `<entry.dir>/core.sqlite` read-only. While the core runs, its `-wal`
-  and `-shm` exist and are read as committed state; when either is missing
-  the store is opened `immutable`, so the harvest never creates files beside
-  it and never writes to the store.
+  and `-shm` both exist and are read as committed state; when neither exists
+  the store is opened `immutable`. With only one of them (for example a copy
+  of the store and its WAL without the SHM) the entry is skipped with a note:
+  an immutable open would ignore committed WAL pages, and a read-only open
+  could create the missing file. The harvest never writes to the store or
+  beside it. To dry-run on a copy, copy the store and its WAL and checkpoint
+  the copy.
+- reads, when the entry names a `flag_store`, which engine serves the
+  conversation (the engine flag `owners` table), with the same read-only rules.
 - takes each core `session` document as one session. Only turns that finished
   with result `completed` count (originals and own-goal continuations);
   refused, interrupted and uncertain turns are not evidence. The turn number
   is the store counter in the turn ID (`t-e0000000263` is 263), and its time is
   the turn's finish time. A session with a running turn is `busy_now`.
-- excludes the session when its title is in `exclude_titles` or equals
-  `sleep_topic`, when its key (or core session ID) is in
-  `exclude_session_ids`, or when the core marks the conversation an arbiter.
-  An archived native session (the conversation was renewed) is never asked:
-  the conversation answers from its open session, which does not hold the old
+- never asks an archived native session (the conversation was renewed): the
+  conversation answers from its open session, which does not hold the old
   context.
 - locates the session's native transcript, without opening it for writing,
   and records its path in the plan as evidence of what the conversation holds.
@@ -139,6 +156,30 @@ The title of a core session is the entry's `conversation.name`, and it is also
 the `selector` of its controller call. Set `title` or `selector` on an entry to
 override them. The `plan` output and the night report list every source with
 its session and completed-turn counts, and every note.
+
+### One destination, decided once
+
+Before budgeting or recording anything, the plan resolves which session owns
+each destination:
+
+- A session's aliases are its title, its selector (compared trimmed and
+  case-insensitively) and its conversation key (`chat:thread`; the Gateway's
+  `chat_id:thread_id`, the core's conversation ID). Sessions sharing any alias
+  are one destination.
+- Exclusions from every source apply to every source and alias:
+  `exclude_titles` and `sleep_topic` match titles and selectors,
+  `exclude_session_ids` matches session IDs, core session IDs and
+  conversation keys. A core conversation the core marks `arbiter` is
+  excluded. An excluded session excludes every session of its destination,
+  so a selector override can never reach the sleep conversation, and
+  excluding a core title also excludes the Gateway topic it replaced.
+- When a destination has an active Gateway session and an active core session
+  (the old topic and the new-core conversation that replaced it), the engine
+  flag decides: `new` keeps the core session, any other engine keeps the
+  Gateway session. Without a flag, or with several active core sessions,
+  every session of that destination is deferred with a note to resolve it
+  (`exclude_session_ids` for the inactive one, or the entry's `flag_store`).
+  Nothing is asked twice.
 
 Example: CompAII's Gateway store plus its five new-core entries and the
 Integradora's future entry (skipped with a note until it exists). The
@@ -178,9 +219,13 @@ Entry names default to the entry directory without its `daimon-` prefix
 
 A harvest question to a new-core conversation is still a Gateway
 `session_request` from the sleep conversation; the Gateway hands requests for
-conversations served by the new core through their door. Before switching a
-profile with core entries to `live`, confirm that the Gateway resolves each
-core `selector` and applies the `idle` hold to it.
+conversations served by the new core through their door. The Gateway checks
+its `idle` and `capacity` holds against its own sessions and turns, not
+against the core conversation that will run the question. Keep profiles with
+core entries in `dry-run` until idle and capacity are verified at the actual
+core destination, and choose the first `initial_lookback_days` after reading
+a dry-run plan: a first harvest of an active conversation can span hundreds
+of turns.
 
 ## Enabling
 
