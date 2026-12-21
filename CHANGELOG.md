@@ -17,6 +17,16 @@
   note. A pending request is kept until answered or `expire`d (its late answer
   is still accepted), and `requests` revalidates a saved plan against the
   current profile before emitting anything.
+  Selectors are resolved with the receiving Gateway's rules (`/self#`/`#`
+  prefixes, `general`, `tN`, configured names before whole titles; optional
+  profile `destinations` block). Exclusions apply to the resolved
+  conversation, and unresolved, ambiguous or conflicting selectors are
+  deferred. The engine flag decides ownership even for a single candidate.
+  A pending request records its conversation and turn range, and blocks new
+  questions to that conversation from any source. `destinations.json` keeps
+  registered conversations and arbiter exclusions held while an entry is
+  unreadable or removed. A renewed request after `expire` gets a distinct
+  stable ID. An out-of-range core turn time only skips its entry.
 - `memoryctl add-text --create-only` (`create_text()`) creates a record only
   when its shelf holds no record of that title. The check, the insert and the
   read of the new record's `record_uid` and revision share one `BEGIN

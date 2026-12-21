@@ -52,6 +52,7 @@ DESTINATIONS = ('dmk', 'skill_change', 'new_skill', 'context', 'experiment')
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
 INVENTORY_KINDS = ('gateway-sqlite', 'core-entries')
+KNOWN_SCHEMA = 'dmk.session-harvest-destinations/v1'
 EXCLUDED = 'excluded (sleep process, arbiter or configured)'
 
 QUESTIONNAIRE = """[{being} sleep harvest, low priority; answer when convenient, it never needs to interrupt work]
@@ -164,9 +165,14 @@ def load_cursors(path):
     return value
 
 
-def request_id(being, session_id, through_turn):
-    """Stable per delta: a re-plan of the same delta reuses the same Gateway request ID."""
-    return str(uuid.uuid5(NAMESPACE, f'{being}:{session_id}:{through_turn}'))
+def request_id(being, session_id, through_turn, renewal=0):
+    """Stable per delta: a re-plan of the same delta reuses the same Gateway request ID.
+
+    An explicitly expired request is renewed under a new, equally stable ID
+    (the Gateway keeps a request ID's identity across turns and holds).
+    """
+    suffix = f':renewal-{renewal}' if renewal else ''
+    return str(uuid.uuid5(NAMESPACE, f'{being}:{session_id}:{through_turn}{suffix}'))
 
 
 def inventory(profile):
@@ -190,7 +196,7 @@ def gateway_inventory(cfg):
         columns = {row[1] for row in con.execute('PRAGMA table_info(sessions)')}
         # chat_id:thread_id is the conversation key the engine flag and the new core use.
         key = ("s.chat_id || ':' || s.thread_id" if {'chat_id', 'thread_id'} <= columns else 'NULL')
-        rows = con.execute(
+        rows = con.execute(  # noqa: S608 - key is one of two constant expressions
             f"""SELECT s.id, s.session_title, s.busy,
                       EXISTS(SELECT 1 FROM turns r WHERE r.session_id=s.id AND r.status='running'),
                       {key}
@@ -204,7 +210,7 @@ def gateway_inventory(cfg):
     for session_id, title, busy, running, conversation in rows:
         sessions.append(dict(
             id=session_id, title=title or f'session {session_id}', source='gateway',
-            conversation=conversation, busy=bool(busy) or bool(running),
+            conversation=conversation or f'gateway:{session_id}', busy=bool(busy) or bool(running),
             excluded=False, turns=turns.get(session_id, [])))
     return sessions
 
@@ -233,23 +239,6 @@ def open_core_readonly(path):
     return sqlite3.connect(uri, uri=True, timeout=5)
 
 
-def engine_owner(flag_store, conversation, notes, name):
-    """Which engine serves a conversation, from the shared engine flag store; None when unknown."""
-    if not flag_store or not conversation:
-        return None
-    path = Path(flag_store)
-    if not path.exists():
-        notes.append(f'{name}: engine flag store {path} not found; ownership unknown')
-        return None
-    try:
-        with closing(open_core_readonly(path)) as con:
-            row = con.execute('SELECT engine FROM owners WHERE conversation=?', (conversation,)).fetchone()
-    except (ValueError, sqlite3.Error) as error:
-        notes.append(f'{name}: engine flag store unreadable ({error}); ownership unknown')
-        return None
-    return row[0] if row else None
-
-
 def turn_ordinal(turn_id):
     """Core turn IDs ('t-e0000000263') carry the store's monotonic counter."""
     match = re.search(r'(\d+)$', turn_id)
@@ -264,10 +253,37 @@ def core_entries_inventory(cfg, being, notes):
         name = entry_name(spec)
         try:
             sessions += core_entry_sessions(cfg, spec, name, being, notes)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as error:
-            # One unreadable entry never blocks the rest of the night.
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, sqlite3.Error) as error:
+            # One unreadable entry never blocks the rest of the night; its conversation stays held.
             notes.append(f'{name}: unreadable ({type(error).__name__}: {error}); skipped')
+            sessions += unreadable_entry_placeholder(spec, name)
     return sessions
+
+
+def unreadable_entry_placeholder(spec, name):
+    """Hold the conversation an unreadable entry names, if its entry.json still says which."""
+    path = Path(spec['entry']).expanduser()
+    path = path if path.name == 'entry.json' else path / 'entry.json'
+    try:
+        entry = json.loads(path.read_text())
+        conversation = entry['conversation']
+        key, title = conversation['id'], conversation.get('name') or conversation['id']
+        if not isinstance(key, str) or not isinstance(title, str):
+            return []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    return [dict(id=f'unread:{key}', title=spec.get('title') or title, source=name, selector=key,
+                 conversation=key, shadow=True, busy=False, excluded=False,
+                 flag_store=entry.get('flag_store') if isinstance(entry.get('flag_store'), str) else None,
+                 inactive_reason='entry unreadable tonight; its conversation is held', turns=[])]
+
+
+def finish_time(state):
+    """A core turn's finish time (milliseconds since the epoch), validated."""
+    at = state.get('at')
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 < at < 253402300800000:
+        raise ValueError(f'core turn finish time {at!r} is out of range')
+    return dt.datetime.fromtimestamp(at / 1000, dt.timezone.utc).isoformat()
 
 
 def require(value, kind, what):
@@ -312,9 +328,8 @@ def core_entry_sessions(cfg, spec, name, being, notes):
             running.add(turn['session'])
         result = state.get('result') if isinstance(state.get('result'), dict) else {}
         # Only completed work is evidence; refused, interrupted and uncertain turns are not.
-        if state.get('state') == 'finished' and result.get('result') == 'completed' and state.get('at'):
-            at = dt.datetime.fromtimestamp(state['at'] / 1000, dt.timezone.utc).isoformat()
-            turns.setdefault(turn['session'], []).append((turn_ordinal(turn['id']), at))
+        if state.get('state') == 'finished' and result.get('result') == 'completed':
+            turns.setdefault(turn['session'], []).append((turn_ordinal(turn['id']), finish_time(state)))
     for session in sorted(docs.get('session', []), key=lambda s: s['id']):
         conversation = conversations.get(session.get('conversation'), {})
         if session.get('conversation') == conversation_cfg.get('id'):
@@ -334,90 +349,270 @@ def core_entry_sessions(cfg, spec, name, being, notes):
             id=key, core_session=session['id'], title=title, source=name, selector=spec.get('selector') or title,
             conversation=session.get('conversation'), native_session=session.get('native_session'),
             harness=session.get('harness'), transcript=transcript,
-            engine=engine_owner(entry.get('flag_store'), session.get('conversation'), notes, name),
+            flag_store=entry.get('flag_store') if isinstance(entry.get('flag_store'), str) else None,
+            arbiter=bool(conversation.get('arbiter')),
             busy=session['id'] in running, excluded=bool(conversation.get('arbiter')),
             inactive_reason=inactive, turns=sorted(turns.get(session['id'], []))))
     return sessions
 
 
 def norm(name):
-    return str(name).strip().casefold()
+    """A title as the Gateway compares it: trimmed, runs of whitespace as one space, without case."""
+    return ' '.join(str(name).split()).lower()
 
 
-def aliases(session):
-    """Every name or key that can address the session's destination."""
-    names = {('name', norm(session['title']))}
-    if session.get('selector'):
-        names.add(('name', norm(session['selector'])))
-    if session.get('conversation'):
-        names.add(('conversation', session['conversation']))
-    return names
+def selectable_whole_title(name):
+    """The Gateway's rule (store/creation.rs): a tN shape or 'general' is never read as a title."""
+    if not name or len(name) > 128 or name.lower() == 'general':
+        return False
+    if any(ord(c) < 32 or c in '#`"\'<>' for c in name):
+        return False
+    return not (name[:1] in 'tT' and re.fullmatch(r'[+-]?\d+', name[1:] or 'x'))
 
 
-def resolve_destinations(profile, sessions):
-    """Decide once which session, if any, owns each destination.
+def thread_selector(selector):
+    match = re.fullmatch(r'[tT]([+-]?\d+)', selector)
+    return int(match.group(1)) if match else None
 
-    Exclusions from every source apply to every source and alias (title,
-    selector, conversation key), and an excluded session excludes every
-    session that shares a destination with it. When one destination is
-    reachable through more than one active session (the Gateway's topic and
-    the new-core conversation that replaced it), the engine flag decides; if
-    it does not, every session of that destination is deferred, so nothing is
-    budgeted, asked or recorded twice.
+
+class Destinations:
+    """Which conversation a selector reaches, following the receiving Gateway's rules.
+
+    The Gateway (DaimonApp app/session_requests.rs `selected`, interaction.rs
+    `resolve`, store/creation.rs `interaction_select`) strips '/self#' or '#',
+    reads 'general' as the entry conversation, 'tN'/'TN' as the configured
+    target topic N, then configured target names (without case), and only when
+    none matched and the selector may be a title, whole titles. The profile's
+    optional `destinations` block describes that Gateway: its chat, its general
+    topic and its configured targets. With `discover_owned_sessions` (the
+    default), inventoried sessions of that chat are also targets, as Gateway
+    discovers its owned sessions. A selector resolves to exactly one
+    conversation key ('chat:thread'), or it is unresolved or ambiguous.
     """
-    excluded_names, excluded_ids = set(), set()
+
+    def __init__(self, profile, sessions):
+        cfg = profile.get('destinations') or {}
+        self.chat = str(cfg['chat']) if cfg.get('chat') is not None else None
+        self.general = cfg.get('general')
+        self.targets = {int(t['thread']): str(t.get('name', '')) for t in cfg.get('targets', [])}
+        self.discover = bool(cfg.get('discover_owned_sessions', True))
+        self.titles = {}
+        for session in sessions:
+            key = session.get('conversation')
+            if key and self.selectable(key):
+                self.titles.setdefault(norm(session['title']), set()).add(key)
+
+    def key(self, thread):
+        return f'{self.chat}:{thread}' if self.chat is not None else None
+
+    def selectable(self, key):
+        """A conversation the Gateway offers as a target."""
+        if self.chat is None:
+            return self.discover
+        chat, _, thread = key.partition(':')
+        if chat != self.chat or not re.fullmatch(r'-?\d+', thread):
+            return False
+        return int(thread) in self.targets or self.discover
+
+    def resolve(self, selector):
+        selector = str(selector)
+        if selector.startswith('/self#'):
+            selector = selector[len('/self#'):]
+        elif selector.startswith('#'):
+            selector = selector[1:]
+        if selector == 'general':
+            return {self.key(self.general)} if self.chat is not None and self.general is not None else set()
+        thread = thread_selector(selector)
+        if thread is not None:
+            key = self.key(thread)
+            return {key} if key and self.selectable(key) else set()
+        named = {self.key(t) for t, name in self.targets.items() if name.lower() == selector.lower()}
+        if named or not selectable_whole_title(norm(selector)):
+            return named
+        return set(self.titles.get(norm(selector), set()))
+
+
+def core_conversation_of(key):
+    """'core:<entry>:<chat:thread>~<n>' carries its conversation key."""
+    match = re.fullmatch(r'core:[A-Za-z0-9_.-]+:(.+)~\d+', str(key))
+    return match.group(1) if match else None
+
+
+def load_known(profile):
+    path = Path(profile['state_dir']) / 'destinations.json'
+    if not path.exists():
+        return dict(schema=KNOWN_SCHEMA, keys={}, flag_stores=[])
+    value = json.loads(path.read_text())
+    if value.get('schema') != KNOWN_SCHEMA:
+        raise ValueError('unsupported destinations schema')
+    return value
+
+
+def flag_owner(stores, key, cache, notes):
+    """The engine serving a conversation in any known engine flag store; None when unknown."""
+    if key in cache:
+        return cache[key]
+    owner = None
+    for store in stores:
+        path = Path(store)
+        try:
+            if not path.exists():
+                continue
+            with closing(open_core_readonly(path)) as con:
+                row = con.execute('SELECT engine FROM owners WHERE conversation=?', (key,)).fetchone()
+        except (ValueError, sqlite3.Error) as error:
+            note = f'engine flag store {path} unreadable ({error}); ownership unknown'
+            if note not in notes:
+                notes.append(note)
+            continue
+        if row:
+            owner = row[0]
+            break
+    cache[key] = owner
+    return owner
+
+
+def resolve_destinations(profile, sessions, notes=None, known=None):
+    """Decide once, before budgeting, which session (if any) may be asked for each conversation.
+
+    Each session's selector is resolved with the receiving Gateway's rules to
+    one conversation key. Unresolved, ambiguous or conflicting selectors (one
+    that reaches another conversation) are deferred. Exclusions from every
+    source, resolved the same way, apply to that key across sources; an
+    arbiter exclusion seen earlier is kept while its entry is unreadable. The
+    engine flag decides ownership even for a single candidate: a Gateway
+    session of a conversation the new core serves, or a core session of one
+    the old engine serves, is never asked, and a conversation known to both
+    engines whose owner cannot be read is deferred.
+    """
+    notes = [] if notes is None else notes
+    known = known or dict(keys={}, flag_stores=[])
+    sessions.extend(shadow_sessions(profile, sessions, known))
+    places = Destinations(profile, sessions)
+    for session in sessions:
+        if not session.get('selector'):
+            # A Gateway topic is addressed as 'general' or by its stable tN selector when it is a
+            # configured target; otherwise by its whole title.
+            chat, _, thread = str(session.get('conversation')).partition(':')
+            stable = (chat == places.chat and re.fullmatch(r'-?\d+', thread) and int(thread) in places.targets)
+            if places.general is not None and session.get('conversation') == places.key(places.general):
+                session['selector'] = 'general'
+            else:
+                session['selector'] = f't{thread}' if stable else session['title']
+    excluded_names, excluded_ids, stores = set(), set(), list(known.get('flag_stores', []))
     for cfg in inventory_sources(profile):
         excluded_names |= {norm(t) for t in cfg.get('exclude_titles', [])}
         if cfg.get('sleep_topic') is not None:
             excluded_names.add(norm(cfg['sleep_topic']))
         excluded_ids |= {str(i) for i in cfg.get('exclude_session_ids', [])}
+        if cfg.get('flag_store'):
+            stores.append(cfg['flag_store'])
+    stores += [s['flag_store'] for s in sessions if s.get('flag_store')]
+    stores = list(dict.fromkeys(stores))
+    excluded_keys = {k for k, v in known.get('keys', {}).items() if v.get('arbiter')}
+    for name in excluded_names:
+        excluded_keys |= places.resolve(name)
     for session in sessions:
         ids = {str(session['id']), str(session.get('core_session')), str(session.get('conversation'))}
-        if ({n for kind, n in aliases(session) if kind == 'name'} & excluded_names) or (ids & excluded_ids):
+        if session['excluded'] or norm(session['title']) in excluded_names or ids & excluded_ids:
             session['excluded'] = True
-    # Group sessions that share any alias (union-find over alias keys).
-    parent = list(range(len(sessions)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    owner_of = {}
-    for index, session in enumerate(sessions):
-        for alias in aliases(session):
-            if alias in owner_of:
-                parent[find(index)] = find(owner_of[alias])
-            else:
-                owner_of[alias] = index
-    groups = {}
-    for index, session in enumerate(sessions):
-        groups.setdefault(find(index), []).append(session)
-    for group in groups.values():
-        excluded = [s for s in group if s['excluded']]
-        for session in group:
-            session['blocked'] = None
-            if session['excluded']:
-                session['blocked'] = EXCLUDED
-            elif excluded:
-                session['blocked'] = f"{EXCLUDED}: same destination as {excluded[0]['title']} ({excluded[0]['source']})"
-            elif session.get('inactive_reason'):
-                session['blocked'] = session['inactive_reason']
-        active = [s for s in group if s['blocked'] is None]
-        engines = {s['engine'] for s in active if s.get('engine')}
-        if len(engines) == 1 and len(active) > 1:
-            engine = engines.pop()
-            for session in active:
-                if (session['source'] == 'gateway') == (engine == 'new'):
-                    session['blocked'] = f'served by the {"new core" if engine == "new" else "old engine"} (engine flag)'
-            active = [s for s in active if s['blocked'] is None]
-        sources = {s['source'] for s in active}
-        if len(active) > 1 and (len(sources) > 1 or sum(s['source'] != 'gateway' for s in active) > 1):
-            names = ', '.join(f"{s['title']} ({s['source']})" for s in active)
-            for session in active:
-                session['blocked'] = (f'deferred: ambiguous destination ({names}); exclude the inactive '
-                                      'one with exclude_session_ids or record its engine flag')
+            if session.get('conversation'):
+                excluded_keys.add(session['conversation'])
+    # A conversation the Gateway still lists that the core serves now, or served before, has moved.
+    gateway_keys = {s['conversation'] for s in sessions if s['source'] == 'gateway'}
+    core_keys = {s['conversation'] for s in sessions if s['source'] != 'gateway' and s.get('conversation')}
+    core_keys |= {k for k, v in known.get('keys', {}).items() if v.get('core')}
+    moved = gateway_keys & core_keys
+    cache = {}
+    for session in sessions:
+        session['blocked'], session['destination'] = None, None
+        reached = places.resolve(session['selector'])
+        own = session.get('conversation')
+        if session['excluded'] or own in excluded_keys or reached & excluded_keys:
+            session['blocked'] = EXCLUDED
+        elif session.get('inactive_reason'):
+            session['blocked'] = session['inactive_reason']
+        elif not reached:
+            session['blocked'] = f"deferred: selector {session['selector']!r} does not resolve at the receiving Gateway"
+        elif len(reached) > 1:
+            session['blocked'] = (f"deferred: selector {session['selector']!r} is ambiguous at the receiving "
+                                  f"Gateway ({', '.join(sorted(reached))})")
+        elif own is not None and reached != {own}:
+            session['blocked'] = (f"deferred: selector {session['selector']!r} reaches {next(iter(reached))}, "
+                                  f'not this conversation ({own})')
+        if session['blocked']:
+            continue
+        session['destination'] = destination = next(iter(reached))
+        owner = flag_owner(stores, destination, cache, notes)
+        gateway = session['source'] == 'gateway'
+        if owner is not None and (owner == 'new') == gateway:
+            session['blocked'] = f'served by the {"new core" if owner == "new" else "old engine"} (engine flag)'
+        elif owner is None and destination in moved:
+            session['blocked'] = ('deferred: the conversation is known to both engines and its engine flag '
+                                  'cannot be read')
+    active = {}
+    for session in sessions:
+        if not session['blocked']:
+            active.setdefault(session['destination'], []).append(session)
+    for destination, group in active.items():
+        if len(group) > 1:
+            names = ', '.join(f"{s['title']} ({s['source']})" for s in group)
+            for session in group:
+                session['blocked'] = f'deferred: {destination} is reached by more than one session ({names})'
     return sessions
+
+
+def shadow_sessions(profile, sessions, known):
+    """Placeholders for registered conversations whose entry could not be read tonight.
+
+    They are never asked; they keep the conversation's key, its arbiter
+    exclusion and its 'moved to the core' status in force for every source.
+    """
+    present = {s['conversation'] for s in sessions if s.get('conversation') and s['source'] != 'gateway'}
+    names = {entry_name(spec) for cfg in inventory_sources(profile) if cfg['kind'] == 'core-entries'
+             for spec in cfg['entries']}
+    shadows = []
+    for key, info in known.get('keys', {}).items():
+        if key in present or not set(info.get('core', [])) & names:
+            continue
+        shadows.append(dict(
+            id=f'unread:{key}', title=info.get('title') or key, source=info['core'][0], selector=key,
+            conversation=key, shadow=True, busy=False, excluded=bool(info.get('arbiter')),
+            inactive_reason='entry unreadable tonight; its conversation is held', turns=[]))
+    return shadows
+
+
+def remember(profile, sessions, known):
+    """Record what tonight's readable entries say about their conversations."""
+    keys = known.setdefault('keys', {})
+    for session in sessions:
+        key = session.get('conversation')
+        if session['source'] == 'gateway' or session.get('shadow') or not key:
+            continue
+        info = keys.setdefault(key, {})
+        info['core'] = sorted(set(info.get('core', [])) | {session['source']})
+        info['title'] = session['title']
+        info['arbiter'] = bool(session.get('arbiter'))
+        if session.get('flag_store') and session['flag_store'] not in known.setdefault('flag_stores', []):
+            known['flag_stores'].append(session['flag_store'])
+    checkpoint(Path(profile['state_dir']) / 'destinations.json', dict(known, schema=KNOWN_SCHEMA))
+
+
+def outstanding(cursors, sessions, notes):
+    """Pending requests by conversation, across every source and session key."""
+    own = {str(s['id']): s.get('destination') or s.get('conversation') for s in sessions}
+    by_destination = {}
+    for key, entry in cursors.items():
+        pending = entry.get('pending_request')
+        if not pending:
+            continue
+        destination = pending.get('destination') or own.get(key) or core_conversation_of(key)
+        if destination is None:
+            notes.append(f"pending request {pending['request_id'][:8]} of session {key} cannot be mapped to a "
+                         'conversation; answer or expire it')
+            continue
+        by_destination.setdefault(destination, []).append((key, pending))
+    return by_destination
 
 
 def transcript_roots(cfg, spec, entry, harness):
@@ -493,13 +688,20 @@ def plan(profile, *, now=None):
     quota = quota_state(profile)
     candidates, skipped = [], []
     sessions, notes = collect(profile)
+    known = load_known(profile)
     sources = {}
     for session in sessions:
+        if session.get('shadow'):
+            continue
         summary = sources.setdefault(session['source'], dict(sessions=0, completed_turns=0))
         summary['sessions'] += 1
         summary['completed_turns'] += len(session['turns'])
-    resolve_destinations(profile, sessions)
+    resolve_destinations(profile, sessions, notes, known)
+    remember(profile, sessions, known)
+    waiting = outstanding(cursors, sessions, notes)
     for session in sessions:
+        if session.get('shadow'):
+            continue
         cursor = cursors.get(str(session['id']), {})
         since_turn = cursor.get('through_turn', 0)
         delta = [t for t in session['turns'] if t[0] > since_turn]
@@ -527,12 +729,19 @@ def plan(profile, *, now=None):
             skipped.append(dict(record, reason=f"{already}; waiting for its answer "
                                                f"(request {pending['request_id'][:8]}, expire to ask again)"))
             continue
+        # A conversation is asked once at a time, whichever source or session key asked it before.
+        elsewhere = [(k, p) for k, p in waiting.get(session['destination'], []) if k != str(session['id'])]
+        if elsewhere:
+            key, other = elsewhere[0]
+            skipped.append(dict(record, reason=f"request {other['request_id'][:8]} of session {key} is still "
+                                               'pending for this conversation; answer or expire it first'))
+            continue
         since = cursor.get('through_at') or lookback.replace(microsecond=0).isoformat()
         through_turn, through_at = delta[-1]
         candidates.append(dict(
-            record, busy_now=session['busy'], new_turns=len(delta),
+            record, destination=session['destination'], busy_now=session['busy'], new_turns=len(delta),
             since_turn=since_turn, since=since, through_turn=through_turn, through_at=through_at,
-            request_id=request_id(profile['being'], session['id'], through_turn)))
+            request_id=request_id(profile['being'], session['id'], through_turn, cursor.get('renewals', 0))))
     # Most new activity first; the per-night cap bounds model use and quota.
     # Gateway sessions keep their numeric order; core sessions (string keys) follow.
     candidates.sort(key=lambda c: (-c['new_turns'], isinstance(c['session_id'], str), c['session_id']))
@@ -556,7 +765,10 @@ def plan(profile, *, now=None):
         state = load_cursors(cursor_path)
         for item in selected:
             entry = state['sessions'].setdefault(str(item['session_id']), {})
-            entry['pending_request'] = dict(request_id=item['request_id'],
+            # The request keeps its own range and conversation, so its answer's provenance never
+            # depends on later cursor moves and other sources can see it is outstanding.
+            entry['pending_request'] = dict(request_id=item['request_id'], destination=item['destination'],
+                                            since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
                                             through_at=item['through_at'], planned_at=now.isoformat())
         checkpoint(cursor_path, state)
@@ -573,22 +785,28 @@ def revalidate(profile, planned):
     Withheld requests keep their pending cursor, so an answer that does
     arrive can still be ingested.
     """
-    sessions, _ = collect(profile)
-    active = {str(s['id']): s for s in resolve_destinations(profile, sessions) if not s['blocked']}
+    sessions, notes = collect(profile)
+    resolve_destinations(profile, sessions, notes, load_known(profile))
+    active = {str(s['id']): s for s in sessions if not s['blocked']}
     blocked = {str(s['id']): s['blocked'] for s in sessions if s['blocked']}
-    pending = {}
-    if profile['mode'] == 'live':
-        cursors = load_cursors(state_paths(profile)[1])['sessions']
-        pending = {k: (v.get('pending_request') or {}).get('request_id') for k, v in cursors.items()}
+    cursors = load_cursors(state_paths(profile)[1])['sessions']
+    pending = {k: (v.get('pending_request') or {}).get('request_id') for k, v in cursors.items()}
+    waiting = outstanding(cursors, sessions, notes)
     valid, withheld = [], []
     for item in planned['requests']:
         key = str(item['session_id'])
         session = active.get(key)
         selector = str(item.get('selector') or item['title'])
+        others = [k for k, p in waiting.get(item.get('destination') or (session or {}).get('destination'), [])
+                  if k != key]
         if session is None:
             reason = blocked.get(key) or 'no longer a session of this profile'
-        elif str(session.get('selector') or session['title']) != selector:
-            reason = f"selector changed to {session.get('selector') or session['title']!r}"
+        elif session['selector'] != selector:
+            reason = f"selector changed to {session['selector']!r}"
+        elif item.get('destination') and session['destination'] != item['destination']:
+            reason = f"selector now reaches {session['destination']}, not {item['destination']}"
+        elif others:
+            reason = f'session {others[0]} has a pending request for this conversation'
         elif profile['mode'] == 'live' and pending.get(key) != item['request_id']:
             reason = 'no longer the pending request of this session'
         else:
@@ -677,7 +895,8 @@ def ingest(profile, request, raw_answer, *, now=None):
     key, entry, pending = owner
     items = parse_answer(raw_answer)
     record = dict(schema=ANSWER_SCHEMA, being=profile['being'], session_id=int(key) if key.isdigit() else key,
-                  request_id=request, since_turn=entry.get('through_turn', 0),
+                  # The request's own range; older records without one fall back to the cursor.
+                  request_id=request, since_turn=pending.get('since_turn', entry.get('through_turn', 0)),
                   through_turn=pending['through_turn'], through_at=pending['through_at'],
                   answered_at=now.isoformat(), items=items,
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
@@ -692,10 +911,10 @@ def ingest(profile, request, raw_answer, *, now=None):
     entry.update(last_request=request, last_answered_at=now.isoformat())
     if entry.get('pending_request', {}).get('request_id') == request:
         entry.pop('pending_request')
-    else:
-        entry['expired_requests'] = [old for old in entry['expired_requests'] if old['request_id'] != request]
-        if not entry['expired_requests']:
-            entry.pop('expired_requests')
+    # The matching expired record is resolved too (older states could hold both under one ID).
+    entry['expired_requests'] = [old for old in entry.get('expired_requests', []) if old['request_id'] != request]
+    if not entry['expired_requests']:
+        entry.pop('expired_requests')
     checkpoint(cursor_path, state)
     return record
 
@@ -712,6 +931,8 @@ def expire(profile, request, *, now=None):
         pending = entry.get('pending_request')
         if pending and pending.get('request_id') == request:
             entry.setdefault('expired_requests', []).append(dict(entry.pop('pending_request'), expired_at=now.isoformat()))
+            # The renewed question gets a distinct ID, stable through ordinary replans.
+            entry['renewals'] = entry.get('renewals', 0) + 1
             checkpoint(cursor_path, state)
             return pending
     raise ValueError('no pending harvest request with that ID')

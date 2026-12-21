@@ -38,24 +38,24 @@ def profile(tmp_path):
 def test_plan_selects_owned_deltas_and_explains_every_skip(profile):
     plan = harvest.plan(profile, now=NOW)
     asked = {r['title']: r for r in plan['requests']}
-    assert set(asked) == {'General', 'Refactor'}
-    assert asked['General']['new_turns'] == 2  # the failed turn is not learning evidence
+    assert set(asked) == {'Studio', 'Refactor'}
+    assert asked['Studio']['new_turns'] == 2  # the failed turn is not learning evidence
     assert asked['Refactor']['busy_now'] is True  # still planned; the Gateway hold waits for idle
-    assert asked['General']['since'] == '2026-11-28T07:00:00+00:00'  # first harvest: last 7 days only
+    assert asked['Studio']['since'] == '2026-11-28T07:00:00+00:00'  # first harvest: last 7 days only
     reasons = {s['title']: s['reason'] for s in plan['skipped']}
     assert 'excluded' in reasons['SabioGPT'] and 'excluded' in reasons['Sueño']
     assert 'only 1 new turn' in reasons['Lonely']
     assert 'Quiet' not in reasons  # no activity, nothing to say
     report = (Path(profile['state_dir']) / 'nights' / '2026-12-05' / 'report.md').read_text()
-    assert 'General' in report and 'held until idle' in report and 'tribal knowledge' in report
+    assert 'Studio' in report and 'held until idle' in report and 'tribal knowledge' in report
 
 
 def test_same_delta_is_asked_once_and_new_activity_gets_a_new_request(profile):
     first = harvest.plan(profile, now=NOW)
-    general = next(r for r in first['requests'] if r['title'] == 'General')
+    general = next(r for r in first['requests'] if r['title'] == 'Studio')
     again = harvest.plan(profile, now=NOW)
-    assert 'General' not in {r['title'] for r in again['requests']}
-    assert any(s['title'] == 'General' and 'already asked' in s['reason'] for s in again['skipped'])
+    assert 'Studio' not in {r['title'] for r in again['requests']}
+    assert any(s['title'] == 'Studio' and 'already asked' in s['reason'] for s in again['skipped'])
     assert general['request_id'] == harvest.request_id('fixture-being', 1, 11)
 
     harvest.ingest(profile, general['request_id'], (FIXTURES / 'answer-general.md').read_text(), now=NOW)
@@ -64,7 +64,7 @@ def test_same_delta_is_asked_once_and_new_activity_gets_a_new_request(profile):
             (13, 1, 'completed', None, '2026-12-05T05:00:00+00:00'),
             (14, 1, 'completed', None, '2026-12-05T06:00:00+00:00')])
     later = harvest.plan(profile, now=NOW + dt.timedelta(days=1))
-    follow_up = next(r for r in later['requests'] if r['title'] == 'General')
+    follow_up = next(r for r in later['requests'] if r['title'] == 'Studio')
     assert follow_up['since_turn'] == 11 and follow_up['new_turns'] == 2
     assert follow_up['request_id'] != general['request_id']
     assert follow_up['since'].startswith('2026-12-04T11:02')
@@ -78,7 +78,7 @@ def test_first_harvest_only_covers_the_recent_lookback(profile):
             (2, 3, 'completed', None, '2026-10-02T10:00:00+00:00')])
     plan = harvest.plan(profile, now=NOW)
     assert 'Quiet' not in {r['title'] for r in plan['requests']}
-    assert {r['title']: r['new_turns'] for r in plan['requests']}['General'] == 2
+    assert {r['title']: r['new_turns'] for r in plan['requests']}['Studio'] == 2
 
 
 def test_dry_run_never_records_a_pending_request(profile):
@@ -128,7 +128,7 @@ def test_inventory_must_be_the_owners_own_store(profile, tmp_path):
 
 def test_answers_route_with_provenance_and_withhold_secrets(profile):
     plan = harvest.plan(profile, now=NOW)
-    general = next(r for r in plan['requests'] if r['title'] == 'General')
+    general = next(r for r in plan['requests'] if r['title'] == 'Studio')
     refactor = next(r for r in plan['requests'] if r['title'] == 'Refactor')
     record = harvest.ingest(profile, general['request_id'], (FIXTURES / 'answer-general.md').read_text(), now=NOW)
     assert len(record['items']) == 5 and record['items'][4]['secret_withheld']
@@ -152,7 +152,7 @@ def test_answers_route_with_provenance_and_withhold_secrets(profile):
 
 def test_apply_performs_each_effect_once(profile):
     plan = harvest.plan(profile, now=NOW)
-    general = next(r for r in plan['requests'] if r['title'] == 'General')
+    general = next(r for r in plan['requests'] if r['title'] == 'Studio')
     harvest.ingest(profile, general['request_id'], (FIXTURES / 'answer-general.md').read_text(), now=NOW)
     calls = []
     effects = harvest.consolidate(profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
@@ -169,7 +169,7 @@ def test_apply_performs_each_effect_once(profile):
 
 def test_malformed_answers_are_rejected_before_any_cursor_moves(profile):
     plan = harvest.plan(profile, now=NOW)
-    general = next(r for r in plan['requests'] if r['title'] == 'General')
+    general = next(r for r in plan['requests'] if r['title'] == 'Studio')
     for raw in ('I learned a lot.',
                 '<harvest>{"items":[{"kind":"gossip","text":"x","destination":"dmk"}]}</harvest>',
                 '<harvest>{"items":[{"kind":"practice","text":"x","destination":"skill_change"}]}</harvest>'):
@@ -237,7 +237,7 @@ def core_profile(profile, tmp_path):
 def test_core_entries_join_the_gateway_store_in_one_plan(core_profile, tmp_path):
     plan = harvest.plan(core_profile, now=NOW)
     asked = {r['title']: r for r in plan['requests']}
-    assert [r['title'] for r in plan['requests']] == ['Refactor', 'CoreCodex', 'General', 'CoreClaude']
+    assert [r['title'] for r in plan['requests']] == ['Refactor', 'CoreCodex', 'Studio', 'CoreClaude']
     claude = asked['CoreClaude']
     # Refused, interrupted and running turns are not evidence; the continuation is.
     assert claude['session_id'] == 'core:coreclaude:100:1~2' and claude['new_turns'] == 2
@@ -258,7 +258,7 @@ def test_core_entries_join_the_gateway_store_in_one_plan(core_profile, tmp_path)
     report = (Path(core_profile['state_dir']) / 'nights' / '2026-12-05' / 'report.md').read_text()
     assert '## Sources' in report and 'integradora: no entry' in report and 'CoreCodex' in report
     calls = harvest.controller_calls(core_profile, plan, parent_instruction='instr-1', now=NOW)
-    assert {c['arguments']['selector'] for c in calls} == {'Refactor', 'General', 'CoreCodex', 'CoreClaude'}
+    assert {c['arguments']['selector'] for c in calls} == {'Refactor', 'Studio', 'CoreCodex', 'CoreClaude'}
 
 
 def test_core_session_cursor_advances_and_the_same_delta_is_asked_once(core_profile):
@@ -386,7 +386,7 @@ def test_gateway_topic_and_core_conversation_are_one_destination(core_profile):
     assert 'CoreCodex' not in asked_titles(plan)  # never two requests to one conversation
     deferred = [s for s in plan['skipped'] if s['title'] == 'CoreCodex']
     assert {s['source'] for s in deferred} == {'gateway', 'corecodex'}
-    assert all('ambiguous destination' in s['reason'] for s in deferred)
+    assert all(s['reason'].startswith('deferred') for s in deferred)  # owner unknown: neither is asked
 
 
 def test_engine_flag_decides_the_active_destination(core_profile, tmp_path):
@@ -494,7 +494,7 @@ def test_rollback_to_gateway_only_withholds_saved_core_calls(core_profile):
     codex = next(r for r in planned['requests'] if r['title'] == 'CoreCodex')
     core_profile['inventory'] = core_profile['inventory'][0]  # the original single-store profile
     calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW)
-    assert {c['arguments']['selector'] for c in calls} == {'Refactor', 'General'}
+    assert {c['arguments']['selector'] for c in calls} == {'Refactor', 'Studio'}
     withheld = []
     harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW, withheld=withheld)
     assert {w['title'] for w in withheld} == {'CoreCodex', 'CoreClaude'}
@@ -504,10 +504,199 @@ def test_rollback_to_gateway_only_withholds_saved_core_calls(core_profile):
 def test_emission_revalidates_exclusions_and_pending_requests(core_profile):
     planned = harvest.plan(core_profile, now=NOW)
     core_profile['inventory'][1]['exclude_titles'].append('CoreClaude')
-    general = next(r for r in planned['requests'] if r['title'] == 'General')
+    general = next(r for r in planned['requests'] if r['title'] == 'Studio')
     harvest.expire(core_profile, general['request_id'], now=NOW)
     withheld = []
     calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW, withheld=withheld)
     assert {c['arguments']['selector'] for c in calls} == {'Refactor', 'CoreCodex'}
     reasons = {w['title']: w['reason'] for w in withheld}
-    assert 'excluded' in reasons['CoreClaude'] and 'pending request' in reasons['General']
+    assert 'excluded' in reasons['CoreClaude'] and 'pending request' in reasons['Studio']
+
+
+# Review round 2 on #137 (SabioAstra, sabioastra-dmk-137-r2.md): each test reproduces one case.
+
+def set_flag(path, owners):
+    with closing(sqlite3.connect(path)) as con:
+        con.execute('DELETE FROM owners')
+        con.executemany('INSERT INTO owners VALUES (?,?,0,0,0)', owners)
+        con.commit()
+
+
+def point_flag_store(tmp_path, entry, flags):
+    entry_path = tmp_path / 'state' / f'daimon-{entry}' / 'entry.json'
+    entry_path.write_text(json.dumps(dict(json.loads(entry_path.read_text()), flag_store=str(flags))))
+
+
+def cursor_sessions(profile):
+    return harvest.load_cursors(Path(profile['state_dir']) / 'cursors.json')['sessions']
+
+
+@pytest.mark.parametrize('selector', ['#Sueño', '/self#Sueño', '#sueño'])
+def test_prefixed_selectors_cannot_reach_the_sleep_conversation(core_profile, selector):
+    planned = harvest.plan(core_profile, now=NOW)
+    core_profile['inventory'][1]['entries'][1]['selector'] = selector
+    withheld = []
+    calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW, withheld=withheld)
+    assert all(c['arguments']['selector'] != selector for c in calls)
+    assert any(w['title'] == 'CoreCodex' for w in withheld)
+    fresh = harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))
+    assert 'CoreCodex' not in asked_titles(fresh)
+    assert any(s['title'] == 'CoreCodex' and 'excluded' in s['reason'] for s in fresh['skipped'])
+
+
+def test_thread_selector_reaching_an_excluded_target_is_excluded(core_profile):
+    add_gateway_alias(core_profile, title='GatewayCodex')
+    core_profile['destinations'] = dict(chat='0', targets=[dict(thread=4, name='Arbiter')])
+    core_profile['inventory'][1]['entries'][1]['selector'] = 'T4'
+    plan = harvest.plan(core_profile, now=NOW)
+    assert all(r.get('selector') != 'T4' for r in plan['requests'])
+    assert any(s['title'] == 'CoreCodex' and 'excluded' in s['reason'] for s in plan['skipped'])
+    assert 't4' not in {r.get('selector') for r in plan['requests']}  # SabioGPT, thread 4, stays excluded
+
+
+def test_two_gateway_sessions_with_one_title_are_ambiguous(profile):
+    with closing(sqlite3.connect(profile['inventory']['database'])) as con:
+        con.execute("INSERT INTO sessions VALUES (8, 'Refactor', 0)")
+        con.executemany('INSERT INTO turns VALUES (?,?,?,?,?)', [
+            (80, 8, 'completed', None, '2026-12-04T15:00:00+00:00'),
+            (81, 8, 'completed', None, '2026-12-04T16:00:00+00:00')])
+        con.commit()
+    plan = harvest.plan(profile, now=NOW)
+    assert 'Refactor' not in asked_titles(plan)
+    assert sum('ambiguous' in s['reason'] for s in plan['skipped'] if s['title'] == 'Refactor') == 2
+    assert asked_titles(plan) == ['Studio']
+
+
+def test_general_alias_and_configured_names_resolve_before_titles(core_profile):
+    core_profile['destinations'] = dict(chat='100', general=1, targets=[dict(thread=2, name='CoreClaude')])
+    entries = core_profile['inventory'][1]['entries']
+    entries[0]['selector'] = 'general'  # CoreClaude is 100:1, the configured general conversation
+    plan = harvest.plan(core_profile, now=NOW)
+    asked = {r['title']: r for r in plan['requests']}
+    assert asked['CoreClaude'].get('destination') == '100:1' and asked['CoreClaude']['selector'] == 'general'
+    # CoreCodex's whole title is fine, but the configured name 'CoreClaude' names thread 2 first.
+    entries[0]['selector'] = 'CoreClaude'
+    again = harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))
+    reasons = {s['title']: s['reason'] for s in again['skipped']}
+    assert 'CoreClaude' not in asked_titles(again) and 'reaches 100:2' in reasons['CoreClaude']
+
+
+def test_owner_change_from_old_to_new_does_not_ask_the_conversation_twice(core_profile, tmp_path):
+    add_gateway_alias(core_profile)
+    flags = make_flag_store(tmp_path / 'flag.sqlite', [('100:2', 'old')])
+    point_flag_store(tmp_path, 'corecodex', flags)
+    first = harvest.plan(core_profile, now=NOW)
+    assert [r['session_id'] for r in first['requests'] if r['title'] == 'CoreCodex'] == [7]
+    set_flag(flags, [('100:2', 'new')])
+    second = harvest.plan(core_profile, now=NOW + dt.timedelta(hours=1))
+    assert 'CoreCodex' not in asked_titles(second)
+    assert any(s['session_id'] == 'core:corecodex:100:2~1' and 'still pending for this conversation' in s['reason']
+               for s in second['skipped'])
+    pending = [k for k, v in cursor_sessions(core_profile).items() if v.get('pending_request')
+               and v['pending_request']['destination'] == '100:2']
+    assert pending == ['7']
+
+
+def test_fresh_plan_after_rollback_respects_the_pending_core_request(core_profile, tmp_path):
+    add_gateway_alias(core_profile)
+    flags = make_flag_store(tmp_path / 'flag.sqlite', [('100:2', 'new')])
+    point_flag_store(tmp_path, 'corecodex', flags)
+    planned = harvest.plan(core_profile, now=NOW)
+    assert [r['session_id'] for r in planned['requests'] if r['title'] == 'CoreCodex'] == ['core:corecodex:100:2~1']
+    core_profile['inventory'] = core_profile['inventory'][0]  # rollback: Gateway store alone
+    calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW)
+    assert 'CoreCodex' not in {c['arguments']['selector'] for c in calls}
+    fresh = harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))
+    assert 'CoreCodex' not in asked_titles(fresh)
+    gateway_alias = next(s for s in fresh['skipped'] if s['session_id'] == 7)
+    assert 'pending' in gateway_alias['reason'] or 'engine flag' in gateway_alias['reason']
+
+
+def test_contrary_owner_blocks_a_single_core_candidate(core_profile, tmp_path):
+    flags = make_flag_store(tmp_path / 'flag.sqlite', [('100:2', 'new')])
+    point_flag_store(tmp_path, 'corecodex', flags)
+    planned = harvest.plan(core_profile, now=NOW)
+    assert 'CoreCodex' in asked_titles(planned)
+    set_flag(flags, [('100:2', 'old')])
+    withheld = []
+    calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW, withheld=withheld)
+    assert 'CoreCodex' not in {c['arguments']['selector'] for c in calls}
+    assert any(w['title'] == 'CoreCodex' and 'old engine' in w['reason'] for w in withheld)
+    core_profile['mode'] = 'dry-run'
+    fresh = harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))
+    assert any(s['title'] == 'CoreCodex' and 'served by the old engine' in s['reason'] for s in fresh['skipped'])
+
+
+def make_arbiter(tmp_path, entry='corecodex'):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
+        body = json.loads(con.execute("SELECT body FROM docs WHERE kind='conversation'").fetchone()[0])
+        con.execute("UPDATE docs SET body=? WHERE kind='conversation'", (json.dumps(dict(body, arbiter=True)),))
+        con.commit()
+
+
+def break_sidecars(tmp_path, entry='corecodex'):
+    write(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite-wal', '')
+
+
+@pytest.mark.parametrize('with_flag', [True, False])
+def test_unreadable_entry_keeps_its_conversation_held(core_profile, tmp_path, with_flag):
+    add_gateway_alias(core_profile)
+    make_arbiter(tmp_path)
+    if with_flag:
+        point_flag_store(tmp_path, 'corecodex', make_flag_store(tmp_path / 'flag.sqlite', [('100:2', 'new')]))
+    first = harvest.plan(core_profile, now=NOW)
+    assert 'CoreCodex' not in asked_titles(first)
+    break_sidecars(tmp_path)
+    second = harvest.plan(core_profile, now=NOW + dt.timedelta(hours=1))
+    assert any(n.startswith('corecodex: unreadable') for n in second['notes'])
+    assert 'CoreCodex' not in asked_titles(second)  # not through Gateway session 7 either
+    assert any(s['session_id'] == 7 for s in second['skipped'])
+
+
+def test_legacy_pending_record_is_reconciled_across_sources(core_profile, tmp_path):
+    add_gateway_alias(core_profile)
+    point_flag_store(tmp_path, 'corecodex', make_flag_store(tmp_path / 'flag.sqlite', [('100:2', 'new')]))
+    state = Path(core_profile['state_dir'])
+    state.mkdir(parents=True)
+    legacy = dict(request_id='legacy-0000-request', through_turn=71, through_at='2026-12-04T08:30:00+00:00',
+                  planned_at='2026-12-04T09:00:00+00:00')  # v3.9 record: no destination, no range
+    (state / 'cursors.json').write_text(json.dumps(dict(schema=harvest.CURSOR_SCHEMA, sessions={
+        '7': dict(pending_request=legacy), '99': dict(pending_request=dict(legacy, request_id='orphan-00-request'))})))
+    plan = harvest.plan(core_profile, now=NOW)
+    assert 'CoreCodex' not in asked_titles(plan)
+    assert any(s['title'] == 'CoreCodex' and 'legacy-0' in s['reason'] for s in plan['skipped'])
+    assert any('orphan-0' in n and 'cannot be mapped' in n for n in plan['notes'])
+    assert harvest.ingest(core_profile, 'legacy-0000-request', 'nothing new', now=NOW)['since_turn'] == 0
+
+
+def test_expire_then_replan_without_new_turns_gets_a_distinct_id(core_profile):
+    first = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    harvest.expire(core_profile, first['request_id'], now=NOW)
+    second = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    assert second['request_id'] != first['request_id'] and second['through_turn'] == first['through_turn']
+    replanned = harvest.plan(core_profile, now=NOW)  # an ordinary replan keeps the renewed ID
+    assert any(s['title'] == 'CoreCodex' and second['request_id'][:8] in s['reason'] for s in replanned['skipped'])
+    harvest.ingest(core_profile, second['request_id'], 'nothing new', now=NOW)
+    harvest.ingest(core_profile, first['request_id'], 'nothing new', now=NOW)
+    cursor = cursor_sessions(core_profile)['core:corecodex:100:2~1']
+    assert 'pending_request' not in cursor and 'expired_requests' not in cursor and cursor['through_turn'] == 8
+
+
+def test_late_answer_keeps_its_own_turn_range(core_profile, tmp_path):
+    first = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    harvest.expire(core_profile, first['request_id'], now=NOW)
+    add_codex_turn(tmp_path, 9, 1796396400000)
+    second = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    newer = harvest.ingest(core_profile, second['request_id'], 'nothing new', now=NOW)
+    late = harvest.ingest(core_profile, first['request_id'], 'nothing new', now=NOW)
+    assert (newer['since_turn'], newer['through_turn']) == (0, 9)
+    assert (late['since_turn'], late['through_turn']) == (first['since_turn'], 8) == (0, 8)
+    cursor = cursor_sessions(core_profile)['core:corecodex:100:2~1']
+    assert cursor['through_turn'] == 9 and 'expired_requests' not in cursor
+
+
+def test_out_of_range_turn_time_is_a_per_entry_note(core_profile, tmp_path):
+    add_codex_turn(tmp_path, 9, 1e250)
+    plan = harvest.plan(core_profile, now=NOW)
+    assert any(n.startswith('corecodex: unreadable') and 'out of range' in n for n in plan['notes'])
+    assert 'CoreClaude' in asked_titles(plan) and 'CoreCodex' not in asked_titles(plan)
