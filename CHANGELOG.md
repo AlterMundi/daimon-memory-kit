@@ -39,6 +39,13 @@
   Expired requests keep their range, snapshotted or recovered from the night
   plan, or explicitly marked unavailable. A new request ID is never one of a
   retained expired or answered request.
+  A configured `selector` is now only a constraint: the controller call
+  carries the canonical `general` or ASCII `tN`, and a saved plan whose
+  selector is not canonical is withheld until a new plan. Topic numbers use
+  the Gateway's signed ASCII i64 grammar everywhere, exclusions included, and
+  the whole-title rule counts bytes and Unicode control characters like the
+  Gateway. A legacy pending mapping learned while `requests` revalidates is
+  persisted. A flag-store disagreement holds only that conversation.
 - `memoryctl add-text --create-only` (`create_text()`) creates a record only
   when its shelf holds no record of that title. The check, the insert and the
   read of the new record's `record_uid` and revision share one `BEGIN

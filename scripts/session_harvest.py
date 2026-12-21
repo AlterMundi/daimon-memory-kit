@@ -36,6 +36,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -365,18 +366,36 @@ def norm(name):
     return ' '.join(str(name).split()).lower()
 
 
+def parse_i64(text):
+    """Rust's `str::parse::<i64>`: an optional ASCII sign, ASCII digits only, within the i64 range.
+
+    Python's int() would also accept Unicode digits ('٢'), underscores and
+    surrounding whitespace, which the receiving Gateway reads as names.
+    """
+    if not re.fullmatch(r'[+-]?[0-9]+', text, re.ASCII):
+        return None
+    value = int(text)
+    return value if -2 ** 63 <= value < 2 ** 63 else None
+
+
+def is_control(c):
+    return unicodedata.category(c) == 'Cc'  # Rust char::is_control
+
+
 def selectable_whole_title(name):
     """The Gateway's rule (store/creation.rs): a tN shape or 'general' is never read as a title."""
-    if not name or len(name) > 128 or name.lower() == 'general':
+    if not name or len(name.encode('utf-8')) > 128:  # Rust str::len counts bytes
         return False
-    if any(ord(c) < 32 or c in '#`"\'<>' for c in name):
+    if name.isascii() and name.lower() == 'general':  # eq_ignore_ascii_case
         return False
-    return not (name[:1] in 'tT' and re.fullmatch(r'[+-]?\d+', name[1:] or 'x'))
+    if any(is_control(c) or c in '#`"\'<>' for c in name):
+        return False
+    return not (name[:1] in 'tT' and parse_i64(name[1:]) is not None)
 
 
 def thread_selector(selector):
-    match = re.fullmatch(r'[tT]([+-]?\d+)', selector)
-    return int(match.group(1)) if match else None
+    """'tN' or 'TN' with N parsed exactly as the Gateway parses it (interaction.rs `resolve`)."""
+    return parse_i64(selector[1:]) if selector[:1] in ('t', 'T') else None
 
 
 def selectable_title(name):
@@ -503,7 +522,7 @@ class Receiver:
                 (chat, topic, human), notes, 'topic catalog')
             label = row[0][0] if row and isinstance(row[0][0], str) else None
             label = label.strip() if label else None
-            if not label or len(label) > 128 or any(ord(c) < 32 for c in label):
+            if not label or len(label) > 128 or any(is_control(c) for c in label):
                 label = name
             self.labels[topic] = label
 
@@ -634,14 +653,13 @@ def resolve_destinations(profile, sessions, notes=None, known=None):
         session['blocked'], session['destination'] = None, None
         own = session.get('conversation')
         gateway = session['source'] == 'gateway'
-        configured = session.get('selector_override')
-        if configured:
-            selector = configured
-        elif receiver.configured:
-            selector = receiver.stable_selector(own)
-        else:
-            selector = session['title'] if gateway else None
-        session['selector'] = selector or session.get('selector') or session['title']
+        # What goes on the wire is only ever the canonical selector of the session's own
+        # conversation ('general' or an ASCII tN). A configured selector is a constraint: it
+        # must resolve, by the receiver's rules, to exactly that conversation.
+        canonical = (receiver.stable_selector(own) if receiver.configured
+                     else (session['title'] if gateway else None))
+        selector = session.get('selector_override') or canonical
+        session['selector'] = canonical or selector or session['title']
         reached = receiver.resolve(selector) if selector else set()
         if session['excluded'] or own in excluded_keys or reached & excluded_keys:
             session['blocked'] = EXCLUDED
@@ -658,6 +676,8 @@ def resolve_destinations(profile, sessions, notes=None, known=None):
                                   f"Gateway ({', '.join(sorted(reached))})")
         elif reached != {own}:
             session['blocked'] = f'deferred: selector {selector!r} reaches {next(iter(reached))}, not {own}'
+        elif canonical is None or receiver.resolve(canonical) != {own}:
+            session['blocked'] = f'deferred: no selector that reaches only {own} at the receiving Gateway'
         if session['blocked']:
             continue
         session['destination'] = destination = own
@@ -963,6 +983,7 @@ def revalidate(profile, planned):
     cursors = load_cursors(state_paths(profile)[1])['sessions']
     pending = {k: (v.get('pending_request') or {}).get('request_id') for k, v in cursors.items()}
     waiting, _ = outstanding(cursors, sessions, notes, known)
+    remember(profile, sessions, known)  # a legacy mapping learned here must outlive this call
     valid, withheld = [], []
     for item in planned['requests']:
         key = str(item['session_id'])
@@ -973,7 +994,8 @@ def revalidate(profile, planned):
         if session is None:
             reason = blocked.get(key) or 'no longer a session of this profile'
         elif session['selector'] != selector:
-            reason = f"selector changed to {session['selector']!r}"
+            reason = (f"saved selector {selector!r} is not the session's canonical selector "
+                      f"{session['selector']!r}; a new plan is required")
         elif item.get('destination') and session['destination'] != item['destination']:
             reason = f"selector now reaches {session['destination']}, not {item['destination']}"
         elif others:

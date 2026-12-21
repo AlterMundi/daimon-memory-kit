@@ -160,9 +160,10 @@ For each registered new-core entry the harvest:
   | `codex` | `$CODEX_HOME/sessions` or `~/.codex/sessions` | `<root>/YYYY/MM/DD/rollout-*-<native_session>.jsonl` |
   | `antigravity` | `<--state-dir of the adapter>/agy-sdk/app/brain` | `<root>/<native_session>/.system_generated/logs/transcript.jsonl` |
 
-The title of a core session is the entry's `conversation.name`, and it is also
-the `selector` of its controller call. Set `title` or `selector` on an entry to
-override them. The `plan` output and the night report list every source with
+The title of a core session is the entry's `conversation.name`. Set `title` on
+an entry to override it. A `selector` set on an entry is a constraint, not
+what is sent: it must resolve to the session's own conversation (below), and
+the controller call always carries the canonical selector. The `plan` output and the night report list every source with
 its session and completed-turn counts, and every note.
 
 ### One destination, decided once
@@ -193,15 +194,23 @@ any, may be asked for each conversation. The same decision is repeated when
    (`selected`, `interaction.rs` `resolve`, `interaction_select`):
    - strip `/self#` or `#`;
    - then `general`;
-   - then `tN`/`TN`;
+   - then `tN`/`TN`, where `N` is read as the Gateway reads it: a signed
+     ASCII 64-bit integer (`t+2`, `t002` and `T2` all mean topic 2; `t٢`
+     with a non-ASCII digit is not a topic number but a name);
    - then target names (without case);
    - then whole display titles. These are trimmed, with runs of whitespace
-     read as one space, and without case; a title shaped like `tN` or
-     `general` never matches.
+     read as one space, and without case. A title longer than 128 bytes, one
+     with a control character or any of ``#`"'<>``, `general` (ASCII, any
+     case), or one shaped like an ASCII `tN` never matches.
 
    The selector must reach exactly the session's own conversation, or the
-   session is held. The same rules apply again when a saved plan is
-   generated, so an enrollment added later cannot redirect a question.
+   session is held. Only the canonical selector (`general` or the ASCII
+   `tN`) goes on the wire. A configured selector is only a check that must
+   reach the same conversation. The same rules apply again when a saved plan
+   is generated, so an enrollment added later cannot redirect a question. A
+   saved plan whose selector is not the session's current canonical selector
+   (for example a plan written by an earlier version with a name selector) is
+   withheld: run `plan` again.
    Without `destinations` only the earlier Gateway-only behaviour remains: a
    Gateway topic is addressed by its title (two topics with one title are
    held), and no core conversation is asked.
@@ -217,8 +226,11 @@ any, may be asked for each conversation. The same decision is repeated when
      engine (the flag's `Owner::DEFAULT`). A core session is asked only when
      the flag gives its conversation to `new`. A Gateway session is never
      asked when the flag gives its conversation to `new`.
-   - Unavailable flag (a store missing or unreadable, or stores disagree):
-     nothing is asked.
+   - Unavailable flag, decided per conversation. A flag store that is
+     missing or unreadable cannot answer for any conversation, so every
+     conversation is held. When all stores are readable but disagree about
+     one conversation, only that conversation is held. The others are
+     decided normally.
    - No flag integration at all: Gateway topics behave as before, a core
      session is never asked, and a moved conversation is held.
    - An owned entry whose `core.sqlite` is missing or has no session yet
@@ -230,8 +242,10 @@ any, may be asked for each conversation. The same decision is repeated when
    is not asked while any session key, in any source, has a pending request
    for the same conversation. A pending request written before this version
    is mapped through its session's conversation, or through the conversation
-   in its `core:` key. The mapping is kept in `destinations.json`, so it
-   survives the source being removed. A request that cannot be mapped stays
+   in its `core:` key. The mapping is kept in `destinations.json` whenever it
+   is learned, by `plan` or by `requests` revalidating a saved plan, so it
+   survives the source being removed. The record's own cursor and turn range
+   are not changed. A request that cannot be mapped stays
    listed in the plan's `unmapped_pending` and in the notes: answer it or
    expire it.
 

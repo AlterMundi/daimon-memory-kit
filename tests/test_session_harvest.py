@@ -899,3 +899,172 @@ def test_expired_request_without_renewal_counter_is_never_reused(core_profile):
     assert codex['request_id'] != old_id
     harvest.ingest(core_profile, codex['request_id'], 'nothing new', now=NOW)
     harvest.ingest(core_profile, old_id, 'nothing new', now=NOW)  # both answers are recorded
+
+
+# Review round 4 on #137 (SabioAstra, sabioastra-dmk-137-r4.md) and the adversarial pass that followed.
+
+@pytest.mark.parametrize('spelling, thread', [
+    ('t2', 2), ('T2', 2), ('t+2', 2), ('t002', 2), ('t-0', 0), ('t9223372036854775807', 2 ** 63 - 1),
+    ('t٢', None), ('t２', None), ('t 2', None), ('t2 ', None), ('t1_0', None), ('t', None), ('t+', None),
+    ('t9223372036854775808', None), ('2', None), ('general', None)])
+def test_thread_selectors_parse_with_the_receivers_ascii_i64_grammar(spelling, thread):
+    assert harvest.thread_selector(spelling) == thread
+
+
+@pytest.mark.parametrize('title, selectable', [
+    ('Wiggle Stash', True), ('é' * 64, True), ('é' * 65, False),  # Rust str::len counts UTF-8 bytes
+    ('bad\x7fname', False), ('bad\x85name', False),  # DEL and C1 controls are char::is_control
+    ('t٢', True), ('t9223372036854775808', True), ('t2', False), ('GENERAL', False), ('ǴENERAL', True)])
+def test_whole_title_rule_matches_the_receiver(title, selectable):
+    assert harvest.selectable_whole_title(title) is selectable
+
+
+def display_title(profile, topic, title):
+    with closing(sqlite3.connect(gateway_db(profile))) as con:
+        con.execute('INSERT INTO sessions(id, session_title, busy, chat_id, thread_id) VALUES (?, ?, 0, 100, ?)',
+                    (40 + topic, title, topic))
+        con.commit()
+
+
+def test_override_is_a_constraint_and_only_the_canonical_selector_goes_on_the_wire(core_profile):
+    """Her probe: 100:2 configured as CodexAlias, displayed as CoreCodex, overridden as CoreCodex."""
+    core_profile['destinations']['targets'][1]['name'] = 'CodexAlias'
+    display_title(core_profile, 2, 'CoreCodex')
+    core_profile['inventory'][1]['entries'][1]['selector'] = 'CoreCodex'
+    planned = harvest.plan(core_profile, now=NOW)
+    codex = next(r for r in planned['requests'] if r['title'] == 'CoreCodex')
+    assert codex['selector'] == 't2'
+    calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW)
+    assert 'CoreCodex' not in {c['arguments']['selector'] for c in calls}
+    enroll(core_profile, 14, 'CoreCodex')  # the name now reaches excluded 100:14
+    withheld = []
+    calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW, withheld=withheld)
+    assert codex['request_id'] not in {c['arguments']['request_id'] for c in calls}  # stale constraint refused
+    assert any(w['title'] == 'CoreCodex' for w in withheld)
+
+
+@pytest.mark.parametrize('override', ['T2', 't+2', 't002', '#t2', '/self#T02'])
+def test_equivalent_thread_spellings_emit_the_canonical_selector(core_profile, override):
+    core_profile['inventory'][1]['entries'][1]['selector'] = override
+    codex = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    assert codex['selector'] == 't2'
+
+
+def test_unicode_digit_override_is_a_name_at_the_receiver(core_profile):
+    """Her probe: `t٢` names enrolled, excluded 100:14 at the Gateway, not thread 2."""
+    enroll(core_profile, 14, 't٢')
+    core_profile['inventory'][1]['entries'][1]['selector'] = 't٢'
+    planned = harvest.plan(core_profile, now=NOW)
+    assert 'CoreCodex' not in asked_titles(planned)
+    assert any(s['title'] == 'CoreCodex' and 'excluded' in s['reason'] for s in planned['skipped'])
+    assert all(c['arguments']['selector'] != 't٢' for c in
+               harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW))
+
+
+def test_unicode_digit_exclusion_excludes_what_the_receiver_names(core_profile):
+    enroll(core_profile, 12, 't٢')  # Refactor's topic is enrolled under the name `t٢`
+    core_profile['inventory'][0]['exclude_titles'].append('t٢')
+    plan = harvest.plan(core_profile, now=NOW)
+    assert 'Refactor' not in asked_titles(plan) and 'CoreCodex' in asked_titles(plan)
+
+
+def test_saved_plan_with_a_name_selector_requires_a_new_plan(core_profile):
+    """A plan saved by an earlier version carries the name it would have sent."""
+    core_profile['inventory'][1]['entries'][1]['selector'] = 'CoreCodex'
+    planned = harvest.plan(core_profile, now=NOW)
+    for item in planned['requests']:
+        if item['title'] == 'CoreCodex':
+            item['selector'] = 'CoreCodex'
+    withheld = []
+    calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW, withheld=withheld)
+    assert 'CoreCodex' not in {c['arguments']['selector'] for c in calls}
+    assert any(w['title'] == 'CoreCodex' and 'new plan is required' in w['reason'] for w in withheld)
+
+
+def test_mapping_learned_while_revalidating_survives_removing_its_source(core_profile):
+    """Her probe: the first operation after an upgrade is `requests` for a plan the old version saved."""
+    add_gateway_alias(core_profile)
+    old_id = harvest.request_id('fixture-being', 7, 71)
+    state = Path(core_profile['state_dir'])
+    night = state / 'nights' / '2026-12-05'
+    night.mkdir(parents=True)
+    (night / 'plan.json').write_text(json.dumps(dict(schema=harvest.PLAN_SCHEMA, requests=[dict(
+        session_id=7, title='CoreCodex', request_id=old_id, since_turn=0, through_turn=71, text='q')])))
+    legacy_cursor(state, {'7': dict(pending_request=dict(
+        request_id=old_id, through_turn=71, through_at='2026-12-04T08:30:00+00:00', planned_at=NOW.isoformat()))})
+    withheld = []
+    harvest.controller_calls(core_profile, json.loads((night / 'plan.json').read_text()),
+                             parent_instruction='i', now=NOW, withheld=withheld)
+    assert withheld and withheld[0]['session_id'] == 7  # New-owned: correctly withheld
+    core_profile['inventory'] = core_profile['inventory'][1:]  # the Gateway source is removed
+    later = harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))
+    assert 'CoreCodex' not in asked_titles(later)
+    assert not later['unmapped_pending']
+    cursor = harvest.load_cursors(state / 'cursors.json')['sessions']['7']['pending_request']
+    assert cursor['request_id'] == old_id and 'since_turn' not in cursor  # the original record is untouched
+
+
+def test_flag_disagreement_holds_only_that_conversation(core_profile, tmp_path):
+    other = make_flag_store(tmp_path / 'flags' / 'other.sqlite', [('100:1', 'new'), ('100:2', 'old'), ('100:3', 'new')])
+    entry_path = tmp_path / 'state' / 'daimon-coreagy' / 'entry.json'
+    entry_path.write_text(json.dumps(dict(json.loads(entry_path.read_text()), flag_store=str(other))))
+    plan = harvest.plan(core_profile, now=NOW)
+    assert 'CoreCodex' not in asked_titles(plan) and {'CoreClaude', 'Refactor', 'Studio'} <= set(asked_titles(plan))
+    assert any(s['title'] == 'CoreCodex' and 'disagree' in s['reason'] for s in plan['skipped'])
+
+
+# Adversarial matrix (round 5): paths that already held, kept as guards.
+
+def owner_title(profile, topic, title):
+    with closing(sqlite3.connect(gateway_db(profile))) as con:
+        con.execute('INSERT OR REPLACE INTO bot_state VALUES (?, ?)', (f'session_title_owner:100:{topic}', title))
+        con.commit()
+
+
+def test_owner_rename_after_planning_keeps_the_canonical_target(core_profile):
+    planned = harvest.plan(core_profile, now=NOW)
+    owner_title(core_profile, 2, 'Renamed')
+    calls = harvest.controller_calls(core_profile, planned, parent_instruction='i', now=NOW)
+    assert 't2' in {c['arguments']['selector'] for c in calls}
+
+
+def test_legacy_title_rename_after_planning_withholds_the_saved_call(profile):
+    planned = harvest.plan(profile, now=NOW)
+    with closing(sqlite3.connect(profile['inventory']['database'])) as con:
+        con.execute("UPDATE sessions SET session_title='Refactoring' WHERE id=2")
+        con.commit()
+    withheld = []
+    calls = harvest.controller_calls(profile, planned, parent_instruction='i', now=NOW, withheld=withheld)
+    assert 'Refactor' not in {c['arguments']['selector'] for c in calls}
+    assert any(w['title'] == 'Refactor' for w in withheld)
+
+
+@pytest.mark.parametrize('spelling', ['/self#refactor', '#REFACTOR', ' Refactor ', 't12', 't012', 'T+12'])
+def test_exclusion_spellings_reach_the_same_conversation(core_profile, spelling):
+    core_profile['inventory'][1]['exclude_titles'].append(spelling)
+    assert 'Refactor' not in asked_titles(harvest.plan(core_profile, now=NOW))
+
+
+def test_expired_request_is_never_sent_from_the_saved_plan(core_profile):
+    planned = harvest.plan(core_profile, now=NOW)
+    codex = next(r for r in planned['requests'] if r['title'] == 'CoreCodex')
+    harvest.expire(core_profile, codex['request_id'], now=NOW)
+    renewed = harvest.plan(core_profile, now=NOW + dt.timedelta(hours=1))
+    for saved in (planned, renewed):
+        calls = harvest.controller_calls(core_profile, saved, parent_instruction='i', now=NOW)
+        ids = [c['arguments']['request_id'] for c in calls]
+        assert codex['request_id'] not in ids
+    assert [c['arguments']['selector'] for c in harvest.controller_calls(
+        core_profile, renewed, parent_instruction='i', now=NOW)].count('t2') == 1
+
+
+def test_lowercase_name_override_resolves_and_emits_the_target(core_profile):
+    core_profile['inventory'][1]['entries'][1]['selector'] = 'corecodex'
+    codex = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    assert codex['selector'] == 't2'
+
+
+def test_whitespace_padded_override_does_not_resolve(core_profile):
+    core_profile['inventory'][1]['entries'][1]['selector'] = ' t2'
+    plan = harvest.plan(core_profile, now=NOW)
+    assert any(s['title'] == 'CoreCodex' and 'does not resolve' in s['reason'] for s in plan['skipped'])
