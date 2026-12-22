@@ -37,7 +37,7 @@ cp .env.example .env
 $EDITOR .env
 ```
 
-The default `.env.example` uses paths relative to the workspace root (e.g. `HMK_BASE_DIR=./agent-memory`). That works out of the box — you only need to edit if you want to point any path elsewhere.
+`.env.example` is the template: replace every `{{WORKSPACE_ROOT}}` with the workspace's absolute path (the bootstrap scripts do this when they render it). Workspace and pool paths must be absolute; a relative path, a literal `~` or an unrendered placeholder is refused.
 
 Paths you can set:
 
@@ -62,9 +62,9 @@ Use `dmk`; `hmk` remains a compatible alias with the same `HMK_*` configuration:
 ./scripts/dmk continuityctl.py show  # engineering notes only, not dialogue
 ```
 
-The wrapper loads `.env`, absolutizes any relative `HMK_*` paths against the workspace root, and `cd`s to the workspace before executing the target Python script. That makes invocation from any cwd predictable.
+The wrapper fixes three things on entry and never reinterprets them: the runtime (the scripts beside the launcher, wherever it was started from), the workspace (`HMK_WORKSPACE_ROOT`, or the launcher's parent directory) and the pool. It then loads `.env`, `cd`s to the workspace and runs the named script, so invocation from any directory gives the same result.
 
-A caller that already names a pool keeps one whole pool. Name the memory base (`HMK_AGENT_MEMORY_BASE`); the database defaults to its `library.db`. The caller's paths are anchored to the workspace it came in with before `.env` is read, every pool variable is set to that one pool, and the wrapper takes only provider settings from `.env`. A database or vault named without a base, or two different bases or databases, is refused before anything runs.
+The pool is the caller's when the caller names one, and otherwise the one `.env` names; `.env` never moves the workspace and never replaces a caller's pool. Name the memory base (`HMK_AGENT_MEMORY_BASE`); the database defaults to its `library.db`. Every pool variable is set to that one resolved pool, so writing, verifying and clearing use the same place through `dmk` and `hmk`. The wrapper refuses with exit 2, before anything runs: a workspace, base, database or vault path that is not absolute; a database or vault named without its base; two different bases or databases; and a script given as a path instead of a name.
 
 ## Dependencies
 

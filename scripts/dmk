@@ -2,137 +2,136 @@
 # dmk — DaimonMemoryKit workspace entry point.
 # Usage: ./scripts/dmk <script-name.py> [args...]
 #        ./scripts/dmk memoryctl.py init
+#
+# Three things are fixed on entry and never reinterpreted:
+#   runtime    the scripts beside this launcher, wherever it was started from;
+#   workspace  HMK_WORKSPACE_ROOT, or the launcher's parent directory;
+#   pool       the caller's, or else the workspace .env's.
+# Workspace and pool paths must be absolute. A path that is not (a relative
+# one, or a literal "~") is refused with exit 2 instead of being interpreted:
+# the same words must never mean another place from another directory.
 set -e
 
-# Resolve workspace root: prefer HMK_WORKSPACE_ROOT env; else parent of this
-# script's real location.
-if [ -z "${HMK_WORKSPACE_ROOT:-}" ]; then
-    SCRIPT_REAL="$(readlink -f "${BASH_SOURCE[0]}")"
-    HMK_WORKSPACE_ROOT="$(cd "$(dirname "$SCRIPT_REAL")/.." && pwd)"
-fi
-
-# Every path below is anchored to the workspace root, and the scripts run from
-# it, so the root itself must be absolute before anything is joined to it: a
-# relative root would be applied again at each step.
-absolute_dir() {
-    (CDPATH='' cd -- "$1" 2>/dev/null && pwd -P)
-}
-if ! HMK_WORKSPACE_ROOT="$(absolute_dir "$HMK_WORKSPACE_ROOT")"; then
-    echo "dmk: the workspace root is not a directory" >&2
-    exit 2
-fi
-export HMK_WORKSPACE_ROOT
-
-# The pool is chosen once, on entry. A caller that names one (a database or a
-# memory base) keeps all of it: its paths are anchored to the workspace it
-# came in with, before the workspace .env is read; every pool variable is then
-# set to that one resolved pool, so every script reads and writes the same
-# place; and the .env supplies provider settings only. A selection that cannot
-# be resolved to one pool is refused before anything runs. A caller that names
-# none gets the workspace's pool from .env, as before.
-ENTRY_ROOT="$HMK_WORKSPACE_ROOT"
-DB_VARS="HMK_DB_PATH HERMES_DB_PATH"
-BASE_VARS="HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE"
-
-anchored() {
-    local val="${1%/}"
-    case "$val" in
-        /*) printf '%s' "$val" ;;
-        "~") printf '%s' "$HOME" ;;
-        "~/"*) printf '%s' "$HOME/${val#"~/"}" ;;
-        *) printf '%s' "$ENTRY_ROOT/${val#./}" ;;
-    esac
-}
+# Runtime: resolved first, before any cd.
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 
 refuse() {
     echo "dmk: $1" >&2
     exit 2
 }
 
-CALLER_DB=""
-CALLER_BASE=""
-CALLER_VAULT=""
-for var in $DB_VARS; do
-    if [ -n "${!var:-}" ]; then
-        val="$(anchored "${!var}")"
-        if [ -n "$CALLER_DB" ] && [ "$CALLER_DB" != "$val" ]; then
-            refuse "the caller names two databases; name one pool"
-        fi
-        CALLER_DB="$val"
-    fi
-done
-for var in $BASE_VARS; do
-    if [ -n "${!var:-}" ]; then
-        val="$(anchored "${!var}")"
-        if [ -n "$CALLER_BASE" ] && [ "$CALLER_BASE" != "$val" ]; then
-            refuse "the caller names two memory bases; name one pool"
-        fi
-        CALLER_BASE="$val"
-    fi
-done
-if [ -n "${HMK_VAULT_DIR:-}" ]; then
-    CALLER_VAULT="$(anchored "$HMK_VAULT_DIR")"
-fi
-if [ -n "$CALLER_DB$CALLER_VAULT" ] && [ -z "$CALLER_BASE" ]; then
-    refuse "name the memory base (HMK_AGENT_MEMORY_BASE) together with the database or vault"
-fi
+DB_VARS="HMK_DB_PATH HERMES_DB_PATH"
+BASE_VARS="HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE"
 
-# Load .env from workspace root if present
-if [ -f "$HMK_WORKSPACE_ROOT/.env" ]; then
+# Workspace.
+WORKSPACE="${HMK_WORKSPACE_ROOT:-$(dirname "$SCRIPT_DIR")}"
+case "$WORKSPACE" in
+    /*) ;;
+    *) refuse "HMK_WORKSPACE_ROOT must be an absolute path: $WORKSPACE" ;;
+esac
+[ -d "$WORKSPACE" ] || refuse "the workspace root is not a directory: $WORKSPACE"
+
+# One pool from whatever names it now: sets POOL_DB, POOL_BASE and POOL_VAULT,
+# all empty when nothing names a pool.
+resolve_pool() {
+    local who="$1" var val
+    POOL_DB=""
+    POOL_BASE=""
+    POOL_VAULT=""
+    for var in $DB_VARS $BASE_VARS HMK_VAULT_DIR; do
+        val="${!var:-}"
+        [ -n "$val" ] || continue
+        case "$val" in
+            /*) ;;
+            *) refuse "$var from $who must be an absolute path: $val" ;;
+        esac
+        while [ "${val%/}" != "$val" ] && [ "$val" != "/" ]; do
+            val="${val%/}"
+        done
+        case " $DB_VARS " in
+            *" $var "*)
+                if [ -n "$POOL_DB" ] && [ "$POOL_DB" != "$val" ]; then
+                    refuse "$who names two databases; name one pool"
+                fi
+                POOL_DB="$val"
+                continue ;;
+        esac
+        if [ "$var" = HMK_VAULT_DIR ]; then
+            POOL_VAULT="$val"
+            continue
+        fi
+        if [ -n "$POOL_BASE" ] && [ "$POOL_BASE" != "$val" ]; then
+            refuse "$who names two memory bases; name one pool"
+        fi
+        POOL_BASE="$val"
+    done
+    if [ -n "$POOL_DB$POOL_VAULT" ] && [ -z "$POOL_BASE" ]; then
+        refuse "$who names a database or vault without its memory base (HMK_AGENT_MEMORY_BASE)"
+    fi
+    if [ -n "$POOL_BASE" ] && [ -z "$POOL_DB" ]; then
+        POOL_DB="$POOL_BASE/library.db"
+    fi
+}
+
+# Pool: the caller's, decided before the workspace .env is read.
+resolve_pool "the caller"
+CALLER_DB="$POOL_DB"
+CALLER_BASE="$POOL_BASE"
+CALLER_VAULT="$POOL_VAULT"
+
+# The .env supplies provider settings, and the pool only when the caller named
+# none. It never moves the workspace.
+if [ -f "$WORKSPACE/.env" ]; then
     set -a
     # shellcheck disable=SC1091
-    . "$HMK_WORKSPACE_ROOT/.env"
+    . "$WORKSPACE/.env"
     set +a
 fi
-
-# A root the .env assigned is anchored like any other path, to the workspace
-# the .env was read from.
-if ! HMK_WORKSPACE_ROOT="$(absolute_dir "$(anchored "$HMK_WORKSPACE_ROOT")")"; then
-    refuse "the workspace root named in .env is not a directory"
-fi
-export HMK_WORKSPACE_ROOT
+export HMK_WORKSPACE_ROOT="$WORKSPACE"
 
 if [ -n "$CALLER_BASE" ]; then
-    export HMK_WORKSPACE_ROOT="$ENTRY_ROOT"
-    CALLER_DB="${CALLER_DB:-$CALLER_BASE/library.db}"
-    for var in $DB_VARS; do
-        export "$var=$CALLER_DB"
-    done
-    for var in $BASE_VARS; do
-        export "$var=$CALLER_BASE"
-    done
-    if [ -n "$CALLER_VAULT" ]; then
-        export HMK_VAULT_DIR="$CALLER_VAULT"
-    else
-        unset HMK_VAULT_DIR
-    fi
+    POOL_DB="$CALLER_DB"
+    POOL_BASE="$CALLER_BASE"
+    POOL_VAULT="$CALLER_VAULT"
+else
+    resolve_pool "the workspace .env"
 fi
 
-# Absolutize every relative path against the (absolute) workspace root, so no
-# script resolves one against its own working directory.
-for var in HMK_BASE_DIR HMK_DB_PATH HMK_VAULT_DIR HMK_ENV_FILE \
-           HMK_HERMES_HOME HMK_AGENT_MEMORY_BASE HMK_SESSIONS_DIR \
-           HMK_DIALOGUE_HANDOFF_PATH HERMES_DB_PATH AGENT_MEMORY_BASE \
-           HERMES_AGENT_MEMORY_BASE; do
+# Every script gets the same resolved pool, under every name it is read by.
+if [ -n "$POOL_BASE" ]; then
+    for var in $DB_VARS; do
+        export "$var=$POOL_DB"
+    done
+    for var in $BASE_VARS; do
+        export "$var=$POOL_BASE"
+    done
+fi
+if [ -n "$POOL_VAULT" ]; then
+    export HMK_VAULT_DIR="$POOL_VAULT"
+else
+    unset HMK_VAULT_DIR
+fi
+
+# Other workspace paths may still be written relative to the workspace.
+for var in HMK_ENV_FILE HMK_HERMES_HOME HMK_SESSIONS_DIR HMK_DIALOGUE_HANDOFF_PATH; do
     val="${!var:-}"
     case "$val" in
         ""|/*) ;;
-        "~") export "$var=$HOME" ;;
-        "~/"*) export "$var=$HOME/${val#"~/"}" ;;
-        *) export "$var=$HMK_WORKSPACE_ROOT/${val#./}" ;;
+        *) export "$var=$WORKSPACE/${val#./}" ;;
     esac
 done
 
 # Predictable cwd
-cd "$HMK_WORKSPACE_ROOT"
+cd "$WORKSPACE"
 
 # Target script
 if [ "$#" -lt 1 ]; then
     echo "usage: dmk <script-name.py> [args...]" >&2
     exit 2
 fi
-
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+case "$1" in
+    */*|.*|"") refuse "name a script beside the launcher, not a path: $1" ;;
+esac
 TARGET="$SCRIPT_DIR/$1"
 shift
 if [ ! -f "$TARGET" ]; then

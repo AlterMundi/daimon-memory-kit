@@ -1,19 +1,23 @@
 ## [Unreleased]
 
-- `scripts/dmk` (and its `hmk` alias) no longer lets the workspace `.env`
-  replace a pool its caller chose. A caller that names a memory base keeps
-  one whole pool: its paths are anchored to the workspace it came in with
-  before the `.env` is read (relative paths included, even when the `.env`
-  reassigns the workspace root), a base alone means that base's
-  `library.db`, and every pool variable is set to that one pool so every
-  script uses it. A database or vault without a base, two bases or two
-  databases are refused before anything runs. The workspace root itself is
-  made absolute on entry and again after the `.env` is read, so a relative
-  root is applied once, not at every step. A caller that names no pool
-  gets the workspace pool as before. Before this, a write handed pool A's
-  database could land in pool B. `embed_clear.py` and `embed_verify.py` now
-  resolve the canonical base like the writer does. Covered with real pools
-  and the real writer.
+- `scripts/dmk` (and its `hmk` alias) fixes runtime, workspace and pool on
+  entry and refuses what it used to interpret. Before this, a workspace `.env`
+  could replace the pool its caller chose (a write handed pool A's database
+  landed in pool B), and relative or `~` paths meant different places from
+  different directories.
+  - Runtime: the scripts beside the launcher, resolved before any `cd`. A
+    script is named, not given as a path.
+  - Workspace and pool paths must be absolute. A relative path, a literal `~`
+    or an unrendered `{{WORKSPACE_ROOT}}` is refused with exit 2. **Breaking**
+    for a workspace whose `.env` or caller used relative pool paths: write
+    them as absolute paths.
+  - The pool is the caller's when it names one, else the `.env`'s. The `.env`
+    never moves the workspace. A base alone means its `library.db`; a
+    database or vault without a base, two bases or two databases are refused.
+  - Every pool variable is set to the one resolved pool, so writing,
+    verifying and clearing agree. `embed_clear.py` and `embed_verify.py` no
+    longer guess `agent-memory/library.db` under the working directory; they
+    need a named, absolute pool.
 - One selected runtime per host. `dmk_release.py select <tag>` points
   `runtime/current` at a verified installed tag and keeps the one it replaced
   as `runtime/previous`. `dmk_release.py selection`, which printed a systemd
