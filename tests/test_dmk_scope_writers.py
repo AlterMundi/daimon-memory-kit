@@ -124,11 +124,6 @@ def test_the_worker_proposer_declaration_reaches_the_ledger_as_scope():
     assert json.dumps(record).count('why_durable') == 1  # moved into scope, not duplicated
 
 
-def test_a_job_retained_by_the_previous_producer_still_resumes():
-    import portable_producer
-    assert portable_producer.compatible_code_hash(portable_producer.COMPATIBLE_DMK_SCOPE_PREDECESSOR)
-
-
 def test_a_held_capture_input_is_never_proposed_again(tmp_path, monkeypatch):
     """The worker's batch whose only record is held completes: its cursor moves on, so the same
     input is never offered to the proposer again, and the hold is reported once."""
@@ -280,3 +275,70 @@ def test_a_quoted_source_dialogue_with_commands_does_not_drop_a_real_lesson(mc):
         ledger.assess(key, payload)
     assert ledger.assess(key, payload, _source_excerpts=True)['state'] == 'applied'
     assert titles(mc) == ['we lost a night of work']
+
+
+JO = dict(key='jo', operation='add', shelf='episodes', title='Jo', kind='experience',
+          why_durable='it shapes the shared story')
+CLAMP = dict(key='clamp', operation='add', shelf='library', title='clamp technique', kind='project',
+             why_durable='a workshop procedure')
+
+
+@pytest.mark.parametrize('order', ['experience_first', 'project_first'])
+def test_a_held_record_on_the_same_source_neither_absorbs_nor_is_absorbed(tmp_path, monkeypatch, order):
+    """SabioAstra #147 round 2, finding 3: two adds with distinct keys on one source, one in the
+    scope and one not. In either order the eligible record is written on its own (the held
+    title is not folded into its tags) and the held one is reported."""
+    from tests.test_portable_producer import setup as producer_setup
+    from portable_producer import process_once
+    memory, inbox, state, _, binding, _, _ = producer_setup.__wrapped__(tmp_path, monkeypatch)
+
+    def propose(request, path):
+        source = json.loads(request['messages'][1]['content'])['sources'][0]['id']
+        records = [dict(JO, source_ids=[source]), dict(CLAMP, source_ids=[source])]
+        if order == 'project_first':
+            records.reverse()
+        return {'selection': dict(outcome='applied', reason='Workshop', links=[
+            dict(source='jo', target='clamp', link_type='taught')], records=records),
+            'dispatch': {'model': 'fixture', 'calls': 1}}
+    result = process_once(memory, inbox, state, propose, binding)
+    assert result['state'] == 'complete' and result['receipt']['state'] == 'applied'
+    assert [h['key'] for h in result['receipt']['held']] == ['clamp'] and result['held_from_dmk'] == 1
+    with memory.connect() as con:
+        rows = con.execute('SELECT title,tags_json FROM chapters').fetchall()
+        assert con.execute('SELECT count(*) FROM chapter_links').fetchone()[0] == 0
+    assert len(rows) == 1 and rows[0]['title'] == 'Jo' and 'clamp technique' not in rows[0]['tags_json']
+
+
+def two_sources():
+    return [dict(id=f's{n}', status='new', channel='human_message', received_at='2026-12-01',
+                 originating_body='fixture:body', content=text)
+            for n, text in ((1, 'Jo taught a clamp technique on June 3.'), (2, 'Ada watched Jo teach.'))]
+
+
+def merged(records, sources):
+    decision = portable_capture.selected_decision(dict(outcome='applied', reason='Batch', links=[],
+                                                       records=records), sources, [])
+    return sorted((r['key'], sorted(r.get('tags', []))) for r in decision['records'])
+
+
+def test_merging_is_order_independent_and_only_among_admitted_records():
+    """Finding 3: equal sources and a strict subset of source IDs, in every order."""
+    import itertools
+    sources = two_sources()
+    eligible_subset = dict(JO, source_ids=['s1'])
+    project_superset = dict(CLAMP, source_ids=['s1', 's2'])
+    eligible_superset = dict(JO, key='ada', title='Ada watched Jo teach', source_ids=['s1', 's2'])
+    project_subset = dict(CLAMP, source_ids=['s1'])
+    for records, expected in (
+            # an eligible record covered by a held one stays separate
+            ([eligible_subset, project_superset], [('clamp', []), ('jo', [])]),
+            # a held record covered by an eligible one is not folded into it
+            ([eligible_superset, project_subset], [('ada', []), ('clamp', [])]),
+            # equal sources, one held: separate
+            ([dict(JO, source_ids=['s1']), dict(CLAMP, source_ids=['s1'])], [('clamp', []), ('jo', [])]),
+            # admitted records still merge: equal sources and a strict subset
+            ([dict(JO, source_ids=['s1']), dict(JO, key='june', title='June 3', source_ids=['s1'])],
+             [('jo', ['June 3'])]),
+            ([eligible_subset, eligible_superset], [('ada', ['Jo'])])):
+        for permutation in itertools.permutations(records):
+            assert merged([dict(r) for r in permutation], sources) == expected, permutation

@@ -14,10 +14,13 @@ def sources():
             dict(id='tool',channel='tool_response',content='authentication_failed; delivered=false',originating_body='fixture:desk',received_at='2026-10-13',status='new')]
 
 
+IN=dict(kind='experience',why_durable='a failed outreach shapes the shared story')  # admitted records merge
+
+
 def candidate():
     return dict(outcome='applied',reason='Significant failed outreach',records=[
-        dict(key='episode',operation='add',shelf='episodes',title='authentication_failed',source_ids=['human','tool']),
-        dict(key='person',operation='add',shelf='library',title='meeting Jo',source_ids=['human'])],
+        dict(key='episode',operation='add',shelf='episodes',title='authentication_failed',source_ids=['human','tool'],**IN),
+        dict(key='person',operation='add',shelf='library',title='meeting Jo',source_ids=['human'],**IN)],
         links=[dict(source='episode',target='person',link_type='related_to')])
 
 

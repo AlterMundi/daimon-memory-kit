@@ -20,6 +20,7 @@ import traceback
 from capture_inbox import Inbox
 from codex_memory_provider import NATIVE_REVIEW_MODELS
 import account_reconciliation
+import version_switch
 import memory_worker
 from memory_models import Models, authorize_retry, reconcile_policy
 import snapshot_store
@@ -497,7 +498,9 @@ def reconcile(value, request_path, reason):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy"])
+    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy", "pending", "settle"])
+    parser.add_argument("--leaving", action="store_true",
+                        help="pending/settle: all unfinished work, before switching away from this version")
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument(
         "--request",
@@ -509,13 +512,18 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     decision = args.command in {"retry", "reconcile-policy"}
-    if decision != bool(args.request and args.reason) or (
+    if args.command == "settle":
+        if args.request or not args.reason:
+            parser.error("settle requires --reason and accepts no --request")
+    elif decision != bool(args.request and args.reason) or (
         not decision and (args.request or args.reason)
     ):
         parser.error(
             "retry and reconcile-policy require --request and --reason; "
             "other commands accept neither"
         )
+    if args.leaving and args.command not in {"pending", "settle"}:
+        parser.error("--leaving applies to pending and settle only")
     try:
         value = profile(args.profile)
         if args.command == "status":
@@ -524,6 +532,20 @@ def main(argv=None):
             result = retry(value, args.request, args.reason)
         elif args.command == "reconcile-policy":
             result = reconcile(value, args.request, args.reason)
+        elif args.command in {"pending", "run"}:
+            # Work another version began is not resumed: the worker does not start, and says
+            # how to clear it (version_switch). This only reads; recall is untouched.
+            result = version_switch.inspect(value, args.profile.resolve(), leaving=args.leaving)
+            if result["state"] == "refused" or args.command == "pending":
+                print(json.dumps(result))
+                if result["message"]:
+                    print(result["message"], file=sys.stderr, flush=True)
+                if args.command == "run":
+                    outcome_line(args.command, 3)
+                return 3 if result["state"] == "refused" else 0
+            result = run(value)["status"]
+        elif args.command == "settle":
+            result = version_switch.settle(value, load_memory(value), args.reason, leaving=args.leaving)
         else:
             result = run(value)["status"]
     except Exception as error:
@@ -575,7 +597,8 @@ def outcome_line(command, code, *, status=None, error=None):
     Only closed codes, type names and code locations are written; no
     exception text, memory content, paths, context or credentials.
     """
-    meaning = {0: "idle", 1: "launch_failed", 2: "pending"}.get(code, "unknown")
+    meaning = {0: "idle", 1: "launch_failed", 2: "pending",
+               3: "refused_unfinished_work_of_another_version"}.get(code, "unknown")
     parts = [f"dmk-worker command={command} exit={code} outcome={meaning}"]
     if error is not None:
         parts.append(f"error_type={type(error).__name__}")

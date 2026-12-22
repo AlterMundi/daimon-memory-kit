@@ -350,16 +350,44 @@ def _point(runtime: Path, name: str, tag: str) -> None:
     os.replace(staged, runtime / name)
 
 
-def select(tag: str, root: Path) -> dict:
+def switch_check(root: Path, tag: str, profiles: list[Path]) -> None:
+    """Refuse a switch while a worker has unfinished work the other version cannot resume.
+
+    The check is the newer side's `memory_runtime.py pending` (scripts/version_switch.py): the
+    target's when it has one, otherwise the outgoing version's with --leaving (a switch back to
+    a version that predates the check). It only reads. Its refusal names the exact way out.
+    """
+    runtime = root / "runtime"
+    before = selected(root)
+    target = runtime / tag / "scripts"
+    if (target / "version_switch.py").is_file():
+        scripts, extra = target, []
+    elif before and (runtime / before / "scripts" / "version_switch.py").is_file():
+        scripts, extra = runtime / before / "scripts", ["--leaving"]
+    else:
+        return
+    for profile in profiles:
+        result = subprocess.run([sys.executable, str(scripts / "memory_runtime.py"), "pending",
+                                 "--profile", str(Path(profile).resolve()), *extra],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            report = result.stderr.strip() or result.stdout.strip()
+            raise ReleaseError(f"not switching to {tag}: {report}")
+
+
+def select(tag: str, root: Path, worker_profiles: list[Path] | None = None) -> dict:
     """Point runtime/current at a verified installed tag.
 
     The tag it replaces stays reachable as runtime/previous, so going back is
-    one more select. Nothing else is written, and no unit is touched.
+    one more select. Nothing else is written, and no unit is touched. With
+    worker profiles, a switch with unfinished worker work is refused first.
     """
     check_tag(tag)
     runtime = root / "runtime"
     verified = verify_tree(runtime / tag, tag)
     before = selected(root)
+    if before != tag and worker_profiles:
+        switch_check(root, tag, worker_profiles)
     if before == tag:
         return {**verified, "state": "already_selected", "previous": selected(root, PREVIOUS)}
     if before is not None:
@@ -400,6 +428,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("select", help="point runtime/current at an installed tag")
     p.add_argument("tag")
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    p.add_argument("--worker-profile", type=Path, action="append", default=[],
+                   help="refuse while this worker has work the other version cannot resume "
+                        "(repeatable)")
 
     args = parser.parse_args(argv)
     try:
@@ -415,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify":
             result = verify_tree(args.root.expanduser() / "runtime" / args.tag, args.tag)
         else:
-            result = select(args.tag, args.root.expanduser())
+            result = select(args.tag, args.root.expanduser(), args.worker_profile)
     except (ReleaseError, OSError, subprocess.CalledProcessError, tarfile.TarError,
             json.JSONDecodeError) as exc:
         print(f"dmk_release: {exc}", file=sys.stderr)

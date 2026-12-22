@@ -48,9 +48,6 @@ COMPATIBLE_PAGE_BUDGET_PREDECESSOR = 'b3b37f136837afd72ca7ded81a85c68a4db3d013ec
 # navigation invocations and treats a legacy journal's retained steps as one, so
 # batches pending under that fingerprint resume instead of being refused.
 COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR = 'a56c4cc30dce36d3d341778373fdae29ac769ab51d93b34316e8eb84ecbdcb81'
-# v3.18 (before DMK's scope governed the worker): a retained job resumes; a proposal it kept without a
-# scope declaration is reported by the ledger, never written.
-COMPATIBLE_DMK_SCOPE_PREDECESSOR = 'e5688c733b18b295ff49ad901b724a95f7ec9f60f3f74f3a4bb62a04e0a4b057'
 
 
 class CanonicalContextChanged(ValueError):
@@ -75,7 +72,7 @@ def compatible_code_hash(fingerprint, *, current=None):
                            COMPATIBLE_TOOL_MEDIA_PREDECESSOR, COMPATIBLE_LOOKUP_LIMIT_PREDECESSOR,
                            COMPATIBLE_SOURCE_ENVELOPE_PREDECESSOR, COMPATIBLE_MEMORY_PRIORITY_PREDECESSOR,
                            COMPATIBLE_PROJECT_MILESTONES_PREDECESSOR,
-                           COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR, COMPATIBLE_DMK_SCOPE_PREDECESSOR}
+                           COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR}
 
 
 def _refresh_changed_context(memory, job, job_path):
@@ -111,8 +108,28 @@ def _refresh_changed_context(memory, job, job_path):
         proposal=job.pop('proposal'),navigation=job.pop('navigation',{})))
     job['context_attempt'] = job.get('context_attempt',0)+1
     job.pop('decision_hash',None)
+    job.pop('decision',None)
     job['state'] = 'prepared'
     checkpoint(job_path,job)
+
+
+def advance_index(index, inputs, sequence, paging):
+    """The local cursor after a committed batch (also version_switch.settle's bookkeeping)."""
+    window = inputs.get('source_window')
+    if window is None or window['complete']:
+        index['after'] = max(r['id'] for r in inputs['observations'])
+        index['source_revisions'].update({s:r['revision'] for s,r in inputs['revisions'].items()})
+        index.pop('window_group',None)
+        index.pop('window_progress',None)
+        index.pop('window_paging',None)
+    else:
+        index['window_group'] = window['group_hash']
+        index['window_progress'] = window['progress']
+        if paging is not None:
+            index['window_paging'] = paging
+    index['sequence'] = sequence
+    index.pop('superseded_event', None)
+    return window
 
 
 def bounded_window(groups, progress, target, ceiling):
@@ -282,6 +299,10 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                               used_bytes=window['used_bytes']))
             if group.get('compact_tool_media'):
                 inputs['source_window']['compact_tool_media'] = True
+            if index.get('superseded_event'):
+                # The same source after a staged event was settled at a version switch: a new
+                # ledger identity, never the closed event's.
+                inputs['supersedes'] = index['superseded_event']
             if paging is not None:
                 inputs['source_window']['paging'] = paging
             request = dict(messages=selection.block_messages(sources,[],context),
@@ -352,7 +373,12 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             job['state'] = 'proposed'
             checkpoint(job_path,job)
         canon = job.get('navigation',{}).get('canon',[])
-        decision = selection.selected_decision(job['proposal']['selection'],
+        # The retained record is the authority: the decision persisted before its first commit
+        # attempt (bound to the proposal it was made from) is applied as it is, never rebuilt
+        # from today's code, so the ledger finds the same decision identity after any
+        # interruption. A repaired or reopened proposal gets a new decision.
+        retained = job.get('decision') if job.get('decision_for') == digest(job['proposal']) else None
+        decision = retained or selection.selected_decision(job['proposal']['selection'],
             selection_navigation.effective_sources(job), canon,
             reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
         if decision['outcome'] == 'deferred':
@@ -386,7 +412,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             event_id='portable-batch:'+job['input_hash'],source_version=digest(inputs['revisions']),
             content=wire(inputs),metadata=dict(mode='reported',source_instance=binding['source_instance'],
                 subject=binding['subject']))
-        job['decision_hash'] = digest(decision)
+        job.update(decision=decision,decision_for=digest(job['proposal']),decision_hash=digest(decision))
         checkpoint(job_path,job)
         if _fault:
             _fault('before_stage')
@@ -422,19 +448,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         artifact_id = bundle['artifact_id'] if decision['outcome'] == 'applied' else None
         job.update(state='complete',decision=decision,receipt=receipt,artifact_id=artifact_id)
         checkpoint(job_path,job)
-        window = inputs.get('source_window')
-        if window is None or window['complete']:
-            index['after'] = max(r['id'] for r in inputs['observations'])
-            index['source_revisions'].update({s:r['revision'] for s,r in inputs['revisions'].items()})
-            index.pop('window_group',None)
-            index.pop('window_progress',None)
-            index.pop('window_paging',None)
-        else:
-            index['window_group'] = window['group_hash']
-            index['window_progress'] = window['progress']
-            if paging is not None:
-                index['window_paging'] = paging
-        index['sequence'] = sequence
+        window = advance_index(index, inputs, sequence, paging)
         Alerts(inbox).resolve(job['input_hash'])
         checkpoint(index_path,index)
         return {'state':'complete','processed_through':index['after'],'receipt':receipt,
@@ -576,6 +590,7 @@ def reconcile_failed_title(memory, inbox, state_dir):
         job.setdefault('prior_attempts',[]).append(dict(reason='verified_title_conflict',
             proposal=job.pop('proposal'), navigation=job.pop('navigation',{})))
         job.pop('decision_hash', None)
+        job.pop('decision', None)
         job.update(state='prepared', code_hash=_code_hash(), title_conflicts=conflicts,
             context_attempt=job.get('context_attempt',0)+1)
         checkpoint(path, job)

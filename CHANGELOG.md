@@ -31,11 +31,23 @@
     whether by key or by chapter ID.
   - A restart after the canonical commit restores an organization hold from the
     retained job and receipt, so the next unchanged run calls no model.
-  - Organization jobs that v3.18.1 prepared or staged resume. The predecessor
-    module is kept in `scripts/compat/` and checked by hash. Their retained
-    dispatches are reused, and a staged application is retried as its own
-    event. A proposal from that version declares no scope, so it is reported
-    and not written.
+  - Retries read the retained record. Requests, the organization's
+    application, and the capture's decision are persisted before the first
+    dispatch or commit, and every retry uses them. Table tests cover every
+    interruption point of both writers.
+  - Capture merges records that cover the same source only among records the
+    scope admits, independent of order.
+  - **Version switch** (`scripts/version_switch.py`, docs/version-switch.md).
+    Capture and organization work begun by another version is not resumed;
+    the earlier v3.18.1 compatibility code is removed.
+    `memory_runtime.py run` refuses to start (exit 3) and prints the way out:
+    finish it with the version that began it, or `memory_runtime.py settle`.
+    Settle closes uncommitted work as abandoned, with a receipt, and the source
+    stays eligible for a new evaluation. For committed work it only finishes
+    the local bookkeeping. It never writes memory twice, and it says when a
+    new paid request is possible. `memory_runtime.py pending` runs the check
+    alone. `dmk_release.py select --worker-profile` runs it before a switch,
+    including a switch back to v3.18.1.
   - The worker's run status keeps `held_from_dmk` (a count and each ledger
     receipt) across idle steps, with no double count on replay.
   - Tests remove their own session's temporary tree when the session ends,

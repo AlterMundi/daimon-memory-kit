@@ -216,14 +216,24 @@ run's status keeps `held_from_dmk`, a count and the ledger receipt (event key)
 of each hold, after later idle steps replace each phase's status. A replayed
 report of the same receipt is not counted twice.
 
-**Jobs left by v3.18.1.** Organization jobs that v3.18.1 prepared or staged
-resume, with the same owner and input checks. Their policy names the v3.18.1
-module, which is kept byte for byte in `scripts/compat/` and checked by hash.
-Retained generations and reviews are reused. A request that may already have
-been sent is repeated exactly, so its retained dispatch answers it. A staged
-application is retried as its own ledger event. A proposal from that version
-declares no scope, so the ledger reports it and does not write it. It was not
-judged under the scope, so the account is asked again under it.
+**Work begun by another version.** A version resumes only the capture and
+organization work it began itself. Work that v3.18.1 began is not carried
+forward. The worker refuses to start and prints the way out; see
+[version-switch.md](version-switch.md).
+
+**The retained record is the authority.** Every retry reads what the job
+persisted before its first dispatch or commit. That covers each model request,
+the organization's application (proposal, supports, event id, selection
+version) and the capture's decision, which is bound to the proposal it came
+from. A retry never rebuilds any of these from today's code. A retry of an
+unresolved dispatch sends the identical request, so the adapter reconciles it
+instead of making a second dispatch.
+
+**Separate decisions stay separate until admission.** The worker's capture
+merges records that cover the same source blocks (the covered record's title
+becomes a tag of the covering one). It does this only among records that DMK's
+scope admits. A held record is never absorbed into an admitted one and never
+absorbs one, in any order.
 
 **How an update is judged.** An update is judged as the record it leaves: the
 same guards as a new record on its declaration and written text, and it must say

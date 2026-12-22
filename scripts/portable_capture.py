@@ -343,10 +343,18 @@ def selected_decision(value, sources, canon, *, reuse_source_envelopes=False):
     by_key = {r['key']: r for r in decision['records']}
     if len(by_key) != len(decision['records']):
         raise ValueError('duplicate proposed record key')
-    for record in sorted(value['records'], key=lambda r: -len(set(r['source_ids']))):
+    # Separate decisions stay separate until admission: only records DMK's scope admits (the
+    # ledger's own check, dmk_scope.admit_record, on the same record and the same complete read)
+    # are merged, and only into another admitted record. A held record is reported by the ledger
+    # on its own, never absorbed into an admitted one, and never absorbs one. The order is fixed
+    # by source coverage, then key, so it does not depend on the proposal's order.
+    current = {r['id']: r for r in canon}
+    admitted = {r['key'] for r in decision['records']
+                if dmk_scope.admit_record(r, current.get(r.get('chapter_id'))) is None}
+    for record in sorted(value['records'], key=lambda r: (-len(set(r['source_ids'])), r['key'])):
         refs = set(record['source_ids'])
-        covering = next((r for r in keep if record['operation'] == 'add'
-                         and refs <= set(r['source_ids'])), None)
+        covering = next((r for r in keep if record['operation'] == 'add' and record['key'] in admitted
+                         and r['key'] in admitted and refs <= set(r['source_ids'])), None)
         if covering:
             aliases[record['key']] = covering['key']
             retained = by_key[covering['key']]
