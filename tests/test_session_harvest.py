@@ -52,6 +52,7 @@ def attribution_files(tmp_path, *, being_ref=FIXTURE_BEING, kind='codex', name='
     binding.write_text(json.dumps(dict(
         schema='hmk.deep-recall.binding/v1', being_ref=being_ref, body_ref=f'{kind}:host:fixture',
         pools=[dict(name='main', database=str(tmp_path / 'pool' / 'library.db'))])))
+    binding.chmod(0o600)  # the reader's rule: owner-local, not writable by others
     labels = tmp_path / f'labels{tag}.json'
     labels.write_text(registry({being_ref: name}))
     return dict(binding=str(binding), labels=str(labels))
@@ -1210,17 +1211,28 @@ TURNS = iter(range(900, 10 ** 6))
 
 
 def answering_turn(oid, text, *, session='100:2~1', conversation='100:2', originals=None, state='finished',
-                   result='completed', surface='internal', covers=None):
+                   result='completed', surface='internal', covers=None, extra=()):
     """A turn of the conversation that carried the question, and its delivery."""
     tid = f't-e{next(TURNS):010d}'
     turn = dict(id=tid, session=session, conversation=conversation, kind=dict(kind='originals'),
                 originals=originals if originals is not None else [oid],
                 state=dict(state=state, **({'result': dict(result=result, parts=[]), 'at': 1796500000000}
                                            if state == 'finished' else {})))
-    delivery = dict(id=f'd-{tid}', turn=tid, covers=covers if covers is not None else [oid],
-                    destination=dict(surface=surface, conversation=conversation, message=None),
-                    part=0, parts=1, text=text, state='published')
-    return [('turn', turn), ('delivery', delivery)]
+    delivery = core_delivery(tid, text, covers=covers if covers is not None else [oid], surface=surface,
+                             conversation=conversation)
+    return [('turn', turn), ('delivery', delivery)] + [('delivery', dict(d, turn=tid)) for d in extra]
+
+
+DELIVERIES = iter(range(1, 10 ** 6))
+
+
+def core_delivery(tid, text, *, covers, kind='answer', part=0, parts=1, surface='internal', conversation='100:2',
+                  state=None, **more):
+    """A delivery as daimon-core writes it (model.rs Delivery): an internal one is published at once."""
+    return dict(id=f'd-e{next(DELIVERIES):010d}', turn=tid, covers=covers, part=part, parts=parts, kind=kind,
+                text=text, destination=dict(surface=surface, conversation=conversation, message=None),
+                audience=dict(kind='participants'), created_at=1796500000000,
+                state=state or dict(state='published', message=None, at=1796500000000), **more)
 
 
 def answer_in_core(profile, request, text, harness, *, now=NOW, entry='corecodex', conversation='100:2'):
@@ -1496,7 +1508,8 @@ def test_the_writer_is_the_bound_runtime_called_directly_whatever_the_environmen
                                                                                     monkeypatch):
     """SabioAstra #138 r3 finding 1: scripts/dmk sources its workspace .env after receiving its
     environment. Two real pools: the binding names A; the inherited environment, HMK_ENV_FILE and the
-    runtime workspace's .env all name B. The harvest writes A only; the wrapper, given A, writes B."""
+    runtime workspace's .env all name B. The harvest writes A only. A fixed historical control (the
+    pre-#142 wrapper order: environment received, then the workspace .env sourced) given A writes B."""
     import shutil, subprocess, sys
     pools = {}
     for name in 'AB':
@@ -1526,23 +1539,29 @@ def test_the_writer_is_the_bound_runtime_called_directly_whatever_the_environmen
     effects = harvest.consolidate(core_profile, apply=True, runner=subprocess.run)
     assert [e.get('performed') for e in effects if e['action'] == 'add-text'] == [True]
     assert [r[3] for r in harvest_rows(pools['A'])] == ['only in A'] and harvest_rows(pools['B']) == []
-    # Contrast: the workspace wrapper, handed A, writes B.
-    subprocess.run([str(workspace / 'scripts' / 'dmk'), 'memoryctl.py', 'add-text', '--create-only', '--shelf',
-                    'library', '--title', 'Wrapper', '--raw', 'via scripts/dmk', '--tags', 'session-harvest'],
-                   env=dict(os.environ, HMK_DB_PATH=str(pools['A']), HMK_AGENT_MEMORY_BASE=str(pools['A'].parent)),
-                   check=True, capture_output=True)
-    assert [r[3] for r in harvest_rows(pools['B'])] == ['via scripts/dmk']
+    # Fixed historical control, independent of today's scripts/dmk (#142 keeps the caller's pool):
+    # a wrapper that sources the workspace .env after receiving its environment redirects the write.
+    historical = write(tmp_path / 'historical-dmk', '#!/bin/bash\nset -e\nset -a\n. "$HMK_WORKSPACE_ROOT/.env"\n'
+                       'set +a\nexec "$PYTHON" -B "$HMK_WORKSPACE_ROOT/scripts/$1" "${@:2}"\n')
+    historical.chmod(0o700)
+    subprocess.run([str(historical), 'memoryctl.py', 'add-text', '--create-only', '--shelf', 'library', '--title',
+                    'Historical wrapper', '--raw', 'via a pre-#142 wrapper', '--tags', 'session-harvest'],
+                   env=dict(os.environ, PYTHON=sys.executable, HMK_DB_PATH=str(pools['A']),
+                            HMK_AGENT_MEMORY_BASE=str(pools['A'].parent)), check=True, capture_output=True)
+    assert [r[3] for r in harvest_rows(pools['B'])] == ['via a pre-#142 wrapper']
+    assert [r[3] for r in harvest_rows(pools['A'])] == ['only in A']
 
 
 def test_a_command_or_a_relative_runtime_is_held_not_run(core_profile):
     asked = codex_request(core_profile)
     answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('x'), 'codex')
     dmk = core_profile['routing']['dmk']
-    for change in (dict(command=['dmk', 'memoryctl.py']), dict(memoryctl='scripts/memoryctl.py'),
+    for change in (dict(command=['dmk', 'memoryctl.py']), dict(command=['dmk', 'memoryctl.py'], memoryctl=__file__),
+                   dict(memoryctl='scripts/memoryctl.py'),
                    dict(memoryctl='/nowhere/memoryctl.py'), dict(memoryctl=__file__)):
         routing = dict(dmk, **change)
-        if 'command' in change:
-            routing.pop('memoryctl')
+        if change.get('memoryctl') == __file__ and 'command' in change:
+            routing['memoryctl'] = dmk['memoryctl']  # a valid runtime beside a command: still refused
         core_profile['routing']['dmk'] = routing
         calls = []
         effects = harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
@@ -1577,3 +1596,156 @@ def test_the_registry_is_validated_as_daimon_matrix_validates_it(core_profile, c
 @pytest.mark.skipif(not os.environ.get('DM_LABELS_REGISTRY'), reason='DM_LABELS_REGISTRY names no live registry')
 def test_the_live_registry_validates():
     harvest.validate_registry(json.loads(Path(os.environ['DM_LABELS_REGISTRY']).read_text()))
+
+
+# --- SabioAstra #140 review: the pool resolved once; only the final answer's own reply ---
+
+def relative_binding(core_profile, tmp_path, database='pool/library.db', mode=0o600):
+    path = tmp_path / 'relative-binding.json'
+    path.write_text(json.dumps(dict(schema='hmk.deep-recall.binding/v1', being_ref=FIXTURE_BEING,
+                                    body_ref='codex:host:fixture', pools=[dict(name='main', database=database)])))
+    path.chmod(mode)
+    core_profile['routing']['dmk']['binding'] = str(path)
+
+
+def two_cwd_pools(tmp_path):
+    import subprocess, sys
+    memoryctl = str(Path(__file__).resolve().parents[1] / 'scripts' / 'memoryctl.py')
+    roots = {}
+    for name in 'AB':
+        root = tmp_path / f'cwd-{name}'
+        db = root / 'pool' / 'library.db'
+        db.parent.mkdir(parents=True)
+        subprocess.run([sys.executable, '-B', memoryctl, 'init'], env={'PATH': '/usr/bin:/bin', 'HMK_DB_PATH': str(db),
+                       'HMK_AGENT_MEMORY_BASE': str(db.parent)}, check=True, capture_output=True)
+        roots[name] = root
+    return roots, memoryctl
+
+
+def test_a_relative_binding_is_held_at_acceptance_and_writes_nowhere(core_profile, tmp_path, monkeypatch):
+    """Blocker 1: accepted in A with `pool/library.db`, consolidated from B, it was written to B."""
+    import subprocess
+    roots, memoryctl = two_cwd_pools(tmp_path)
+    core_profile['routing']['dmk']['memoryctl'] = memoryctl
+    relative_binding(core_profile, tmp_path)
+    asked = codex_request(core_profile)
+    monkeypatch.chdir(roots['A'])
+    record = answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('whose pool?'), 'codex')
+    assert record['pool'] is None and record['source_instance'] is None
+    assert 'not valid for the reader' in record['attribution_hold']
+    monkeypatch.chdir(roots['B'])
+    effects = harvest.consolidate(core_profile, apply=True, runner=subprocess.run)
+    assert [e['action'] for e in effects] == ['hold'] and not any(e.get('performed') for e in effects)
+    assert harvest_rows(roots['A'] / 'pool' / 'library.db') == harvest_rows(roots['B'] / 'pool' / 'library.db') == []
+
+
+@pytest.mark.parametrize('flaw', ['group-writable', 'duplicate-database', 'no-schema', 'tilde'])
+def test_a_binding_the_reader_refuses_writes_and_acknowledges_nothing(core_profile, tmp_path, flaw):
+    db = str(tmp_path / 'pool' / 'library.db')
+    pools = [dict(name='main', database=db)] + ([dict(name='other', database=db)] if flaw == 'duplicate-database' else [])
+    path = tmp_path / 'flawed-binding.json'
+    path.write_text(json.dumps(dict(schema=None if flaw == 'no-schema' else 'hmk.deep-recall.binding/v1',
+                                    being_ref=FIXTURE_BEING, body_ref='codex:host:fixture',
+                                    pools=[dict(name='main', database='~/pool/library.db')] if flaw == 'tilde'
+                                    else pools)))
+    path.chmod(0o620 if flaw == 'group-writable' else 0o600)
+    core_profile['routing']['dmk']['binding'] = str(path)
+    asked = codex_request(core_profile)
+    record = answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('x'), 'codex')
+    assert record['pool'] is None and record['attribution_hold']
+    calls = []
+    effects = harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
+    assert [e['action'] for e in effects] == ['hold'] and calls == []
+
+
+def test_a_retained_relative_pool_is_never_resolved_for_a_write_or_a_retry(core_profile, tmp_path, monkeypatch):
+    """An answer an earlier reader accepted with a relative database, after a lost checkpoint, from
+    another working directory: held before the write and before the retry lookup."""
+    roots, memoryctl = two_cwd_pools(tmp_path)
+    core_profile['routing']['dmk']['memoryctl'] = memoryctl
+    asked = codex_request(core_profile)
+    answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('retained'), 'codex')
+    answer_file = Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json"
+    answer = json.loads(answer_file.read_text())
+    answer['pool']['database'] = 'pool/library.db'
+    answer_file.write_text(json.dumps(answer))
+    monkeypatch.chdir(roots['B'])
+    for _ in range(2):
+        calls = []
+        effects = harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append((argv, kw)))
+        assert [e['action'] for e in effects] == ['hold'] and calls == []
+        assert 'not an absolute path' in effects[0]['reason']
+        lose_checkpoint(answer_file)
+    assert harvest_rows(roots['B'] / 'pool' / 'library.db') == []
+
+
+def deliveries_case(rid, case):
+    """Production-shaped deliveries of one completed harvest-only turn (daimon-core model.rs)."""
+    oid = f'o-{rid[:12]}'
+    final = ONE_PRACTICE.format('final answer')
+    draft = ONE_PRACTICE.format('draft')
+    covered = dict(covers=[oid])
+    if case == 'uncovered-draft-first':  # SabioAstra: a progress text with empty coverage, then the answer
+        return draft, [core_delivery(None, draft, covers=[], kind='progress'),
+                       core_delivery(None, final, **covered)]
+    if case == 'empty-coverage':
+        return final, [core_delivery(None, final, covers=[])]
+    if case == 'duplicate-part':
+        return final, [core_delivery(None, draft, **covered), core_delivery(None, final, **covered)]
+    if case == 'other-internal-conversation':
+        return final, [core_delivery(None, final, conversation='100:9', **covered)]
+    if case == 'incomplete':
+        return final, [core_delivery(None, final, parts=2, **covered)]
+    if case == 'covered-progress':
+        return final, [core_delivery(None, draft, kind='progress', **covered), core_delivery(None, final, **covered)]
+    if case == 'not-published':
+        return final, [core_delivery(None, final, state=dict(state='pending'), **covered)]
+    if case == 'late':
+        return final, [core_delivery(None, final, late='late-1', **covered)]
+    if case == 'file':
+        return final, [core_delivery(None, final, **covered), core_delivery(None, 'a.png', kind='file', **covered)]
+    raise AssertionError(case)
+
+
+@pytest.mark.parametrize('case', ['uncovered-draft-first', 'empty-coverage', 'duplicate-part',
+                                  'other-internal-conversation', 'incomplete', 'covered-progress',
+                                  'not-published', 'late', 'file'])
+def test_only_the_final_answer_s_own_complete_reply_is_recorded(core_profile, tmp_path, case):
+    """Blocker 2: an uncovered internal draft was stored in place of the final answer."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk']['memoryctl'] = memoryctl
+    asked = codex_request(core_profile)
+    rid = asked['request_id']
+    oid = f'o-{rid[:12]}'
+    _, deliveries = deliveries_case(rid, case)
+    turn_docs = answering_turn(oid, 'unused')[:1]
+    tid = turn_docs[0][1]['id']
+    put_docs(core_store(core_profile), harvest_original(rid), *turn_docs,
+             *[('delivery', dict(d, turn=tid)) for d in deliveries])
+    found = harvest.collect_answer(core_profile, rid)
+    assert found['state'] == 'held', found
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    assert harvest_rows(db) == []
+    cursors = json.loads((Path(core_profile['state_dir']) / 'cursors.json').read_text())['sessions']
+    assert cursors[asked['session_id']]['pending_request']['request_id'] == rid
+
+
+def test_a_notice_sharing_the_part_index_is_not_answer_text_and_parts_join_in_order(core_profile, tmp_path):
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk']['memoryctl'] = memoryctl
+    asked = codex_request(core_profile)
+    rid = asked['request_id']
+    oid = f'o-{rid[:12]}'
+    turn_docs = answering_turn(oid, 'unused')[:1]
+    tid = turn_docs[0][1]['id']
+    head = 'Here is what I learned.'
+    block = ONE_PRACTICE.format('in part two')
+    put_docs(core_store(core_profile), harvest_original(rid), *turn_docs,
+             ('delivery', core_delivery(tid, block, covers=[oid], part=1, parts=2)),
+             ('delivery', core_delivery(tid, head, covers=[oid], part=0, parts=2)),
+             ('delivery', core_delivery(tid, 'The harness stopped early.', covers=[oid], kind='notice')))
+    found = harvest.collect_answer(core_profile, rid)
+    assert found['state'] == 'answered', found
+    assert found['text'] == f'{head}\n\n{block}' and 'stopped early' not in found['text']
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [r[3] for r in harvest_rows(db)] == ['in part two']

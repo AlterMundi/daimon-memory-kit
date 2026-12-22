@@ -57,6 +57,14 @@
     that original.
   - The harness comes only from that turn's session. `--answering-harness`
     is gone; a text-only `ingest` names no body.
+  - Only the turn's own final reply is recorded. Every delivery must cover
+    exactly the question at its internal return address, and only one
+    complete, uniquely numbered set of published `answer` parts supplies the
+    text. Notices are skipped. Uncovered (draft or interim) deliveries,
+    progress, files and late texts hold the answer (#140 review).
+  - The pool is resolved once, at acceptance, by the reader's binding
+    validation (absolute, unique databases). A relative retained pool is held
+    before any write or retry lookup (#140 review).
 - The dmk writer is the bound runtime's `memoryctl.py`, called directly
   (`routing.dmk.memoryctl`), with the binding's pool in `HMK_DB_PATH` and
   `HMK_AGENT_MEMORY_BASE`. `routing.dmk.command` (a workspace wrapper that

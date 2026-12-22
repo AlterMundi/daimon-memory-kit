@@ -953,14 +953,29 @@ def pool_owner(profile):
     binding's `body_ref` host, and `harness` is the harness of the session that
     produced the answer. The pool written to is the binding's own pool. A
     missing registry name or pool raises Unattributable (the item is held).
+
+    The pool is resolved once, here, to an absolute path, and that path is what
+    the answer keeps: the binding is checked by the reader's own validation
+    (hmk_mcp.load_binding: an owner-local regular file whose pools have
+    unique absolute databases), and the binding and registry are named by
+    absolute paths. Nothing is resolved later against a working directory.
     """
+    from hmk_mcp import load_binding  # the reader's binding validation, imported only here
     dmk = profile.get('routing', {}).get('dmk', {})
     try:
-        binding = json.loads(Path(dmk['binding']).expanduser().read_text())
-        registry = json.loads(Path(dmk['labels']).expanduser().read_text())
-    except (KeyError, TypeError, OSError, ValueError) as error:
-        raise Unattributable('routing.dmk needs a readable binding and labels registry '
-                             f'({type(error).__name__})') from None
+        paths = [Path(dmk[key]).expanduser() for key in ('binding', 'labels')]
+    except (KeyError, TypeError) as error:
+        raise Unattributable(f'routing.dmk needs a binding and a labels registry ({type(error).__name__})') from None
+    if not all(path.is_absolute() for path in paths):
+        raise Unattributable('routing.dmk binding and labels must be absolute paths')
+    try:
+        binding = load_binding(paths[0])
+    except (OSError, ValueError) as error:
+        raise Unattributable(f'the binding is not valid for the reader ({error})') from None
+    try:
+        registry = json.loads(paths[1].read_text())
+    except (OSError, ValueError) as error:
+        raise Unattributable(f'the labels registry is unreadable ({type(error).__name__})') from None
     validate_registry(registry)
     if registry['overrides']:
         # A binding names a body, not an embodiment ID: an override cannot be matched to it.
@@ -976,10 +991,9 @@ def pool_owner(profile):
         raise Unattributable('the binding has no valid body_ref <kind>:<host>:<name>')
     pool = dmk.get('pool', 'main')
     databases = [p.get('database') for p in binding.get('pools') or [] if isinstance(p, dict) and p.get('name') == pool]
-    if len(databases) != 1 or not isinstance(databases[0], str) or not databases[0]:
+    if len(databases) != 1:
         raise Unattributable(f'the binding owns no single pool named {pool!r}')
-    return dict(being=name, being_ref=binding['being_ref'], host=parts[1], pool=pool,
-                database=str(Path(databases[0]).expanduser()))
+    return dict(being=name, being_ref=binding['being_ref'], host=parts[1], pool=pool, database=databases[0])
 
 
 def body_label(owner, harness):
@@ -1423,29 +1437,72 @@ def read_core_answer(profile, request):
                         reason=f'the answering turn carried {len(carried)} originals, not only the harvest question')
         row = con.execute("SELECT body FROM docs WHERE kind='session' AND id=?", (turn.get('session'),)).fetchone()
         session = require(json.loads(row[0]), dict, 'core session') if row else {}
-        parts = []
+        parts, elsewhere = [], 0
         for (dbody,) in con.execute("SELECT body FROM docs WHERE kind='delivery'"):
             delivery = require(json.loads(dbody), dict, 'core delivery')
             if delivery.get('turn') == tid:
                 parts.append(delivery)
+            elif oid in (delivery.get('covers') or []):
+                elsewhere += 1
     if session.get('conversation') != conversation:
         return dict(state='held', linked_turns=len(turns),
                     reason='the answering turn is not in the conversation the request asked')
     harness = session.get('harness')
     if not isinstance(harness, str) or not HARNESS_NAME.fullmatch(harness):
         return dict(state='held', linked_turns=len(turns), reason='the answering session records no harness')
-    if any((d.get('destination') or {}).get('surface') != 'internal' for d in parts):
-        return dict(state='held', linked_turns=len(turns), reason='a delivery of the answering turn left the core')
-    if any(set(d.get('covers') or []) - {oid} for d in parts):
-        return dict(state='held', linked_turns=len(turns),
-                    reason='a delivery of the answering turn covers another original')
-    parts.sort(key=lambda d: d.get('part') if isinstance(d.get('part'), int) else -1)
-    text = ''.join(d['text'] for d in parts if isinstance(d.get('text'), str))
-    if not text.strip():
-        return dict(state='held', linked_turns=len(turns), reason='the answering turn delivered no text')
+    text, why = answer_text(parts, oid, original.get('return_address') or {})
+    if elsewhere:
+        why = 'another turn has a delivery covering the question'
+    if why:
+        return dict(state='held', linked_turns=len(turns), reason=why)
     return dict(state='answered', text=text, harness=harness, linked_turns=len(turns),
                 answered_by=dict(entry=name, conversation=conversation, original=oid, turn=tid,
                                  session=turn.get('session')))
+
+
+def answer_text(deliveries, oid, address):
+    """The answering turn's own reply, by the core's delivery contract (daimon-core model.rs
+    `Delivery`, engine/turns.rs `deliver_parts`), or (None, why it is held).
+
+    Every delivery of the turn goes to the question's own internal return address and covers
+    exactly the question: an uncovered delivery (interim text said while the turn ran, a
+    draft) or one covering anything else holds the answer. Only `answer` deliveries supply
+    text, and they must be one complete set of published parts 0..n-1, each index once, all
+    of the same `parts` n. A `notice` (the harness's status, which may share an answer's part
+    index) is not text; progress, files and late texts hold the answer.
+    """
+    want = (address.get('surface'), address.get('conversation'))
+    answer = []
+    for d in deliveries:
+        to = d.get('destination') or {}
+        if to.get('surface') != 'internal':
+            return None, 'a delivery of the answering turn left the core'
+        if (to.get('surface'), to.get('conversation')) != want:
+            return None, 'a delivery of the answering turn went to another internal conversation'
+        if (d.get('covers') or []) != [oid]:
+            return None, ('a delivery of the answering turn covers nothing (interim or draft text)'
+                          if not d.get('covers') else 'a delivery of the answering turn covers another original')
+        if d.get('late') is not None:
+            return None, 'the answering turn published a late text'
+        if d.get('kind') == 'notice':
+            continue
+        if d.get('kind') != 'answer':
+            return None, f"the answering turn has a {d.get('kind') or 'kindless'} delivery"
+        answer.append(d)
+    if not answer:
+        return None, 'the answering turn delivered no answer'
+    count = answer[0].get('parts')
+    indexes = sorted(d.get('part') for d in answer if type(d.get('part')) is int)
+    if type(count) is not int or any(d.get('parts') != count for d in answer) or indexes != list(range(count)) \
+            or len(answer) != count:
+        return None, 'the answer is not one complete set of uniquely numbered parts'
+    if any((d.get('state') or {}).get('state') != 'published' or not isinstance(d.get('text'), str)
+           for d in answer):
+        return None, 'an answer part is not published text'
+    text = '\n\n'.join(d['text'] for d in sorted(answer, key=lambda d: d['part']))
+    if not text.strip():
+        return None, 'the answering turn delivered no text'
+    return text, None
 
 
 def collect_answer(profile, request, *, now=None):
@@ -1509,6 +1566,12 @@ def route(profile, answer, item, index):
         return dict(destination='dmk', action='hold',
                     reason='attribution: ' + (answer.get('attribution_hold') or
                                               'the answer was accepted without a destination pool owner'))
+    database = (answer.get('pool') or {}).get('database')
+    if destination == 'dmk' and (not isinstance(database, str) or not os.path.isabs(database)):
+        # An answer accepted by an earlier reader may keep a relative pool; it is never resolved
+        # against the consolidating process's working directory, for a write or a retry lookup.
+        return dict(destination='dmk', action='hold',
+                    reason='the accepted pool database is not an absolute path; nothing is written or looked up')
     if destination == 'dmk':
         dmk = routing.get('dmk', {})
         command, unbound = writer_command(dmk)
@@ -1601,22 +1664,34 @@ def writer_command(dmk):
     path of the runtime's scripts/memoryctl.py. A workspace wrapper (scripts/dmk) sources its
     own .env after it receives its environment and can point the write at another pool, so a
     `command` is not accepted. Returns (argv prefix, None) or (None, hold reason)."""
+    if 'command' in dmk:
+        # Refused even beside a valid memoryctl, so no profile can be read as using the wrapper.
+        return None, ('routing.dmk.command is not accepted: the harvest calls the bound runtime directly; '
+                      'remove it and set routing.dmk.memoryctl')
     path = dmk.get('memoryctl')
     if not isinstance(path, str) or not Path(path).is_absolute() or Path(path).name != 'memoryctl.py':
-        reason = ('routing.dmk.command is not accepted: the harvest calls the bound runtime directly; '
-                  'set routing.dmk.memoryctl' if 'command' in dmk else
-                  'routing.dmk.memoryctl must be the absolute path of the bound runtime\'s memoryctl.py')
-        return None, reason
+        return None, 'routing.dmk.memoryctl must be the absolute path of the bound runtime\'s memoryctl.py'
     if not Path(path).is_file():
         return None, f'routing.dmk.memoryctl {path} does not exist'
     return [sys.executable, '-B', path], None
 
 
+POOL_DB_VARS = ('HMK_DB_PATH', 'HERMES_DB_PATH')
+POOL_BASE_VARS = ('HMK_AGENT_MEMORY_BASE', 'AGENT_MEMORY_BASE', 'HMK_BASE_DIR', 'HERMES_AGENT_MEMORY_BASE')
+
+
 def pool_env(effect):
     """The writer is pointed at the binding's own pool, the one the label was derived from,
-    whatever the inherited environment names."""
-    database = Path(effect['database'])
-    return dict(os.environ, HMK_DB_PATH=str(database), HMK_AGENT_MEMORY_BASE=str(database.parent))
+    whatever the inherited environment names: as the workspace wrapper does for a caller that
+    names a pool (#142), every pool variable is set to that one pool and no inherited vault
+    stays. The database was resolved to an absolute path at acceptance."""
+    database = effect['database']
+    if not isinstance(database, str) or not os.path.isabs(database):
+        raise ValueError('the pool database must be absolute')
+    env = {k: v for k, v in os.environ.items() if k != 'HMK_VAULT_DIR'}
+    env.update({k: database for k in POOL_DB_VARS})
+    env.update({k: os.path.dirname(database) for k in POOL_BASE_VARS})
+    return env
 
 
 def perform(effect, runner):
