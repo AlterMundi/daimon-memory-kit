@@ -7,6 +7,7 @@ response body, credential or source content is copied into a human notice.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 
@@ -48,6 +49,39 @@ ALERTS_PROJECTED_CODES = {
     # The head capture batch did not move (a DMK effect, not a provider condition).
     'capture_stopped': 'worker_stalled',
 }
+
+
+STOPPED_STATES = ('prepared', 'decided', 'not_prepared', 'reselection_incomplete')
+SAFE_CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
+SAFE_TYPE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
+SAFE_SINCE = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ')
+OPERATION = re.compile(r"[^\x00-\x1f\x7f]{1,400} --sequence (\d+) --reason '<why>'")
+
+
+def stopped_notice(stopped):
+    """Summary (<= 280) and action (<= 500) for a stopped capture head, built only from checked
+    fields: the batch, since when, the cycles, a safe reason code (and exception class) and the
+    exact operation that works from its state. None when a field does not check."""
+    try:
+        sequence, cycles, state = stopped['sequence'], stopped['cycles'], stopped['state']
+        reason, error_type, operation = stopped['reason'], stopped.get('error_type'), stopped.get('operation')
+        if (type(sequence) is not int or sequence < 1 or type(cycles) is not int or cycles < 0
+                or state not in STOPPED_STATES or not SAFE_CODE.fullmatch(reason or '')
+                or not SAFE_SINCE.fullmatch(stopped.get('since') or '')
+                or (error_type is not None and not SAFE_TYPE.fullmatch(error_type))
+                or (operation is None) != (state in ('decided', 'not_prepared'))
+                or (operation is not None and not OPERATION.fullmatch(operation))):
+            return None
+    except (KeyError, TypeError):
+        return None
+    summary = (f"Memory capture stopped at batch {sequence} since {stopped['since']} ({cycles} cycles; "
+               f"{reason}{', ' + error_type if error_type else ''}).")
+    action = (f'Finish selecting it again: {operation}' if state == 'reselection_incomplete' else
+              f'Set it aside (its original is kept, nothing else is lost): {operation}' if operation else
+              'The next cycle finishes it once its cause is fixed.' if state == 'decided' else
+              'No batch is prepared yet, so nothing can be set aside: fix the cause (the captured source, '
+              'its storage or this version) and the next cycle retries.')
+    return summary, action
 
 
 def alerts_problem_code(code):
@@ -208,6 +242,9 @@ def safe_projection(inbox, *, after=0, limit=100):
                     if row['state']=='open' else 'Periodic backup protection was restored; memory processing has separate receipts.')
                     if phase=='backup' else ACTIONS[code]),source_at=created,updated_at=max(created,updated),
             processing_state=row['state'],work_preserved=True))
+        notice=stopped_notice(problem.get('stopped')) if code=='capture_stopped' and row['state']=='open' else None
+        if notice:  # the batch, the safe reason and the exact operation reach Alerts
+            items[-1].update(summary=notice[0],action=notice[1])
         if phase=='backup':
             items[-1]['summary']=('Periodic memory backup needs recovery; committed memory writes have separate receipts.'
                 if row['state']=='open' else 'Periodic memory backup protection restored.')

@@ -64,7 +64,7 @@ def test_tool_reply_keeps_request_pointer_and_turn_context():
     raw+=line('response_item',dict(type='function_call',call_id='issue',name='repo_issue_read',arguments='{"url":"https://forge.example/issue/37"}'))
     raw+=line('response_item',dict(type='function_call_output',call_id='issue',output='Mira offered a relay proposal.'))
     blocks=block_sources(codex_sources(raw,source='fixture'),'fixture:desk')
-    value=dict(outcome='applied',reason='Encounter',records=[dict(key='x',operation='add',shelf='episodes',title='Mira',source_ids=[blocks[-1]['id']])],links=[])
+    value=dict(outcome='applied',reason='Encounter',records=[dict(key='x',operation='add',shelf='episodes',title='Mira',source_ids=[blocks[-1]['id']],**IN)],links=[])
     result=selected_decision(value,blocks,[])
     assert 'https://forge.example/issue/37' in result['records'][0]['raw']
     assert '2024-08-03' in result['records'][0]['raw']
@@ -77,7 +77,7 @@ def test_retrieval_is_context_even_when_its_bytes_are_new():
     raw+=line(dict(type='function_call_output',call_id='r',output='Existing encounter'))
     blocks=block_sources(codex_sources(raw,source='fixture'),'fixture:desk')
     assert all(s['status']=='earlier_context' for s in blocks)
-    value=dict(outcome='applied',reason='Copy',records=[dict(key='x',operation='add',shelf='episodes',title='Existing',source_ids=[blocks[-1]['id']])],links=[])
+    value=dict(outcome='applied',reason='Copy',records=[dict(key='x',operation='add',shelf='episodes',title='Existing',source_ids=[blocks[-1]['id']],**IN)],links=[])
     with pytest.raises(ValueError,match='retrieved memory'):selected_decision(value,blocks,[])
 
 
@@ -96,7 +96,7 @@ def test_retrieval_context_supplies_date_without_becoming_new_experience():
     raw+=line(dict(type='function_call_output',call_id='r',output='Earlier memory recorded_at=2024-06-21: Leto proposed it.'))
     raw+=line(dict(type='message',role='user',content=[dict(type='input_text',text='That entry is wrong. Mira proposed it; June 21 was when the incorrect entry was written.')]))
     blocks=block_sources(codex_sources(raw,source='fixture'),'fixture:desk')
-    value=dict(outcome='applied',reason='New correction',records=[dict(key='x',operation='add',shelf='episodes',title='That entry is wrong',source_ids=[blocks[-1]['id']])],links=[])
+    value=dict(outcome='applied',reason='New correction',records=[dict(key='x',operation='add',shelf='episodes',title='That entry is wrong',source_ids=[blocks[-1]['id']],**IN)],links=[])
     result=selected_decision(value,blocks,[])
     assert 'retrieved_memory_context;' in result['records'][0]['raw']
     assert '2024-06-21' in result['records'][0]['raw']
@@ -107,7 +107,7 @@ def test_capture_cannot_demote_derived_account_or_replace_its_supports():
     original=dict(id=17,revision=4,raw='Earlier account',engram_type='semantic',
         source_metadata_json=json.dumps(dict(mode='inferred',evidence=['mem:original@2'])))
     value=dict(outcome='applied',reason='Correction',records=[dict(key='update',operation='update',
-        chapter_id=17,expected_revision=4,title='Tavi reported',source_ids=['human','memory:17'])],links=[])
+        chapter_id=17,expected_revision=4,title='Tavi reported',source_ids=['human','memory:17'],**IN)],links=[])
     before=json.dumps(value)
     with pytest.raises(ValueError,match='cannot overwrite an inferred/generated account'):
         selected_decision(value,sources(),[original])
@@ -145,7 +145,7 @@ def test_injected_instructions_do_not_become_the_encounters_causal_opener():
     assert blocks[0]['status']=='earlier_context'
     assert blocks[0]['channel']=='harness_instruction_context'
     assert blocks[0]['content']==injected  # Still available; originals are not deleted.
-    value=dict(outcome='applied',reason='Significant failure',records=[dict(key='x',operation='add',shelf='episodes',title='authentication_failed',source_ids=[blocks[-1]['id']])],links=[])
+    value=dict(outcome='applied',reason='Significant failure',records=[dict(key='x',operation='add',shelf='episodes',title='authentication_failed',source_ids=[blocks[-1]['id']],**IN)],links=[])
     result=selected_decision(value,blocks,[])['records'][0]['raw']
     assert 'June 4' in result and 'issue_comment' in result and 'delivered=false' in result
     assert 'Existing identity' not in result and 'AGENTS.md' not in result
@@ -173,7 +173,7 @@ def test_standalone_environment_is_context_not_a_human_encounter():
     assert blocks[0]['status']=='earlier_context' and blocks[0]['content']==frame
     assert blocks[1]['dependencies']==[]
     decision=dict(outcome='applied',reason='A meaningful failed contribution',records=[dict(
-        key='encounter',operation='add',shelf='episodes',title='Jo proposed a brace',source_ids=[blocks[1]['id']])],links=[])
+        key='encounter',operation='add',shelf='episodes',title='Jo proposed a brace',source_ids=[blocks[1]['id']],**IN)],links=[])
     assert frame not in selected_decision(decision,blocks,[])['records'][0]['raw']
     decision['records'][0]['source_ids'].append(blocks[0]['id'])
     with pytest.raises(ValueError,match='harness instructions'):

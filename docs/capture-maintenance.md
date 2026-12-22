@@ -163,16 +163,19 @@ This mode does not admit a mere title match as proof of semantic continuity.
 
 ## When capture stops
 
-A batch that does not move stays where it is; nothing is set aside by itself. Before any
-work, each worker cycle writes the head batch and how many cycles have started with it
-(`capture-head.json` in the state directory), so a cycle cut short is still counted. The
-operational alert `capture_stopped` goes out in the same cycle when a selection spends its
-corrections, and at the start of the second cycle with the same head for any other cause
+A batch that does not move stays where it is; nothing is set aside by itself. Each new head
+batch is recorded before it is worked on, at the start of a cycle and before every capture
+step within it, with how many cycles have started with it (`capture-head.json` in the state
+directory), so a cycle cut short during any batch is still counted. A selection again
+committed into the head slot starts its count anew. The operational alert `capture_stopped`
+goes out in the same cycle when a selection spends its corrections or a selection again is
+left unfinished, and at the start of the second cycle with the same head for any other cause
 (including a cycle that never finished). It carries the batch, since when, the cycles and a
 safe reason (a code and an exception class, never raw text), and names the operation that
-gets the head out of the state it stands in. It withdraws by itself when the head moves.
-The alert stays in the operational outbox, which the receiving Alerts service delivers; the
-night report shows it under "Could not be learned" as "Capture stopped since batch N".
+gets the head out of the state it stands in; the projection the receiving Alerts service
+reads carries the same batch, reason and operation in its summary and action. It withdraws
+by itself when the head moves. The night report shows it under "Could not be learned" as
+"Capture stopped since batch N".
 
 ```
 python scripts/memory_runtime.py set-aside --profile <profile> --sequence <head batch> --reason '<why>'
@@ -187,14 +190,22 @@ python scripts/memory_runtime.py reselect  --profile <profile> --sequence <batch
   restoring its sources, which were verified when the write happened.
 - No batch prepared yet (a captured source that cannot be restored or parsed): nothing to
   set aside; the alert says so. Fix the cause and the next cycle retries (#158).
+- A selection again whose head job was not written: `reselect` again, which finishes it.
 
 `reselect` makes a fresh selection of a batch set aside on request, as the next head
 batch. It reads the archived job, checks it against the ledger and checks the fingerprint
 of each source revision restored from the inbox; when any of that fails, or capture is in
-the middle of another batch, it says so and changes nothing.
+the middle of another batch, it says so and changes nothing. One durable write decides: the
+request in `set-aside.json`, naming the head batch. The head job is written after it, derived
+only from the verified original and that request. If that write fails, the worker freezes and
+writes nothing in that slot (`reselection_incomplete`, alerted at once) until `reselect` is run
+again, which writes the same job. Every write after a selection again (or a set-aside batch)
+is decided is finished by the next run without another model call.
 
 A final selection is validated whole before anything is written, including a self-link
-that vanishes and an applied selection that selects nothing once combined. A lookup's
+that vanishes, an applied selection that selects nothing once combined, and a record
+without `kind` or `why_durable` (a malformed answer, corrected like any other; a declared
+kind outside DMK's scope is still held and reported, never corrected). A lookup's
 envelope (outcome and one to eight request objects) is checked as a correction; each
 request is judged once, by its reader, and the model sees that reader's result.
 

@@ -288,6 +288,11 @@ def selected_decision(value, sources, canon, *, reuse_source_envelopes=False):
             raise ValueError('closed block-selection record with explicit operation required')
         if any(not isinstance(record.get(k),str) or not record[k].strip() for k in ('key','title')):
             raise ValueError(f'records[{index}] requires nonempty key and title')
+        # A missing declaration is a malformed answer (corrected before anything of the selection
+        # is written); a declared kind outside DMK's scope is judged, held and reported by the ledger.
+        missing = [k for k in ('kind', 'why_durable') if not isinstance(record.get(k), str) or not record[k].strip()]
+        if missing:
+            raise ValueError(f'records[{index}] must declare {" and ".join(missing)} as the supplied schema requires')
         if (not isinstance(record.get('source_ids'),list) or not record['source_ids']
                 or any(not isinstance(ref,str) for ref in record['source_ids'])):
             raise ValueError(f'records[{index}] requires a nonempty array of string source_ids')

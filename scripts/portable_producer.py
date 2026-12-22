@@ -229,6 +229,11 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                                  'version or set it aside with memory_runtime.py set-aside')
             if digest(job['inputs']) != job['input_hash']:
                 raise ValueError('producer inputs changed')
+        elif pending_reselection(state_dir, sequence):
+            # A selection again was committed into this slot but its job was not written: nothing is
+            # frozen or written here; running reselect again finishes it.
+            return {'state':'pending','reason':'selection again not finished','reason_code':'reselection_incomplete',
+                    'processed_through':index['after'],'proposer_invoked':False}
         else:
             group_path = state_dir/f"source-group-after-{index['after']}.json"
             if group_path.exists():
@@ -641,36 +646,66 @@ def archived_original(memory, inbox, state_dir, entry):
     return job
 
 
+def _reselection_job(original, entry, request, head):
+    """The head job of a selection again, derived only from the verified original and the committed
+    request, so running reselect again writes the same job."""
+    inputs = dict(original['inputs'], reselection=dict(of=entry['sequence'], selection=request['selection']))
+    return dict(owner=original['owner'], sequence=head, inputs=inputs, input_hash=digest(inputs),
+                code_hash=_code_hash(), request=dict(messages=selection.block_messages(inputs['sources'], [], inputs['context']),
+                response_schema=selection_navigation.response_schema()),
+                retrieval=original.get('retrieval', 'hybrid'), created_ns=request['at'], state='prepared')
+
+
+def pending_reselection(state_dir, head):
+    """The set-aside entry whose committed selection again is the head batch, if any."""
+    return next((e for e in set_aside_entries(state_dir) if e['state'] == 'reselecting'
+                 and e['requests'] and e['requests'][-1]['batch'] == head), None)
+
+
+def reselected_since(state_dir, head, since_ns):
+    """A being committed a selection again into the head slot after `since_ns`."""
+    entry = pending_reselection(state_dir, head)
+    return bool(entry) and entry['requests'][-1]['at'] > since_ns
+
+
 def reselect(memory, inbox, state_dir, sequence, reason):
     """Select a set-aside batch again, as the next head batch, from its verified original. When
     the original cannot be verified, or capture is in the middle of another batch, it says so and
-    changes nothing."""
+    changes nothing.
+
+    One durable write decides: the request in set-aside.json (state `reselecting`, naming the head
+    batch). Everything before it only reads. The head job written after it is derived from the
+    original and the request; if writing it fails, the head waits without writing anything (the
+    worker reports `reselection_incomplete`) and running reselect again finishes it."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError('a reason is required to select a batch again')
     state_dir = Path(state_dir).absolute()
     with _lock(inbox) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         entry = next((e for e in set_aside_entries(state_dir) if e['sequence'] == sequence), None)
-        if not entry or entry['state'] != 'set_aside':
-            raise ValueError(f'no batch {sequence} is set aside')
-        original = archived_original(memory, inbox, state_dir, entry)
         index = _head(state_dir)
         head = (index['sequence'] if index else 0) + 1
-        if ((state_dir/f'batch-{head}.json').exists() or (index or {}).get('window_group')
-                or (state_dir/f"source-group-after-{(index or {}).get('after', 0)}.json").exists()):
-            raise ValueError(f'capture is in the middle of batch {head}; select batch {sequence} again after it moves')
-        inputs = dict(original['inputs'], reselection=dict(of=sequence, selection=len(entry['selections'])+1))
-        request = dict(messages=selection.block_messages(inputs['sources'], [], inputs['context']),
-                       response_schema=selection_navigation.response_schema())
-        checkpoint(state_dir/f'batch-{head}.json', dict(
-            owner=original['owner'], sequence=head, inputs=inputs, input_hash=digest(inputs),
-            code_hash=_code_hash(), request=request, retrieval=original.get('retrieval', 'hybrid'),
-            created_ns=time.time_ns(), state='prepared'))
-        def change(e):
-            e['requests'].append(dict(reason=reason.strip()[:500], at=time.time_ns(), batch=head))
-            e['state'] = 'reselecting'
-            return e
-        _registry_update(state_dir, sequence, change)
+        resume = bool(entry) and entry['state'] == 'reselecting' and pending_reselection(state_dir, head) == entry
+        if not entry or (entry['state'] != 'set_aside' and not resume):
+            raise ValueError(f'no batch {sequence} is set aside')
+        original = archived_original(memory, inbox, state_dir, entry)
+        job_path = state_dir/f'batch-{head}.json'
+        if resume:
+            request = entry['requests'][-1]
+            if job_path.exists():
+                return dict(state='reselecting', sequence=sequence, batch=head)
+        else:
+            if (job_path.exists() or (index or {}).get('window_group') or pending_reselection(state_dir, head)
+                    or (state_dir/f"source-group-after-{(index or {}).get('after', 0)}.json").exists()):
+                raise ValueError(f'capture is in the middle of batch {head}; select batch {sequence} again after it moves')
+            request = dict(reason=reason.strip()[:500], at=time.time_ns(), batch=head,
+                           selection=len(entry['selections'])+1)
+            def change(e):
+                e['requests'].append(request)
+                e['state'] = 'reselecting'
+                return e
+            _registry_update(state_dir, sequence, change)  # the commit
+        checkpoint(job_path, _reselection_job(original, entry, request, head))
         return dict(state='reselecting', sequence=sequence, batch=head)
 
 
@@ -680,12 +715,17 @@ def set_aside_view(state_dir):
             for e in set_aside_entries(state_dir) if e['state'] != 'reselected']
 
 
-def head_operation(memory, state_dir, sequence, command):
+def head_operation(memory, state_dir, sequence, command, *, reselect_command=None):
     """The operation that gets the head batch out of the state it stands in: `set-aside` for a
-    prepared batch not yet decided; none for a decided one (the next cycle finishes it without
-    its sources) or one not prepared yet (fix the cause and the next cycle retries)."""
+    prepared batch not yet decided; `reselect` again for a selection again whose job was not
+    written; none for a decided one (the next cycle finishes it without its sources) or one not
+    prepared yet (fix the cause and the next cycle retries)."""
     path = Path(state_dir)/f'batch-{sequence}.json'
     if not path.exists():
+        entry = pending_reselection(state_dir, sequence)
+        if entry:
+            return 'reselection_incomplete', (f"{reselect_command or 'memory_runtime.py reselect --profile <profile>'} "
+                                              f"--sequence {entry['sequence']} --reason '<why>'")
         return 'not_prepared', None
     try:
         job = json.loads(path.read_text())

@@ -190,6 +190,11 @@ def load_memory(value):
     return memory
 
 
+def _operation(command, profile_path):
+    return " ".join(shlex.quote(str(a)) for a in (
+        sys.executable, Path(__file__).resolve(), command, "--profile", profile_path or "<profile>"))
+
+
 def run(value, profile_path=None):
     if not Path(value["inbox"]).is_file():
         raise ValueError("existing capture inbox required")
@@ -230,9 +235,9 @@ def run(value, profile_path=None):
         value["context"],
         organize=organize,
         snapshot_policy=value.get("snapshots"),
-        # The exact operation an alert names to set a held batch aside; the being can run it.
-        set_aside_command=" ".join(shlex.quote(str(a)) for a in (
-            sys.executable, Path(__file__).resolve(), "set-aside", "--profile", profile_path or "<profile>")),
+        # The exact operations an alert names (set a held batch aside; finish a selection again).
+        set_aside_command=_operation("set-aside", profile_path),
+        reselect_command=_operation("reselect", profile_path),
         **value["budgets"],
     )
     if 'routine_backup' in value.get('snapshots',{}):
