@@ -226,6 +226,7 @@ def test_paired_scope_survives_restart_and_refuses_replacement(tmp_path, monkeyp
         decision = dict(outcome='applied', reason='first shared sunrise',
                         selection_version='fixture-review/v1',
                         records=[dict(operation='add', key='sunrise', shelf='episodes',
+                                      scope=dict(kind='experience', why_durable='a shared first sunrise'),
                                       title='Sunrise at the lake', engram_type='episodic', raw=gateway_text)])
         saved = apply_review(ledger, binding, candidate, candidate['fingerprint'], decision)
         assert apply_review(ledger, binding, candidate, candidate['fingerprint'], decision) == saved
