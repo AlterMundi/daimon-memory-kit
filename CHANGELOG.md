@@ -49,13 +49,14 @@
     Project decisions, state, commands, routes and traps are kind and
     destination `project`.
   - The answering Topic judges redundancy: it checks `dmk_recall`, leaves out
-    what memory holds, and declares `already_in` (new field) or `corrects`.
+    what memory holds, and declares `already_in` (new field, a record UID;
+    anything else keeps the item out of DMK as a project note) or `corrects`.
     The script drops or holds nothing for being similar; `consolidate --apply`
     only notes `possible duplicate of <UID>` in its output.
   - The new `project` destination never writes to DMK. It lists the item,
     with every field it carried, under its Topic in `project-notes/` and in
     the night report. Each line is create-only, keyed
-    `[harvest <request>#<item>]`.
+    `[harvest <request>#<item>]`, with every field on that one line.
   - Consolidation guards: a `dmk` item that has no `why_durable`, is a
     `first_idea` without `context`, or has any written field (`text`,
     `context`, `corrects`, `why_durable`) dominated by paths, commands,
@@ -67,7 +68,8 @@
     owner's decision of 2026-12-22). The Topic updates it with its own tools
     and lists `project_updates` (`where`, `what`, `items`) or "nothing to
     update". The answer record and the night report keep them verbatim, and
-    the report flags a `project` item no update names as "project item not
+    the report flags a `project` item no update names (including a `dmk`
+    item the boundary routed to a project note) as "project item not
     filed". A malformed `project_updates` is treated as absent and flagged
     ("project_updates malformed: <reason>"); the answer's items still go
     through. The script never writes project files.

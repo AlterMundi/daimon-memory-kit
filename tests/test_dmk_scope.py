@@ -118,6 +118,7 @@ def test_the_questionnaire_asks_the_topic_to_check_memory_and_declare_redundancy
     assert 'a correction is always kept' in text
 
 
+UID = '0f8e2c4a-6b1d-4e3f-9a7c-5d2b8e1f4a60'
 MARA = 'Mara autorizó compartir las fotos del encuentro con el equipo.'
 MARA_NOT = 'Mara no autorizó compartir las fotos del encuentro con el equipo.'
 
@@ -159,11 +160,11 @@ def test_no_item_is_dropped_for_being_similar_the_report_only_notes_it(core_prof
 
 def test_already_in_is_kept_on_the_record_and_skips_the_note(core_profile, pool):
     db, run = pool
-    accepted(core_profile, answer(item(already_in='rec-123', **DURABLE)))
+    accepted(core_profile, answer(item(already_in=UID, **DURABLE)))
     [effect] = harvest.consolidate(core_profile, apply=True, runner=run)
     assert effect['performed'] and 'possible_duplicate' not in effect
     [(_, _, _, raw, meta)] = harvest_rows(db)
-    assert 'Already in: rec-123' in raw and 'already_in:rec-123' in json.loads(meta)['evidence']
+    assert f'Already in: {UID}' in raw and f'already_in:{UID}' in json.loads(meta)['evidence']
 
 
 def test_an_item_s_own_earlier_write_is_not_its_possible_duplicate(core_profile, pool):
@@ -300,3 +301,62 @@ def test_malformed_project_updates_are_treated_as_absent_and_flagged(core_profil
     report = harvest.night_report(harvest.plan(core_profile, now=NOW + dt.timedelta(days=1)), core_profile)
     assert f"- project_updates malformed: {saved['project_updates_malformed']}" in report
     assert '- project item not filed: #2 Deploys need the relay drained first.' in report
+
+
+TECHNICAL = 'see /srv/app/plan.md and scripts/run.sh --force for PR #142 at a1b2c3d4e5'
+
+
+def test_already_in_must_be_a_record_uid_or_the_item_stays_out_of_dmk(core_profile, pool):
+    db, run = pool
+    accepted(core_profile, answer(item(already_in=TECHNICAL, **DURABLE)))
+    [effect] = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert effect['action'] == 'project-note' and 'already_in' in effect['held_from_dmk']
+    assert harvest_rows(db) == []
+    notes = (Path(core_profile['state_dir']) / 'project-notes' / '100_2.md').read_text()
+    assert f'already_in: {TECHNICAL}' in notes  # the material is kept, outside DMK
+
+
+def test_a_multiline_project_note_replays_as_its_own_write(core_profile, pool):
+    db, run = pool
+    request = accepted(core_profile, answer(item(kind='project', text='one\ntwo', destination='project',
+                                                 context='first line\nsecond line')))
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    path = Path(core_profile['state_dir']) / 'answers' / f"{request['request_id']}.json"
+    saved = json.loads(path.read_text())
+    saved['consolidated'] = []  # the checkpoint is lost after the write
+    path.write_text(json.dumps(saved))
+    [again] = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert again['action'] == 'project-note' and again['performed']
+    notes = (Path(core_profile['state_dir']) / 'project-notes' / '100_2.md').read_text()
+    key = f"[harvest {request['request_id']}#1]"
+    [line] = [line for line in notes.splitlines() if key in line]
+    assert 'one\\ntwo' in line and 'first line\\nsecond line' in line and notes.count(key) == 1
+
+
+def test_items_routed_to_project_by_the_boundary_are_reported_unfiled_too():
+    answer_record = dict(items=[
+        dict(kind='project', destination='project', text='a project item'),
+        dict(kind='lesson', destination='dmk', text='a durable lesson', **DURABLE),
+        dict(kind='first_idea', destination='dmk', text='Guardar el plan', context=TECHNICAL, **DURABLE)])
+    assert harvest.unfiled_project_items(answer_record) == [1, 3]
+
+
+def test_stop_placed_during_the_duplicate_search_holds_the_write(core_profile, pool, tmp_path):
+    db, run = pool
+    accepted(core_profile, answer(item(**DURABLE)))
+    stop = tmp_path / 'STOP'
+
+    def runner(argv, **kw):
+        done = run(argv, **kw)
+        if 'search' in argv:
+            stop.touch()  # STOP arrives as the search returns
+        return done
+
+    def guard(effect):
+        return 'STOP is present' if stop.exists() else None
+    [held] = harvest.consolidate(core_profile, apply=True, runner=runner, before_effect=guard)
+    assert held['halted'] and harvest_rows(db) == []
+    stop.unlink()
+    harvest.consolidate(core_profile, apply=True, runner=run, before_effect=guard)
+    harvest.consolidate(core_profile, apply=True, runner=run, before_effect=guard)
+    assert len(harvest_rows(db)) == 1

@@ -934,10 +934,12 @@ def parse_project_updates(raw):
 
 
 def unfiled_project_items(answer):
-    """The 1-based numbers of the answer's `project` items that no project update names."""
+    """The 1-based numbers of the answer's effective project items (destination `project`, or a
+    `dmk` item the boundary routes to a project note) that no project update names."""
     filed = {n for update in answer.get('project_updates') or [] for n in update.get('items', [])}
     return [i + 1 for i, item in enumerate(answer.get('items', []))
-            if item.get('destination') == 'project' and i + 1 not in filed]
+            if (item.get('destination') == 'project' or (item.get('destination') == 'dmk' and dmk_scope_hold(item)))
+            and i + 1 not in filed]
 
 
 def ingest(profile, request, raw_answer, *, now=None):
@@ -1499,7 +1501,8 @@ def technical_words(text):
     return count, len(words)
 
 
-WRITTEN_FIELDS = ('text', 'context', 'corrects', 'why_durable')  # everything a dmk record stores
+WRITTEN_FIELDS = ('text', 'context', 'corrects', 'why_durable')  # free text a dmk record stores
+RECORD_UID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')  # already_in: a UID only
 
 
 def dmk_scope_hold(item):
@@ -1513,6 +1516,8 @@ def dmk_scope_hold(item):
         return 'no why_durable: nothing says why it lasts beyond this project'
     if item['kind'] == 'first_idea' and not (item.get('context') or '').strip():
         return 'a first_idea needs its context (where it appeared, who was there, what it connects to)'
+    if item.get('already_in') and not RECORD_UID.fullmatch(item['already_in']):
+        return 'already_in must be a record UID'
     for field in WRITTEN_FIELDS:
         technical, words = technical_words(item.get(field) or '')
         if technical >= TECHNICAL_MIN and technical >= TECHNICAL_RATIO * words:
@@ -1527,10 +1532,10 @@ def project_note(profile, answer, item, index, stamp, held):
     ends with its key `[harvest <request>#<item>]`: it is written once (perform)."""
     topic = str(answer.get('destination') or core_conversation_of(answer.get('session_id')) or 'unknown')
     log = Path(profile['state_dir']) / 'project-notes' / f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', topic)}.md"
-    extra = ''.join(f' · {field}: {item[field]}' for field in ('context', 'corrects', 'why_durable', 'already_in')
-                    if item.get(field))
+    extra = ''.join(f' · {field}: {one_line(item[field])}'
+                    for field in ('context', 'corrects', 'why_durable', 'already_in') if item.get(field))
     key = f"[harvest {answer['request_id']}#{index + 1}]"
-    entry = (f"- {stamp} · {item['kind']} · {item['text']}{extra}"
+    entry = (f"- {stamp} · {item['kind']} · {one_line(item['text'])}{extra}"
              + (f' · held from DMK: {held}' if held else '') + f' {key}\n')
     effect = dict(destination='project', action='project-note', topic=topic, log=str(log), entry=entry, key=key)
     if held:

@@ -165,7 +165,7 @@ and never overwritten.
 | Destination | Effect |
 |---|---|
 | `dmk` | Only inside the boundary in [What goes to DMK](#what-goes-to-dmk); anything else becomes a `project` note. A new record through the supported `memoryctl.py add-text` path, tagged `session-harvest`, with provenance metadata (being, session, request, delta end, harvest date, `why_durable`, `already_in`). Never `--if-revision`: nothing is overwritten. An item that `corrects` an earlier belief becomes a new record tagged `correction`, so the original stays. |
-| `project` | Never DMK. One line under its Topic in `<state_dir>/project-notes/<conversation>.md`, with every field the item carried (`context`, `corrects`, `why_durable`, `already_in`), listed in the night report, so the Topic keeps it in its own project record. Create-only: the line ends with its key `[harvest <request>#<item>]`. A replay finds the identical keyed line and acknowledges it; a different line under the same key is held for the owner. |
+| `project` | Never DMK. One line under its Topic in `<state_dir>/project-notes/<conversation>.md`, with every field the item carried (`context`, `corrects`, `why_durable`, `already_in`), listed in the night report, so the Topic keeps it in its own project record. Create-only: the line ends with its key `[harvest <request>#<item>]`, and every field is written on that one line (backslash, CR and LF escaped). A replay finds the identical keyed line and acknowledges it; a different line under the same key is held for the owner. |
 | `skill_change`, `new_skill` | A proposal file in the skills outbox, named after the target skill, for a pull request to AlterMundi/Skills. CompAII reviews and merges; the harvest never pushes. |
 | `context` | A proposal file (role contract, AGENTS context) for the owning repository. |
 | `experiment` | One dated line appended to the configured experiment log, only for experiments named in the profile. Unknown experiments are held. |
@@ -230,8 +230,10 @@ item that fails a guard is never written to DMK. Each guard is checked in order:
 The script does not judge redundancy. The answering Topic does: the
 questionnaire asks it to check memory with `dmk_recall` first, to leave out
 what memory already holds, to name in `already_in` the record an item adds to,
-and to say in `corrects` what an item corrects. No item is dropped or held for
-being similar to a record. A correction is always a new record tagged
+and to say in `corrects` what an item corrects. `already_in` must be a record
+UID; a `dmk` item whose `already_in` is anything else becomes a `project` note,
+so the material is kept outside DMK. No item is dropped or held for being
+similar to a record. A correction is always a new record tagged
 `correction`.
 
 For the owner's review, `consolidate --apply` adds a note to an item's output
@@ -259,8 +261,8 @@ lists what it updated in the block as `project_updates`, each with `where`,
 `"nothing to update"`. The script never writes project files. It keeps
 `project_updates` verbatim in the answer record (secret-like values withheld)
 and shows them in the night report, under "Project updates, by Topic". A
-`project` item that no update names is flagged there as `project item not
-filed`. A malformed `project_updates` never refuses the answer. It is treated
+`project` item that no update names, including a `dmk` item the boundary
+routed to a project note, is flagged there as `project item not filed`. A malformed `project_updates` never refuses the answer. It is treated
 as absent: the items still go through, the report says `project_updates
 malformed: <reason>`, and every `project` item is flagged as not filed.
 
