@@ -183,16 +183,16 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
 ~~~json
 {
   "schema": "dmk.session-harvest-profile/v1",
-  "being": "compaii",
+  "being": "BEING",
   "mode": "dry-run",
   "state_dir": "/private/state/session-harvest",
   "inventory": [{
-    "kind": "core-entries", "owner": "compaii",
+    "kind": "core-entries", "owner": "BEING",
     "transcript_roots": {"claude": ["/private/claude/seat-a/config/projects",
                                     "/private/claude/seat-b/config/projects"],
                          "codex": ["/private/codex/sessions"]},
-    "entries": [{"entry": "/private/state/daimon-rewrite/entry.json", "conversation": "100:483421"},
-                {"entry": "/private/state/daimon-ratios", "name": "ratios", "conversation": "100:490563"}]
+    "entries": [{"entry": "/private/state/daimon-TOPIC/entry.json", "conversation": "<chat>:<thread>"},
+                {"entry": "/private/state/daimon-OTHER", "name": "other", "conversation": "<chat>:<thread>"}]
   }],
   "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2, "initial_lookback_days": 7},
   "window": {"hold_hours": 6},
@@ -238,7 +238,7 @@ follow-up (see the CHANGELOG).
 `inventory` is one `core-entries` source object or a list of them; every
 source names the same `owner` as the profile. Session keys in cursors and
 answers are `core:<entry name>:<core session ID>`, for example
-`core:sabioastra:160773344:491195~2`.
+`core:<entry name>:<chat>:<thread>~2`.
 
 For each registered new-core entry the harvest:
 
@@ -322,7 +322,7 @@ that pair. A held request stays pending, with the reason under
 `collect` returns `held`, and `consolidate` holds the answer until it is
 eligible again. A renewal, a harness change or a late reply keeps the request.
 
-Example: CompAII's harvested Topics, each named with its conversation key,
+Example: a being's harvested Topics, each named with its conversation key.
 A named entry that is missing or broken holds only its own pair. A Topic that is
 not named, such as the reviewers or the sleep Topic, is neither asked nor
 read.
@@ -330,22 +330,22 @@ read.
 ~~~json
 {
   "schema": "dmk.session-harvest-profile/v1",
-  "being": "compaii",
+  "being": "BEING",
   "mode": "dry-run",
-  "state_dir": "/home/debian/.local/state/dmk-session-harvest/compaii-core",
+  "state_dir": "/home/USER/.local/state/dmk-session-harvest/BEING-core",
   "inventory": [
-    {"kind": "core-entries", "owner": "compaii",
-     "transcript_roots": {"claude": ["/home/debian/.claude/projects",
-                                     "/home/debian/.local/state/claude-altermundi/<account>/config/projects"]},
+    {"kind": "core-entries", "owner": "BEING",
+     "transcript_roots": {"claude": ["/home/USER/.claude/projects",
+                                     "/home/USER/.local/state/ACCOUNT-POOL/<account>/config/projects"]},
      "entries": [
-       {"entry": "/home/debian/.local/state/daimon-rewrite/entry.json", "conversation": "<Rewrite key>"},
-       {"entry": "/home/debian/.local/state/daimon-ratios/entry.json", "conversation": "<Ratios key>"},
-       {"entry": "/home/debian/.local/state/daimon-brainstorm/entry.json", "conversation": "<BrainStorm key>"}
+       {"entry": "/home/USER/.local/state/daimon-TOPIC-A/entry.json", "conversation": "<TOPIC-A key>"},
+       {"entry": "/home/USER/.local/state/daimon-TOPIC-B/entry.json", "conversation": "<TOPIC-B key>"},
+       {"entry": "/home/USER/.local/state/daimon-TOPIC-C/entry.json", "conversation": "<TOPIC-C key>"}
      ]}
   ],
   "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2},
   "window": {"hold_hours": 6},
-  "routing": {"dmk": {"memoryctl": "/home/debian/.local/share/daimon-memory-kit/runtime/current/scripts/memoryctl.py",
+  "routing": {"dmk": {"memoryctl": "/home/USER/.local/share/daimon-memory-kit/runtime/current/scripts/memoryctl.py",
                       "shelf": "library", "binding": "<owner binding>", "labels": "<owner labels registry>"}}
 }
 ~~~
