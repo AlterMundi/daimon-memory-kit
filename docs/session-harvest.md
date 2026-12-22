@@ -10,6 +10,23 @@ What it leaves untouched: the capture worker, sleep triage, memory ownership,
 existing records and every other being's sessions. It adds no model call of its
 own; the only model work is the answer each conversation gives in its own turn.
 
+## In v3.14.0: dry run only
+
+This release ships the inventory and the plan, not the ingest. Under the
+arbiter's split of #138 the harvest is **dry-run only, in code**:
+
+- `plan` refuses a `live` profile;
+- `requests`, `ingest` and `consolidate --apply` are refused (exit 3) before anything is read or
+  written.
+
+No profile key, flag or option turns them back on. `expire`, `status` and a dry
+`consolidate` (the effects of answers an earlier release recorded) still work,
+so pending questions from an earlier release can be reconciled. Harvest ingest
+returns in its own release, on the core ingress `harvest` routine path: it
+reads the answering harness from the core's record and calls the bound DMK
+runtime directly, never a workspace wrapper. The steps below describe the full
+flow as designed; steps 2 to 4 do not run in this release.
+
 ## Flow
 
 1. **Plan** (model-free, `session_harvest.py plan`). Reads the owner's Gateway
@@ -210,7 +227,13 @@ any, may be asked for each conversation. The same decision is repeated when
    is generated, so an enrollment added later cannot redirect a question. A
    saved plan whose selector is not the session's current canonical selector
    (for example a plan written by an earlier version with a name selector) is
-   withheld: run `plan` again.
+   withheld: run `plan` again. A withheld plan from `dry-run` recorded no
+   pending request, so a new plan may ask at once. One from `live` did: its
+   request ID stays the session's pending request, and a new plan skips the
+   session as already asked. Keep that plan, reconcile the pending question
+   first (ingest its answer, or `expire` it once it is known not to have been
+   sent or no answer is expected), and only then plan again. A withheld
+   regeneration is never evidence that the question was not sent.
    Without `destinations` only the earlier Gateway-only behaviour remains: a
    Gateway topic is addressed by its title (two topics with one title are
    held), and no core conversation is asked.
