@@ -864,8 +864,11 @@ def test_collect_names_the_body_only_from_the_core_record(core_profile, tmp_path
     oid = f'o-{rid[:12]}'
     put_docs(store, *answering_turn(oid, '', state='running'))
     assert harvest.collect_answer(core_profile, rid)['state'] == 'pending'  # a linked turn is unfinished
+    # A harness change: the core archives the codex session and opens a claude one in the same conversation.
     put_docs(store, ('session', dict(id='100:2~claude', conversation='100:2', harness='claude',
-                                     state=dict(state='open'))))
+                                     state=dict(state='open'))),
+             ('session', dict(id='100:2~1', conversation='100:2', harness='codex', native_session=CODEX_NATIVE,
+                              revision=2, state=dict(state='archived'))))
     with closing(sqlite3.connect(store)) as con:
         con.execute("DELETE FROM docs WHERE kind IN ('turn', 'delivery') AND body LIKE ?", (f'%{oid}%',))
         con.commit()
@@ -1700,3 +1703,95 @@ def test_a_scalar_transcript_root_is_refused_at_load(core_profile, tmp_path, whe
     target['transcript_roots'] = dict(claude=str(tmp_path / 'claude' / 'seat-b' / 'projects'))
     with pytest.raises(ValueError, match='list of absolute directories'):
         harvest.load_profile(save_profile(core_profile, tmp_path))
+
+
+# SabioAstra, redesign r2 (sabioastra-dmk-140-redesign-r2.md): the revalidation saw only the named entry.
+# One conversation, one decision over the whole profile, for plan, ingress, collect and consolidate.
+
+def sibling_evidence(core_profile, tmp_path):
+    """CoreCodex (100:2) gets its own flag store, agreeing at first; the others keep the shared one."""
+    own = make_flag_store(tmp_path / 'flags' / 'codex-own.sqlite', [('100:1', 'new'), ('100:2', 'new'), ('100:3', 'new')])
+    rewrite_entry(tmp_path / 'state' / 'daimon-corecodex' / 'entry.json', flag_store=str(own))
+    return own
+
+
+def conflict(core_profile, tmp_path, case):
+    """Introduce one conflict about 100:2 after the plan; return how to undo it."""
+    shared, own = flag_path(tmp_path), tmp_path / 'flags' / 'codex-own.sqlite'
+    if case in ('flag-sibling-says-old', 'flag-selected-says-old'):
+        store = shared if case == 'flag-sibling-says-old' else own
+        set_owner(store, '100:2', 'old')
+        return lambda profile: set_owner(store, '100:2', 'new')
+    # Another owned entry records the same conversation, from its own copy of the store.
+    if not (tmp_path / 'state' / 'daimon-codexcopy').exists():
+        make_entry(tmp_path / 'state', 'codexcopy', 'core-codex.sql', ('100:2', 'CoreCodex'), 'codex',
+                   flag_store=shared)
+    core_profile['inventory'][0]['entries'].append(dict(entry=str(tmp_path / 'state' / 'daimon-codexcopy')))
+    if case == 'arbiter-in-sibling':
+        make_arbiter(tmp_path, 'codexcopy')
+    elif case == 'arbiter-in-selected':
+        make_arbiter(tmp_path, 'corecodex')
+    # 'two-entries' leaves both copies non-arbiter: the conversation is ambiguous.
+    def undo(profile):
+        profile['inventory'][0]['entries'] = [e for e in profile['inventory'][0]['entries']
+                                              if not e['entry'].endswith('daimon-codexcopy')]
+        with closing(sqlite3.connect(core_store(profile))) as con:
+            body = json.loads(con.execute("SELECT body FROM docs WHERE kind='conversation'").fetchone()[0])
+            con.execute("UPDATE docs SET body=? WHERE kind='conversation'", (json.dumps(dict(body, arbiter=False)),))
+            con.commit()
+    return undo
+
+
+CONFLICTS = ['flag-sibling-says-old', 'flag-selected-says-old', 'arbiter-in-sibling', 'arbiter-in-selected',
+             'two-entries']
+
+
+@pytest.mark.parametrize('case', CONFLICTS)
+def test_one_conversation_decision_holds_at_plan_ingress_collect_and_consolidate(core_profile, tmp_path, capsys,
+                                                                                 case):
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    sibling_evidence(core_profile, tmp_path)
+    first = one_question(core_profile)  # 100:2, CoreClaude (100:1) also eligible
+    second_profile = json.loads(json.dumps(core_profile))
+    rid = first['request_id']
+    put_docs(core_store(core_profile), harvest_original(rid),
+             *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format(f'one row for {case}')))
+    undo = conflict(core_profile, tmp_path, case)
+
+    # plan: a fresh night does not ask 100:2
+    fresh = dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run')
+    assert 'CoreCodex' not in asked_titles(harvest.plan(fresh, now=NOW))
+    # ingress: held, exit 4, still pending
+    capsys.readouterr()
+    assert harvest.main(['ingress', '--profile', save_profile(core_profile, tmp_path), '--request-id', rid]) == 4
+    assert json.loads(capsys.readouterr().out)['state'] == 'held'
+    # collect: held, nothing accepted
+    found = harvest.collect_answer(core_profile, rid)
+    assert found['state'] == 'held' and 'not eligible now' in found['reason']
+    assert pending_of(core_profile, first) == rid and harvest_rows(db) == []
+
+    # consolidate: an answer accepted before the conflict is held, never written
+    undo(core_profile)
+    assert harvest.collect_answer(core_profile, rid)['state'] == 'answered'
+    conflict(core_profile, tmp_path, case)
+    effects = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [e['action'] for e in effects] == ['hold'] and harvest_rows(db) == []
+    # the conflict removed: the same request writes exactly one row, once
+    undo(core_profile)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    [(title, _, _, raw, meta)] = harvest_rows(db)
+    assert rid in title and raw == f'one row for {case}' and json.loads(meta)['source_event_id'] == f'{rid}#1'
+    assert second_profile['budget']['max_sessions_per_night'] == 1  # no second budget slot was spent
+
+
+def test_ingress_holds_while_another_request_is_outstanding_for_the_conversation(core_profile):
+    asked = one_question(core_profile)
+    cursors = Path(core_profile['state_dir']) / 'cursors.json'
+    state = json.loads(cursors.read_text())
+    state['sessions']['core:retired:100:2~0'] = dict(pending_request=dict(
+        request_id='older-0-request', destination='100:2', through_turn=1, through_at='2026-12-01T00:00:00+00:00'))
+    cursors.write_text(json.dumps(state))
+    with pytest.raises(harvest.IneligibleRequest, match='another pending request'):
+        harvest.ingress_item(core_profile, asked['request_id'])

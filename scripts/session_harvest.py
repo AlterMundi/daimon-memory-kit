@@ -61,6 +61,7 @@ MAX_ITEM_CHARS = 2000
 INVENTORY_KINDS = ('core-entries',)
 EXCLUDED = 'excluded (arbiter, or by conversation key or entry)'
 # Keys of the retired Gateway addressing; a profile naming one is refused, never read.
+NOT_OWN = "not the entry's own conversation; only the entry's conversation is asked"
 NO_CONVERSATION_RECORD = 'the core store has no record of the conversation; its arbiter status is unknown'
 RETIRED_KEYS = ('destinations', 'exclude_titles', 'sleep_topic', 'exclude_session_ids', 'selector')
 
@@ -363,9 +364,10 @@ def unreadable_entry_placeholder(spec, name):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     return [dict(id=f'unread:{key}', title=spec.get('title') or title, source=name,
-                 conversation=key, shadow=True, busy=False, excluded=False,
+                 conversation=key, shadow=True, busy=False, arbiter=False,
                  flag_store=entry.get('flag_store') if isinstance(entry.get('flag_store'), str) else None,
-                 inactive_reason='entry unreadable tonight; its conversation is held', turns=[])]
+                 held_reason='an entry naming it is unreadable tonight; the conversation is held',
+                 inactive_reason='entry unreadable tonight', turns=[])]
 
 
 def finish_time(state):
@@ -433,10 +435,7 @@ def core_entry_sessions(cfg, spec, name, being, notes):
         key = f"core:{name}:{session['id']}"
         inactive = None
         if not own:
-            inactive = "not the entry's own conversation; only the entry's conversation is asked"
-        elif not isinstance(conversations.get(session.get('conversation'), {}).get('arbiter'), bool):
-            # Arbiter status needs positive evidence: no conversation record, no question.
-            inactive = NO_CONVERSATION_RECORD
+            inactive = NOT_OWN
         elif (session.get('state') or {}).get('state') != 'open':
             # A renewed conversation answers from its open native session; the old one is gone.
             inactive = 'archived native session; the conversation no longer holds its context'
@@ -449,9 +448,9 @@ def core_entry_sessions(cfg, spec, name, being, notes):
             conversation=session.get('conversation'), native_session=session.get('native_session'),
             harness=session.get('harness'), transcript=transcript,
             flag_store=entry.get('flag_store') if isinstance(entry.get('flag_store'), str) else None,
-            arbiter=bool(conversation.get('arbiter')),
-            busy=session['id'] in running, excluded=bool(conversation.get('arbiter')),
-            inactive_reason=inactive, turns=sorted(turns.get(session['id'], []))))
+            # Tri-state: True, False, or None when the record does not say (no positive evidence).
+            arbiter=conversation.get('arbiter') if isinstance(conversation.get('arbiter'), bool) else None,
+            busy=session['id'] in running, inactive_reason=inactive, turns=sorted(turns.get(session['id'], []))))
     if not sessions:
         notes.append(f'{name}: the core store has no session yet; its conversation is held')
         return unreadable_entry_placeholder(spec, name)
@@ -495,17 +494,23 @@ def ownership(stores, key, cache):
     return cache[key]
 
 
-def resolve_destinations(profile, sessions, notes=None):
-    """Decide once, before budgeting, which session (if any) may be asked for each conversation.
+def conversation_decisions(profile, sessions):
+    """The one eligibility decision per conversation, over the whole profile.
 
-    A harvest question is addressed with core data and nobody else's: the entry is in the
-    profile, the conversation is that entry's own (from its core record), and the engine flag
-    gives it to the new core. Exclusions name a conversation key (`exclude_conversations`) or
-    an entry (`exclude_entries`); an arbiter conversation is never asked. No old-engine store
-    is read, so no old-engine data can change who is asked. Ownership fails closed: a missing,
-    unreadable or disagreeing flag holds the conversation.
+    Every session that any entry of the profile records for a conversation is evidence
+    about it, whichever entry it comes from: one conversation, one decision, never a
+    per-entry one. A conversation may be asked (or its question admitted, its answer
+    accepted or written) only when all of it agrees:
+    - it is not excluded by key (`exclude_conversations`), and no entry recording it is
+      excluded (`exclude_entries`);
+    - no entry that recorded it is unreadable tonight;
+    - every core record of it says positively that it is not an arbiter (any `true`
+      excludes it; a missing record or field is a doubt);
+    - every engine flag store the profile names (sources and every entry) is readable and
+      gives it to the new core (no owner row is the old engine; disagreement holds it);
+    - at most one entry's session can answer for it (otherwise it is ambiguous).
+    Returns {conversation: reason or None}.
     """
-    notes = [] if notes is None else notes
     excluded_keys, excluded_entries, stores = set(), set(), []
     for cfg in inventory_sources(profile):
         excluded_keys |= set(cfg.get('exclude_conversations', []))
@@ -514,36 +519,63 @@ def resolve_destinations(profile, sessions, notes=None):
             stores.append(cfg['flag_store'])
     stores += [s['flag_store'] for s in sessions if s.get('flag_store')]
     stores = list(dict.fromkeys(stores))
-    excluded_keys |= {s['conversation'] for s in sessions if s.get('arbiter') and s.get('conversation')}
-    cache = {}
+    groups = {}
     for session in sessions:
-        session['blocked'], session['destination'] = None, None
-        own = session.get('conversation')
-        if session.get('excluded') or own in excluded_keys or session['source'] in excluded_entries:
-            session['blocked'] = EXCLUDED
+        groups.setdefault(session.get('conversation'), []).append(session)
+    decisions, cache = {}, {}
+    for conversation, group in groups.items():
+        if not isinstance(conversation, str) or not conversation:
+            decisions[conversation] = 'the core record names no conversation'
             continue
-        if session.get('inactive_reason'):
-            session['blocked'] = session['inactive_reason']
+        if conversation in excluded_keys or any(s['source'] in excluded_entries for s in group) \
+                or any(s.get('arbiter') is True for s in group):
+            decisions[conversation] = EXCLUDED
             continue
-        state, owner = ownership(stores, own, cache)
+        held = next((s['held_reason'] for s in group if s.get('held_reason')), None)
+        if held:
+            decisions[conversation] = held
+            continue
+        if any(s.get('arbiter') is not False for s in group):
+            decisions[conversation] = NO_CONVERSATION_RECORD
+            continue
+        state, owner = ownership(stores, conversation, cache)
         if state == 'unavailable':
-            session['blocked'] = f'deferred: engine flag unavailable ({owner})'
+            decisions[conversation] = f'deferred: engine flag unavailable ({owner})'
         elif state == 'none':
-            session['blocked'] = 'deferred: no engine flag configured; a core question needs ownership proof'
+            decisions[conversation] = 'deferred: no engine flag configured; a core question needs ownership proof'
         elif owner != 'new':
-            session['blocked'] = 'served by the old engine (engine flag); asked once it moves to the new core'
+            decisions[conversation] = 'served by the old engine (engine flag); asked once it moves to the new core'
         else:
-            session['destination'] = own
-    active = {}
+            active = [s for s in group if not s.get('inactive_reason')]
+            if len(active) > 1:
+                names = ', '.join(f"{s['title']} ({s['source']})" for s in active)
+                decisions[conversation] = f'deferred: {conversation} is reached by more than one session ({names})'
+            else:
+                decisions[conversation] = None
+    return decisions
+
+
+def resolve_destinations(profile, sessions, notes=None):
+    """Decide once, before budgeting, which session (if any) may be asked for each conversation.
+
+    The conversation's decision (`conversation_decisions`, over the whole profile) comes
+    first; a session that is not its entry's own conversation, or an archived native
+    session, is then not asked either. No old-engine store is read.
+    """
+    decisions = conversation_decisions(profile, sessions)
     for session in sessions:
-        if not session['blocked']:
-            active.setdefault(session['destination'], []).append(session)
-    for destination, group in active.items():
-        if len(group) > 1:
-            names = ', '.join(f"{s['title']} ({s['source']})" for s in group)
-            for session in group:
-                session['blocked'] = f'deferred: {destination} is reached by more than one session ({names})'
-    return sessions
+        own = session.get('conversation')
+        session['blocked'] = decisions.get(own) or session.get('inactive_reason')
+        session['destination'] = None if session['blocked'] else own
+    return decisions
+
+
+def addressing(profile):
+    """The plan's whole-profile view, read now: (sessions, decisions, notes). Shared by plan,
+    ingress, collect and consolidate, so nothing is decided from a part of the evidence."""
+    sessions, notes = collect(profile)
+    decisions = resolve_destinations(profile, sessions, notes)
+    return sessions, decisions, notes
 
 
 def outstanding(cursors, notes):
@@ -785,7 +817,7 @@ def plan(profile, *, now=None):
     lookback = now - dt.timedelta(days=float(budget.get('initial_lookback_days', 7)))
     quota = quota_state(profile)
     candidates, skipped = [], []
-    sessions, notes = collect(profile)
+    sessions, decisions, notes = addressing(profile)
     sources = {}
     for session in sessions:
         if session.get('shadow'):
@@ -793,7 +825,6 @@ def plan(profile, *, now=None):
         summary = sources.setdefault(session['source'], dict(sessions=0, completed_turns=0))
         summary['sessions'] += 1
         summary['completed_turns'] += len(session['turns'])
-    resolve_destinations(profile, sessions, notes)
     waiting, unmapped = outstanding(cursors, notes)
     for session in sessions:
         if session.get('shadow'):
@@ -1041,71 +1072,37 @@ class IneligibleRequest(ValueError):
     """The recorded conversation is no longer one the harvest may ask, by current core data."""
 
 
-def ineligibility(profile, key, destination):
-    """Why `key` may not be asked (or its answer used) for `destination` now, or None.
+def ineligibility(profile, key, destination, view=None):
+    """Why `key` may not be asked (or its answer accepted or written) for `destination` now, or None.
 
-    The plan's addressing rule, applied again to current data at ingress, collect and
-    consolidate: the entry is still in the profile and the owner's; its conversation, by
-    its entry.json and by its core record now, is the recorded destination; the session
-    belongs to it; the core record positively says it is not an arbiter; it is not excluded
-    by conversation key or entry; and the engine flag gives it to the new core. Any doubt
-    is a reason. A mismatch is never redirected to another conversation.
+    The plan's own decision, recomputed from current data over the whole profile
+    (`addressing`), not from the named entry alone: the conversation's decision must be
+    eligible, and the request's session must still be a session of that conversation in
+    its entry, which still serves it. An archived session stays valid (a renewal or a late
+    reply keeps the request, its destination and its provenance). A mismatch is never
+    redirected to another conversation. `view` reuses one `addressing` result.
     """
     match = CORE_SESSION_KEY.fullmatch(str(key))
     if not match:
         return f'session {key} is not a new-core session'
     if not isinstance(destination, str) or not destination:
         return 'the request names no conversation'
-    name, core_session = match.groups()
-    sources = [source for source in inventory_sources(profile) if source.get('kind') == 'core-entries']
-    owners = [(source, spec) for source in sources for spec in source['entries'] if entry_name(spec) == name]
-    if len(owners) != 1:
+    name = match.group(1)
+    specs = [spec for source in inventory_sources(profile) if source.get('kind') == 'core-entries'
+             for spec in source['entries'] if entry_name(spec) == name]
+    if len(specs) != 1:
         return f'the profile no longer names a single core entry {name!r}'
-    source, spec = owners[0]
-    if any(destination in s.get('exclude_conversations', []) for s in sources):
-        return f'{destination} is excluded (exclude_conversations)'
-    if any(name in s.get('exclude_entries', []) for s in sources):
-        return f'entry {name} is excluded (exclude_entries)'
-    try:
-        path = entry_file(spec)
-        if not path.exists():
-            return f'entry {name} has no entry.json now'
-        entry = checked_entry(json.loads(path.read_text()))
-        if str(entry.get('being', '')).casefold() != profile['being'].casefold():
-            return f'entry {name} is not {profile["being"]}\'s own'
-        serves = (entry.get('conversation') or {}).get('id') if isinstance(entry.get('conversation'), dict) else None
-        if serves != destination:
-            return f'entry {name} now serves {serves!r}, not {destination}'
-        database = Path(entry['dir']) / 'core.sqlite'
-        if not database.exists():
-            return f'entry {name} has no core store now'
-        with closing(open_core_readonly(database)) as con:
-            rows = {kind: body for kind, body in con.execute(
-                "SELECT kind, body FROM docs WHERE (kind='conversation' AND id=?) OR (kind='session' AND id=?)",
-                (destination, core_session))}
-        if 'conversation' not in rows:
-            return NO_CONVERSATION_RECORD
-        conversation = require(json.loads(rows['conversation']), dict, 'core conversation document')
-        if conversation.get('arbiter') is not False:
-            return f'{destination} is an arbiter conversation' if conversation.get('arbiter') else \
-                NO_CONVERSATION_RECORD.replace('has no record of the conversation', 'does not say the conversation is not an arbiter')
-        session = require(json.loads(rows['session']), dict, 'core session document') if 'session' in rows else {}
-        if session.get('conversation') != destination:
-            return f'core session {core_session} is not a session of {destination} now'
-        stores = list(dict.fromkeys([s['flag_store'] for s in sources if s.get('flag_store')] +
-                                    ([entry['flag_store']] if isinstance(entry.get('flag_store'), str) else [])))
-    except PathRejected:
-        raise
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as error:
-        return f'entry {name} is unreadable now ({type(error).__name__}: {error})'
-    state, owner = ownership(stores, destination, {})
-    if state == 'none':
-        return 'no engine flag configured; a core question needs ownership proof'
-    if state == 'unavailable':
-        return f'engine flag unavailable ({owner})'
-    if owner != 'new':
-        return f'{destination} is served by the {owner} engine now'
-    return None
+    sessions, decisions, _ = view or addressing(profile)
+    mine = next((s for s in sessions if s['id'] == key), None)
+    if mine is None:
+        return f'entry {name} no longer records session {key} (unreadable, retired or not the owner\'s)'
+    if mine.get('conversation') != destination:
+        return f'session {key} belongs to {mine.get("conversation")!r} now, not {destination}'
+    if mine.get('inactive_reason') == NOT_OWN:
+        return f'entry {name} no longer serves {destination}'
+    if destination not in decisions:
+        return f'no entry records {destination} now'
+    return decisions[destination]
 
 
 def hold_pending(profile, key, request, reason, now=None):
@@ -1132,6 +1129,9 @@ def ingress_item(profile, request, *, now=None):
         raise ValueError('no pending harvest request with that ID')
     key, pending = found
     reason = ineligibility(profile, key, pending.get('destination'))
+    others = [k for k, _ in outstanding(state['sessions'], [])[0].get(pending.get('destination'), []) if k != key]
+    if not reason and others:  # the plan's one-question-per-conversation rule, at admission too
+        reason = f"another pending request (session {others[0]}) is outstanding for {pending['destination']}"
     if reason:
         hold_pending(profile, key, request, reason, now)
         raise IneligibleRequest(f'request {request} is held, not admitted: {reason}')
@@ -1406,15 +1406,20 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
     if not answers.exists():
         return effects
     live = apply and profile['mode'] == 'live'
-    retained = [(path, json.loads(path.read_text())) for path in sorted(answers.glob('*.json'))]
-    for path, answer in retained:  # before any effect: a kept pool that is not absolute stops the run
-        if (answer.get('pool') or {}).get('database') is not None:
-            absolute_path(answer['pool']['database'], 'state answer pool.database')
-    for path in sorted(answers.glob('*.json')):
+    view = None
+    files = sorted(answers.glob('*.json'))  # one list, validated and then processed
+    for path in files:  # before any effect, one file at a time: a kept pool that is not absolute stops the run
+        pool = json.loads(path.read_text()).get('pool') or {}
+        if pool.get('database') is not None:
+            absolute_path(pool['database'], 'state answer pool.database')
+    for path in files:
         answer = json.loads(path.read_text())
         done = set(answer.get('consolidated', []))
+        if set(range(len(answer['items']))) <= done:
+            continue  # completed: no eligibility read
+        view = view or addressing(profile)
         reason = ineligibility(profile, answer.get('session_id'),
-                               answer.get('destination') or core_conversation_of(answer.get('session_id')))
+                               answer.get('destination') or core_conversation_of(answer.get('session_id')), view)
         for index, item in enumerate(answer['items']):
             if index in done:
                 continue

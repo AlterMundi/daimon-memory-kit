@@ -102,6 +102,14 @@
   stays pending with its reason (`ingress` exits 4) and is never admitted or
   redirected. A kept answer is held until its conversation is eligible again.
   Misplaced exclusion keys and scalar `transcript_roots` are refused at load.
+- Eligibility is one decision per conversation over the whole profile
+  (`conversation_decisions`), shared by `plan`, `ingress`, `collect` and
+  `consolidate` through one `addressing` view. Every entry and flag store
+  that mentions the conversation counts: a sibling entry's flag
+  disagreement, a sibling's arbiter record, an unreadable sibling entry or
+  two entries serving it make it ineligible everywhere (SabioAstra, redesign
+  r2). Consolidation validates one file list, one file at a time, and reads
+  no eligibility for completed answers.
 - One SQLite opener (`open_core_readonly`, a `Path.as_uri()` URI) reads core
   and engine flag stores; transcript roots are `glob.escape`d and used
   literally. `%`, `?`, `#`, `[...]` and spaces in a name are ordinary: tests

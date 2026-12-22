@@ -287,8 +287,11 @@ any, may be asked for each conversation. Only core data decides:
    core record. The question goes to that conversation through the core
    ingress; there is no selector, title or target list.
 3. **Exclusions** name a conversation key (`exclude_conversations`) or an
-   entry (`exclude_entries`). A core conversation marked `arbiter` is
-   excluded.
+   entry (`exclude_entries`). A conversation is excluded when any entry that
+   records it is excluded, or when any core record of it says `arbiter`.
+   Every record must say `arbiter: false` explicitly; a missing record or
+   field holds the conversation. An entry that is unreadable tonight holds
+   the conversation it names.
 4. **The engine flag says `new`.** The flag stores come from the entries and
    the sources (`flag_store`).
    - A conversation with no owner row is served by the old engine (the flag's
@@ -298,7 +301,13 @@ any, may be asked for each conversation. Only core data decides:
    - Without any flag store, no conversation is asked: a core question needs
      ownership proof.
 5. **At most one session per conversation.** If more than one active session
-   remains for a conversation, all of them are held.
+   remains for a conversation, from one entry or several, all of them are
+   held.
+
+Rules 2–5 are **one decision per conversation, over the whole profile**
+(`conversation_decisions`). Every entry and every flag store that mentions a
+conversation is evidence about it, and any disagreement, arbiter signal or
+ambiguity makes it ineligible. Nothing is decided per entry.
 6. **One outstanding question per conversation.** Each pending request
    records its conversation (`destination`); a pending request written
    before that is mapped through the conversation in its `core:` key. A
@@ -310,14 +319,14 @@ any, may be asked for each conversation. Only core data decides:
 No old-engine store, and no other database, is opened to decide any of this,
 so none can change who is asked.
 
-**The same rule is applied again before anything is used.** `ingress`,
-`collect` and `consolidate` re-check the request against current core data
-(`ineligibility`). The entry must still be in the profile and the owner's,
-and its conversation (by `entry.json` and by its core record now) must be the
-recorded destination. The session must belong to it. The core record must
-say positively that it is not an arbiter; a missing conversation record, or
-one without `arbiter`, is a doubt. It must not be excluded, and the engine
-flag must say `new`.
+**The same decision is made again before anything is used.** `ingress`,
+`collect` and `consolidate` recompute the plan's whole-profile view
+(`addressing`, the function `plan` uses) from current data. The
+conversation's decision must be eligible, and the request's session must
+still be a session of that conversation in an entry that still serves it.
+An archived session stays valid, so a harness change or a late reply keeps
+the request, its destination and its provenance. `ingress` also holds while
+another request is outstanding for the same conversation.
 - On any mismatch the request stays pending, with the reason recorded under
   `pending_request.held`, and nothing is redirected.
 - `ingress` prints `{"state": "held", "reason": ...}` and exits 4; nothing is
