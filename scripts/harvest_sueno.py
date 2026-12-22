@@ -100,7 +100,8 @@ def stop(cfg, reason):
 def guard(cfg, effect):
     """None when `effect` may be performed now, otherwise why not. Called immediately before each
     effect: a running pipeline can outlive a disabled timer, and STOP or the human can arrive at any
-    moment. A human's return ends the sleep `interrupted`; its request stays pending with its wake."""
+    moment. A human's return ends the sleep `interrupted`; its request stays pending with its wake.
+    STOP is read last, after every read that can be slow, so a STOP placed during them is seen."""
     if sueno_watch.stop_present(cfg):
         return 'STOP is present'
     _, wake = wake_of(cfg)
@@ -115,6 +116,8 @@ def guard(cfg, effect):
         end_wake(cfg, 'interrupted', f'a human turn arrived before the {effect}; its request stays pending',
                  human_turn=human)
         return f"a human turn arrived ({human['source']} {human['id']})"
+    if sueno_watch.stop_present(cfg):  # the last check: nothing is read between it and the effect
+        return 'STOP is present'
     return None
 
 
@@ -158,11 +161,19 @@ def night(cfg, profile, harvest):
     held = guard(cfg, 'next step')
     if held:
         return report('held', reason=held)
+    # An accepted answer is settled from its one record before any budget is counted: a request
+    # whose answer was saved is never pending again, never resumed and never admitted again.
+    harvest.settle_accepted(profile)
     budget = int(cfg.get('max_requests_per_sleep', 1))
     pending = harvest.pending_requests(profile)
     inherited = sorted(rid for rid, (_, record) in pending.items()
                        if record.get('wake') and wake['id'] not in record.get('wakes', []))
-    for rid in inherited[:max(0, budget - len(harvest.wake_requests(profile, wake['id'])))]:
+    resumed = inherited[:max(0, budget - len(harvest.wake_requests(profile, wake['id'])))]
+    if resumed:
+        held = guard(cfg, 'resume')
+        if held:
+            return report('held', reason=held)
+    for rid in resumed:
         harvest.claim(profile, rid, wake['id'])  # resumed: recorded on the request before it is touched
     mine = harvest.wake_requests(profile, wake['id'])
     if len(mine) < budget:

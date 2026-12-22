@@ -48,7 +48,9 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from codex_coordinator import checkpoint
+if str(Path(__file__).resolve().parent) not in sys.path:  # `python -I` drops the script's directory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from codex_coordinator import checkpoint  # noqa: E402 - the sibling module of this release
 
 PROFILE_SCHEMA = 'dmk.session-harvest-profile/v1'
 PLAN_SCHEMA = 'dmk.session-harvest-plan/v1'
@@ -925,7 +927,14 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
     answers.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = answers / f'{request}.json'
     if target.exists():
-        raise ValueError('answer already recorded')
+        saved = json.loads(target.read_text())
+        if saved.get('answer_sha256') != record['answer_sha256'] or str(saved.get('session_id')) != str(key):
+            raise ValueError('answer already recorded')
+        # The same answer, accepted before an interruption: its cursor move is completed and the
+        # saved record, with its original evidence, is the acceptance.
+        advance_cursor(entry, saved)
+        checkpoint(cursor_path, state)
+        return saved
     # Two files, written in this order: the answer, then the cursor. An interruption between
     # them is completed from the answer by `settle_accepted`, never by asking again.
     checkpoint(target, record)
@@ -1366,7 +1375,13 @@ def route(profile, answer, item, index):
                     reason=f"no configured experiment log named {item['target']!r}")
     key = f'[harvest {item_event_id(answer, index)}]'
     return dict(destination='experiment', action='append-log', log=selected['log'], key=key,
-                entry=f"- {stamp} · session {answer['session_id']} · {item['kind']}: {item['text']} {key}\n")
+                entry=f"- {stamp} · session {answer['session_id']} · {item['kind']}: {one_line(item['text'])} {key}\n")
+
+
+def one_line(text):
+    """A reversible single-line form of a field for keyed line logs: backslash, CR and LF are
+    escaped, so a keyed entry is always exactly one line and a replay compares it whole."""
+    return text.replace('\\', '\\\\').replace('\r', '\\r').replace('\n', '\\n')
 
 
 def slug(text):
@@ -1383,24 +1398,27 @@ def proposal_body(item, provenance):
     return '\n'.join(lines) + '\n'
 
 
-def apply_guard(sueno_config, stop_file=None):
-    """The hand-run apply's `before_effect`: STOP (sueno.json's outbox STOP, or `stop_file`) and
-    the human's return since the command started, by the watcher's own `human_since` over the
-    sources sueno.json names. A source that cannot be read halts too."""
+def apply_guard(sueno_config, stop_file=None, *, started):
+    """The hand-run apply's `before_effect`: the human's return since `started` (taken on command
+    entry, before any file is loaded), by the watcher's own `human_since` over the sources
+    sueno.json names, then STOP, read last: sueno.json's outbox STOP and, in addition, `stop_file`.
+    Either marker stops. A source that cannot be read halts too."""
     import sueno_watch  # shipped beside this script
     cfg = sueno_watch.load(sueno_config)
-    stop = Path(sueno_watch.absolute_path(stop_file, 'cli --stop-file')) if stop_file else sueno_watch.stop_file(cfg)
-    started = sueno_watch.now()
+    stops = [sueno_watch.stop_file(cfg)]
+    if stop_file:
+        stops.append(Path(sueno_watch.absolute_path(stop_file, 'cli --stop-file')))
 
     def before_effect(effect):
-        if stop.exists():
-            return f'STOP is present ({stop})'
         try:
             human = sueno_watch.human_since(cfg, started)
         except sueno_watch.Unreadable as error:
             return f'cannot tell whether a human returned: {error}'
         if human:
             return f"a human turn arrived ({human['source']} {human['id']})"
+        present = [str(stop) for stop in stops if stop.exists()]  # the last check before the effect
+        if present:
+            return f"STOP is present ({', '.join(present)})"
         return None
     return before_effect
 
@@ -1596,6 +1614,8 @@ def night_report(result, profile):
 
 
 def main(argv=None):
+    import sueno_watch  # shipped beside this script
+    started = sueno_watch.now()  # the human's-return window opens on entry, before any file is loaded
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('plan', 'ingress', 'collect', 'ingest', 'expire', 'consolidate', 'status'):
@@ -1609,8 +1629,9 @@ def main(argv=None):
             p.add_argument('--apply', action='store_true')
             p.add_argument('--sueno-config', help="Sueño's sueno.json: its STOP file and the watcher's sources "
                                                   "for the human's return, checked before every effect")
-            p.add_argument('--stop-file', help='a STOP file to check instead of the one in sueno.json')
+            p.add_argument('--stop-file', help="an additional STOP file, checked as well as sueno.json's")
     args = parser.parse_args(argv)
+    args.started = started
     try:
         if getattr(args, 'answer_file', None) is not None:
             absolute_path(args.answer_file, 'cli --answer-file')
@@ -1653,7 +1674,7 @@ def command(args, profile):
                 print("session_harvest: consolidate --apply on a live profile needs --sueno-config: STOP and "
                       "the human's return are checked before every effect", file=sys.stderr)
                 return 2
-            before_effect = apply_guard(args.sueno_config, args.stop_file)
+            before_effect = apply_guard(args.sueno_config, args.stop_file, started=args.started)
         halted = False
         for effect in consolidate(profile, apply=args.apply, before_effect=before_effect):
             effect.pop('body', None)

@@ -25,7 +25,17 @@
     `--sueno-config` (optionally `--stop-file`). It checks STOP and the
     human's return (the watcher's `human_since`) before every effect, and a
     halt exits 4. **Breaking** for a live `consolidate --apply` run without
-    it: it now exits 2.
+    it: it now exits 2. `--stop-file` adds a marker; it never replaces
+    sueno.json's STOP. The human's-return window opens on command entry.
+  - STOP is the last check before every effect, after every read (Sueño's
+    admission and resume, and the hand-run apply).
+  - An accepted answer never holds a wake: `night` settles saved answers
+    before counting its budget, and a repeated `collect` of the same answer
+    completes the cursor and keeps the original record.
+  - Experiment-log entries are one line (backslash, CR and LF escaped), so a
+    replay of a multi-line item is acknowledged, not held as divergent.
+  - `session_harvest.py` runs under `python -I` (it adds its own directory
+    for its sibling modules).
   - `parse_answer` refuses a block that is not an object.
   - STOP and the human's return are checked before every effect, the watcher
     spends no wake while STOP is present, and `check --dry-run` writes

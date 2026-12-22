@@ -49,14 +49,19 @@ same command simply runs again:
   item). A retry acknowledges only its own identical write. Anything else is
   held, never overwritten or duplicated.
 - **An acceptance interrupted between its two writes** (the answer, then the
-  cursor) is completed from the saved answer by `settle_accepted`, which `plan`
-  runs.
+  cursor) is completed from the saved answer by `settle_accepted`. `night`
+  runs it first, before any budget is counted, and `plan` runs it too, so a
+  request whose answer was saved never holds a wake. A repeated `collect` of
+  the same answer completes the cursor and keeps the saved record and its
+  original evidence.
 
 ## STOP and the human's return
 
 These are checked immediately before every effect: the plan, the resume and the
 admission. A running pipeline can outlive a disabled timer, so the check is not
-only made when the run starts.
+only made when the run starts. STOP is read last, after the human's-return read
+and every other read that can be slow, so a STOP placed during them still holds
+the effect.
 - If STOP (a file in `outbox`) is present, nothing is performed.
 - If a human turn arrived after the silence began, the sleep ends
   `interrupted`.
@@ -70,10 +75,11 @@ canary and starts no pipeline.
 The owner's hand-run apply is guarded the same way. On a live profile,
 `session_harvest.py consolidate --apply` refuses to run (exit 2) without
 `--sueno-config <sueno.json>`. Before every effect it checks:
-- STOP: the file in `outbox`, or the file named by `--stop-file`;
-- a human turn since the command started, read by the watcher's own
-  `human_since` over the sources `sueno.json` names. A source that cannot be
-  read also halts.
+- a human turn since the command was entered, before any file is loaded, read
+  by the watcher's own `human_since` over the sources `sueno.json` names. A
+  source that cannot be read also halts.
+- then, last, STOP: the file in `outbox` and, in addition, any file named by
+  `--stop-file`. Either one present stops.
 
 A halt performs nothing more and exits 4. The item stays unconsolidated, and
 running the command again once STOP is cleared writes it exactly once.
