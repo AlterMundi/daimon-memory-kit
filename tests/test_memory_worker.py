@@ -163,3 +163,28 @@ def test_bounded_progress_has_distinct_safe_receipt(setup,monkeypatch,reason,cod
     monkeypatch.setattr(memory_worker,'process_once',lambda *a,**k:dict(state='pending',reason=reason))
     result=run(memory,inbox,state,propose,binding,organize=no_organization,max_steps=1)
     assert result['status']['phases']['capture']['reason_code']==code
+
+
+def test_the_run_report_keeps_what_dmk_scope_held_across_idle_steps(setup,monkeypatch):
+    """SabioAstra #147 finding 6: a held capture record and a held account stay in the run's
+    status (count and ledger receipt) after the later idle steps replace each phase's status;
+    a replayed report of the same receipt is not counted twice."""
+    memory,inbox,state,_,binding,_,_=setup
+    indexing(monkeypatch)
+    def propose(request,path):
+        sources=json.loads(request['messages'][1]['content'])['sources']
+        return {'selection':dict(outcome='applied',reason='Status',links=[],records=[
+            dict(key='jo',operation='add',shelf='episodes',title='Jo',source_ids=[sources[0]['id']],
+                 kind='project',why_durable='status')]),'dispatch':{'model':'fixture','calls':1}}
+    held=dict(state='complete',held_from_dmk=1,event_key='organization-event',reason_code='account_held_outside_dmk_scope')
+    replies=iter([held,dict(held,replayed=True)])
+    result=run(memory,inbox,state,propose,binding,organize=lambda:next(replies,dict(state='idle')),max_steps=12)
+    status=result['status']
+    assert status['phases']['capture']['state']=='idle' and status['phases']['organization']['state']=='idle'
+    reported=status['held_from_dmk']
+    assert reported['count']==2 and [r['phase'] for r in reported['receipts']]==['capture','organization']
+    capture=next(o['result'] for o in result['outcomes'] if o['result'].get('held_from_dmk'))
+    assert reported['receipts'][0]['event_key']==capture['receipt']['event_key']
+    assert reported['receipts'][1]==dict(phase='organization',event_key='organization-event',held=1,
+                                         reason_code='account_held_outside_dmk_scope')
+    assert observe(state)['held_from_dmk']==reported

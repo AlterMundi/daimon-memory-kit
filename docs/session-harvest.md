@@ -206,18 +206,46 @@ input it judged, under the current scope text:
   same scope text, is held again. The record is not rewritten, and the hold
   carries `reported_before` instead of being counted a second time (ledger
   table `dmk_scope_holds`).
+- **Restart:** if the organization stops after the ledger committed its
+  decision, the next run restores the hold from the retained job and the
+  committed receipt and reports it then. The next unchanged run makes no model
+  call.
 
-Each hold appears once in the worker's status, on the run that decided it.
+Each hold appears once in the worker's status, on the run that decided it. The
+run's status keeps `held_from_dmk`, a count and the ledger receipt (event key)
+of each hold, after later idle steps replace each phase's status. A replayed
+report of the same receipt is not counted twice.
+
+**Jobs left by v3.18.1.** Organization jobs that v3.18.1 prepared or staged
+resume, with the same owner and input checks. Their policy names the v3.18.1
+module, which is kept byte for byte in `scripts/compat/` and checked by hash.
+Retained generations and reviews are reused. A request that may already have
+been sent is repeated exactly, so its retained dispatch answers it. A staged
+application is retried as its own ledger event. A proposal from that version
+declares no scope, so the ledger reports it and does not write it. It was not
+judged under the scope, so the account is asked again under it.
 
 **How an update is judged.** An update is judged as the record it leaves: the
 same guards as a new record on its declaration and written text, and it must say
-what it corrects (`corrects`). An existing record changes only to correct it or
+what it corrects (`corrects`). The title it leaves is checked: its own title, or
+the current one if it gives none. An existing record changes only to correct it or
 to add a genuinely new interpretation of the same thing. Anything else is a new
 record or nothing.
 
-The capture's raw text is a verbatim source excerpt, kept as evidence, so the
-technical guard reads what the writer chose (title and summary) and the declared
-fields. Whether an excerpt is project detail is judged through the declared kind.
+The technical guard checks each written field on its own: the title, the
+summary and the raw text. A record with no summary gets one derived from its
+raw text, so checking the raw text covers it. One exemption: a raw text that
+the writer itself built by quoting source blocks (`raw_origin:
+source_excerpt`, set only by `source_selection.source_decision`, the worker's
+capture). Such a text is evidence, and it can contain commands without being
+about commands. Whether it is project detail is judged through the declared
+kind. The ledger refuses `raw_origin` from any other writer.
+
+The ledger checks record keys over the whole selection, before the scope filters
+it. A duplicate or missing key is an explicit error, and the batch stays pending
+for a retry. Validation is pure. Only an admitted update changes its support
+edges, and links to a held record are dropped whether they name it by key or by
+chapter ID.
 
 Writers that are not automatic keep their own authority: the being's deliberate
 curation (`memoryctl add-text`/`revise` and the curation tool), operator imports

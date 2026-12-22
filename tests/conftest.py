@@ -191,17 +191,22 @@ def _remove_tree(path):
     shutil.rmtree(path, onexc=writable) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=writable)
 
 
+def cleanup_session_tree(base):
+    """Remove this session's own base temp tree, read-only release installs included, and nothing
+    else: a sibling with the same owner or prefix is not this session's."""
+    base = Path(base)
+    if base.is_dir() and not base.is_symlink():
+        _remove_tree(base)
+
+
 def pytest_sessionfinish(session, exitstatus):
-    """Leave nothing in the temporary directory (often RAM): this session's base temp, which holds
-    read-only installed releases pytest cannot remove, and the `garbage-*` trees earlier sessions
-    left behind for that reason."""
+    """Leave nothing of this session in the temporary directory (often RAM). Only the session's
+    own base temp is removed; it holds read-only installed releases pytest cannot remove."""
     factory = getattr(session.config, '_tmp_path_factory', None)
     base = getattr(factory, '_basetemp', None)
     if base is None or os.environ.get('DMK_KEEP_TEST_TMP'):
         return
-    for path in [base, *Path(base).parent.glob('garbage-*')]:
-        try:
-            if path.is_dir() and path.stat().st_uid == os.getuid():
-                _remove_tree(path)
-        except OSError:
-            pass
+    try:
+        cleanup_session_tree(base)
+    except OSError:
+        pass

@@ -20,8 +20,26 @@
   - **Behaviour change:** a caller of the ledger that declares no scope (dream
     consolidation, Codex projection, sleep review, retained worker proposals
     made before this release) has its records reported, not written.
-  - Tests remove their temporary trees, including the read-only release
-    installs, when the session ends.
+  - Each written field is checked on its own: the title an update leaves (its
+    own or the current one), the summary, and the raw text. The only
+    exemption is a raw text the worker's capture built itself by quoting
+    source blocks (`raw_origin`). The ledger refuses that claim from any other
+    writer.
+  - Key uniqueness is checked over the original selection. An ambiguous batch
+    fails explicitly and stays pending. Validation is pure: only an admitted
+    update retires its support edges. Links to a held record are dropped,
+    whether by key or by chapter ID.
+  - A restart after the canonical commit restores an organization hold from the
+    retained job and receipt, so the next unchanged run calls no model.
+  - Organization jobs that v3.18.1 prepared or staged resume. The predecessor
+    module is kept in `scripts/compat/` and checked by hash. Their retained
+    dispatches are reused, and a staged application is retried as its own
+    event. A proposal from that version declares no scope, so it is reported
+    and not written.
+  - The worker's run status keeps `held_from_dmk` (a count and each ledger
+    receipt) across idle steps, with no double count on replay.
+  - Tests remove their own session's temporary tree when the session ends,
+    including read-only release installs, and nothing else.
 
 - Harvest follow-up (SabioAstra's non-blocking notes on #145):
   - Keyed log lines (experiment log, project notes) escape every line

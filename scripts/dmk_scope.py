@@ -85,10 +85,21 @@ def hold(item):
                                    or not item['already_in'].strip('0-')):  # the nil UUID names no record
         return 'already_in must be a record UID'
     for field in WRITTEN_FIELDS:
-        technical, words = technical_words(item.get(field) or '')
-        if technical >= TECHNICAL_MIN and technical >= TECHNICAL_RATIO * words:
-            return f'{field} is dominated by paths, commands, references or hashes ({technical} of {words} words)'
+        held = technical_hold(field, item.get(field))
+        if held:
+            return held
     return None
+
+
+def technical_hold(field, value):
+    """Why one written field is dominated by technical words, or None."""
+    technical, words = technical_words(value or '')
+    if technical >= TECHNICAL_MIN and technical >= TECHNICAL_RATIO * words:
+        return f'{field} is dominated by paths, commands, references or hashes ({technical} of {words} words)'
+    return None
+
+
+SOURCE_EXCERPT = 'source_excerpt'  # raw_origin set only by the writer that quotes source blocks
 
 
 def hold_update(item):
@@ -103,18 +114,35 @@ def hold_update(item):
     return None
 
 
-def admit_record(record):
-    """Why a ledger record (`capturectl` decision schema) may not be written, or None. The record
-    carries its declaration in `scope` (SCOPE_FIELDS); the checked text is what the writer
-    chose, the title and summary. A verbatim source excerpt (`raw` of a capture) is evidence and
-    is judged through the declared kind. A record with no declaration is held."""
+def admit_record(record, current=None):
+    """Why a ledger record (`capturectl` decision schema) may not be written, or None.
+
+    The record carries its declaration in `scope` (SCOPE_FIELDS), judged by `hold` (an update by
+    `hold_update`). Each written field is then checked on its own, as the record will be left:
+    the effective title (an update keeps `current`'s when it gives none), the summary and the
+    author-selected `raw`. Only a raw the writer established as a verbatim quotation of source
+    blocks (`raw_origin` SOURCE_EXCERPT, set by source_selection.source_decision) is exempt: a
+    real lesson is not dropped because the dialogue it quotes contains commands; whether the
+    quotation is project detail is judged through the declared kind. A record with no
+    declaration is held."""
     scope = record.get('scope')
     if not isinstance(scope, dict) or set(scope) - set(SCOPE_FIELDS) \
             or any(not isinstance(v, str) for v in scope.values()):
         return 'no DMK scope declared (kind, why_durable): nothing says it is transversal'
-    text = ' '.join(str(record.get(k) or '') for k in ('title', 'summary')).strip()
-    item = dict(scope, text=text)
-    return hold_update(item) if record.get('operation') == 'update' else hold(item)
+    held = hold_update(dict(scope)) if record.get('operation') == 'update' else hold(dict(scope))
+    if held:
+        return held
+    current = current or {}
+    # The title an update leaves is its own or the current one; a summary not given is derived
+    # from raw by the writer, so it is judged with raw.
+    fields = dict(title=record.get('title') or current.get('title'), summary=record.get('summary'))
+    if record.get('raw_origin') != SOURCE_EXCERPT:
+        fields['raw'] = record.get('raw')
+    for field, value in fields.items():
+        held = technical_hold(field, value)
+        if held:
+            return held
+    return None
 
 
 def scope_schema():

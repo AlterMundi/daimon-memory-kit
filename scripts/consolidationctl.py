@@ -192,7 +192,9 @@ def apply(manifest, decision, *, stream_id, sequence, event_id, selection_versio
                 if not target or target[0] == 'episodic' or target[1] not in {'library','plans','mc-social','mc-skills','mc-places'}:
                     raise ValueError('consolidation cannot overwrite episodes/identity')
 
-        for record in records:
+    def retire_support(con, admitted):
+        # Only an admitted update replaces its support: a held one leaves the graph untouched.
+        for record in admitted:
             if record.get('operation') != 'update':
                 continue
             cid = record['chapter_id']
@@ -205,7 +207,8 @@ def apply(manifest, decision, *, stream_id, sequence, event_id, selection_versio
                     con.execute("DELETE FROM chapter_links WHERE src_chapter_id=? AND dst_chapter_id=? AND link_type='supported-by'",
                                 (cid, edge['dst_chapter_id']))
 
-    return ledger.assess(staged['event_key'], proposal, _validator=validate, _fault_hook=_fault_hook)
+    return ledger.assess(staged['event_key'], proposal, _validator=validate, _fault_hook=_fault_hook,
+                         _on_admitted=retire_support)
 
 
 def main():

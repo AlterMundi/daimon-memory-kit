@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -39,8 +40,33 @@ ACCOUNT_SCHEMA=dict(type='object',required=['claims','scope'],properties=dict(
     scope=dmk_scope.scope_schema()))
 
 
-def _policy(model_policy,max_revisions):
-    return digest([POLICY,model_policy,max_revisions,Path(__file__).read_text(),Path(assertions.__file__).read_text()])
+def _policy(model_policy,max_revisions,module=None):
+    return digest([POLICY,model_policy,max_revisions,module or Path(__file__).read_text(),Path(assertions.__file__).read_text()])
+
+
+# Organization jobs left pending by v3.18.1 (this module before DMK's scope) resume: their policy
+# names that exact module text, retained byte for byte and checked by hash. Their retained
+# generation and review are reused (an unanswered request is repeated byte for byte, with the
+# predecessor's prompt); a scope-less proposal is reported by the ledger, never written.
+PREDECESSOR_MODULE=Path(__file__).with_name('compat')/'account_reconciliation-v3.18.1.py.txt'
+PREDECESSOR_SHA256='df2c5e132a73ab9ba7fb534b5b922dd50572bd7e62062ff2206fabc92d71a51f'
+
+
+def _predecessor_text():
+    text=PREDECESSOR_MODULE.read_text()
+    if hashlib.sha256(text.encode()).hexdigest()!=PREDECESSOR_SHA256:
+        raise ValueError('retained v3.18.1 organization module differs')
+    return text
+
+
+def _predecessor_policy(model_policy,max_revisions):
+    return _policy(model_policy,max_revisions,_predecessor_text())
+
+
+def _predecessor_request():
+    text=_predecessor_text()
+    start=text.index("GENERATE = '''")+len("GENERATE = '''")
+    return text[start:text.index("'''",start)],dict(type='object',required=['claims'])
 
 
 def held_fingerprint(hint):
@@ -187,12 +213,30 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
             event=con.execute('SELECT * FROM capture_events WHERE stream_id=? AND sequence=?',(stream,sequence)).fetchone()
         # Canonical commit wins over a killed writer's incomplete local receipt.
         if event and event['state'] in {'applied','omitted'}:
+            # Restart after the canonical commit: the retained job and the committed receipt
+            # restore what the interrupted run would have recorded (the held fingerprint) and
+            # are reported once, here, as the index then moves past this sequence.
+            receipt=json.loads(event['receipt_json']) if event['receipt_json'] else {}
+            job=json.loads(path.read_text()) if path.exists() else None
+            held=receipt.get('held',[])
+            result=dict(state='complete',organized_through=sequence,replayed=True)
+            if job and job.get('owner')==owner and 'input' in job:
+                if job.get('state')!='complete':
+                    job.update(state='complete',receipt=dict(receipt,event_key=event['event_key'],state=event['state']),
+                               review_is_proof=False)
+                    checkpoint(path,job)
+                result['account_uid']=job['input']['current_account']['record_uid']
+                if held and job.get('held_fingerprint'):
+                    index.setdefault('held',{})[job['account_record_uid']]=job['held_fingerprint']
+            if held:
+                result.update(held_from_dmk=len(held),reason_code='account_held_outside_dmk_scope',
+                              event_key=event['event_key'])
             index['after']=sequence
             checkpoint(index_path,index)
-            return dict(state='complete',organized_through=sequence,replayed=True)
+            return result
         if path.exists():
             job=json.loads(path.read_text())
-            if (job['owner']!=owner or job['policy']!=policy or
+            if (job['owner']!=owner or job['policy'] not in {policy,_predecessor_policy(model_policy,max_revisions)} or
                     (job.get('state')!='refresh' and job['input_hash']!=digest(job['input']))):
                 raise ValueError('organization policy/input changed; preserve pending work')
             if job.get('state')!='refresh' and not _fresh(memory,job):
@@ -241,9 +285,14 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
                   for r in job['input']['manifest']['supports']}
         work=state_dir/f"organization-{sequence}-calls-{job['attempt']}"
         work.mkdir(exist_ok=True,mode=0o700)
+        predecessor=job['policy']!=policy
         if 'generation' not in job:
-            request=dict(phase='consolidation',messages=[dict(role='system',content=GENERATE),
-                dict(role='user',content=wire(job['input']))],response_schema=ACCOUNT_SCHEMA)
+            # A v3.18.1 job whose request may already have been sent repeats it byte for byte, so a
+            # retained dispatch answers it; with no dispatch yet it is asked under DMK's scope.
+            generate,schema=(_predecessor_request() if predecessor and any(work.iterdir())
+                             else (GENERATE,ACCOUNT_SCHEMA))
+            request=dict(phase='consolidation',messages=[dict(role='system',content=generate),
+                dict(role='user',content=wire(job['input']))],response_schema=schema)
             if job.get('revisions'):
                 prior=job['revisions'][-1]
                 feedback=prior['review']['selection']
@@ -297,11 +346,18 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
                 title=old['title'],raw=raw,summary=raw,engram_type=old['engram_type'],metadata={'mode':'inferred'},
                 **({'scope':declared['scope']} if isinstance(declared.get('scope'),dict) else {}))],links=[])
         snapshot_store.ensure(memory,state_dir,f'organization-{sequence}-before.sqlite',snapshot_policy,owner)
+        manifest=job['input']['manifest']
+        if event and event['payload_json']:
+            # A staged application is retried as its own retained event: the checkpointed job
+            # holds the same manifest with its keys sorted, the event its original bytes.
+            staged=json.loads(json.loads(event['payload_json'])['content'])['manifest']
+            if staged==manifest:
+                manifest=staged
         try:  # the event id names the input and the scope text it is judged under
-            receipt=consolidation.apply(job['input']['manifest'],proposal,memory=memory,
+            receipt=consolidation.apply(manifest,proposal,memory=memory,
                 supports_by_record={'account':supports},stream_id=stream,sequence=sequence,
                 event_id='account:'+(digest([job['input_hash'],job['held_fingerprint']]) if job.get('held_fingerprint')
-                                     else job['input_hash']),selection_version=POLICY+':'+policy)
+                                     else job['input_hash']),selection_version=POLICY+':'+job['policy'])
         except (ValueError,SystemExit):
             # The existing ledger retains the failed event. A demonstrated
             # source conflict is superseded on reentry; other failures stay put.
@@ -314,10 +370,13 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
         index['after']=sequence
         held=receipt.get('held',[])
         if held and job.get('held_fingerprint'):
-            # Recorded against the exact input it judged; reported once, in this result.
+            # Recorded against the exact input it judged; reported once, in this result. A v3.18.1
+            # job's proposal was not judged under DMK's scope: it is reported, not recorded, and
+            # the account is asked again under the scope.
             index.setdefault('held',{})[job['account_record_uid']]=job['held_fingerprint']
         checkpoint(index_path,index)
         result=dict(state='complete',organized_through=sequence,account_uid=old['record_uid'])
         if held:
-            result.update(held_from_dmk=len(held),reason_code='account_held_outside_dmk_scope')
+            result.update(held_from_dmk=len(held),reason_code='account_held_outside_dmk_scope',
+                          event_key=receipt['event_key'])
         return result

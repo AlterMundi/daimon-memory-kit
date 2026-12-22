@@ -4,7 +4,7 @@ import native_records
 
 RECORD_FIELDS = frozenset({'key','operation','shelf','title','raw','summary','tags',
                           'importance','engram_type','event_ts','actor','location',
-                          'metadata','chapter_id','expected_revision','scope'})
+                          'metadata','chapter_id','expected_revision','scope','raw_origin'})
 
 
 def decision_schema():
@@ -22,7 +22,7 @@ def decision_schema():
         location={},
         metadata={'type': 'object', 'additionalProperties': False, 'properties': metadata},
         chapter_id={'type': 'integer'}, expected_revision={'type': 'integer', 'minimum': 1},
-        scope=dmk_scope.scope_schema())
+        scope=dmk_scope.scope_schema(), raw_origin={'enum': [dmk_scope.SOURCE_EXCERPT]})
     assert set(properties) == RECORD_FIELDS
     record = {'type': 'object', 'additionalProperties': False, 'properties': properties,
               'required': ['key','operation'],

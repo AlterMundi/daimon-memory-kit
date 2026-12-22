@@ -409,7 +409,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if con.execute('SELECT envelope_json FROM native_learning_artifacts WHERE artifact_id=?',(bundle['artifact_id'],)).fetchone()[0] != wire(bundle):
                 raise ValueError('retained producer artifact differs')
         try:
-            receipt = ledger.assess(staged['event_key'],decision,_validator=preserve)
+            receipt = ledger.assess(staged['event_key'],decision,_validator=preserve,_source_excerpts=True)
         except (CanonicalContextChanged, CanonicalTitleConflict) as error:
             return {'state':'pending','reason':('canonical title conflict; reconcile current original' if isinstance(error, CanonicalTitleConflict)
                 else 'canonical context changed; next invocation refreshes evidence'),

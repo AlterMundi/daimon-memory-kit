@@ -83,7 +83,7 @@ def test_a_decision_entirely_outside_the_scope_is_omitted_and_reported(mc):
              raw='Ran it.', scope=dict(kind='lesson', why_durable='useful'))], links=[])
     receipt = ledger.assess(key, decision)
     assert titles(mc) == [] and receipt['state'] == 'omitted'
-    assert receipt['held'][0]['reason'].startswith('text is dominated by paths')
+    assert receipt['held'][0]['reason'].startswith('title is dominated by paths')
 
 
 def test_an_update_is_judged_as_the_record_it_leaves_and_says_what_it_corrects(mc):
@@ -173,3 +173,110 @@ def test_a_target_held_again_is_not_rewritten_and_is_reported_once(mc, monkeypat
     monkeypatch.setattr(dmk_scope, 'SCOPE', dmk_scope.SCOPE + '\nA changed scope.')
     propose_retitle('scope_retitle_new_scope', 'Another title')
     assert 'reported_before' not in receipts[-1]['held'][0]  # judged anew under the changed text
+
+
+def graph(mc):
+    with mc.connect() as con:
+        return sorted(tuple(r) for r in con.execute(
+            'SELECT src_chapter_id,dst_chapter_id,link_type,weight,note,created_at FROM chapter_links'))
+
+
+def test_a_held_update_leaves_the_support_graph_identical(mc):
+    """SabioAstra #147 finding 1: validation is pure. A held organization update must not retire
+    its target's support edges; only an admitted update replaces them."""
+    from consolidationctl import preview, apply
+    a = mc.add_text('episodes', 'April proposal', 'Mara proposed replay on April 12.')
+    b = mc.add_text('episodes', 'Workshop encounter', 'Jo taught a beat-listening method.')
+    opts = dict(stream_id='fixture:organization', selection_version='fixture:v2', memory=mc)
+    receipt = apply(preview([a], mc, profile='native'), {'outcome': 'applied', 'reason': 'Account', 'records': [
+        dict(key='c', operation='add', shelf='library', title='Replay account', raw='Mara proposed replay.',
+             scope=IN)]}, supports_by_record={'c': [a]}, sequence=1, event_id='pass:1', **opts)
+    c = receipt['records']['c']['chapter_id']
+    before = graph(mc)
+    assert (c, a, 'supported-by') in {e[:3] for e in before}
+    held = apply(preview([b], mc, profile='native'), {'outcome': 'applied', 'reason': 'Status', 'records': [
+        dict(key='c', operation='update', chapter_id=c, expected_revision=1, raw='Workshop status moved on.',
+             scope=dict(kind='project', why_durable='status', corrects='old status'))]},
+        supports_by_record={'c': [b]}, sequence=2, event_id='pass:2', **opts)
+    assert held['state'] == 'omitted' and held['held'][0]['chapter_id'] == c
+    assert graph(mc) == before and mc._read_chapter(c)['revision'] == 1
+
+
+def test_no_link_reaches_a_held_update_by_its_chapter_id(mc):
+    """Finding 1: link endpoints are filtered by record key and by integer chapter ID."""
+    target = mc.add_text('episodes', 'Indexing status', 'Indexing finished.')
+    ledger, key = ledger_for(mc, 'scope_link_by_id')
+    receipt = ledger.assess(key, dict(outcome='applied', reason='Batch', selection_version='fixture:v1', records=[
+        dict(key='kept', operation='add', shelf='episodes', title='Mara proposed a queue', raw='Mara proposed.',
+             scope=IN),
+        dict(key='status', operation='update', chapter_id=target, expected_revision=1, raw='Indexing resumed.',
+             scope=dict(kind='project', why_durable='status', corrects='old status'))],
+        links=[dict(source='kept', target=target, link_type='concerns'),
+               dict(source=target, target='kept', link_type='concerns')]))
+    assert receipt['state'] == 'applied' and [h['key'] for h in receipt['held']] == ['status']
+    assert graph(mc) == []
+
+
+def test_an_ambiguous_batch_fails_explicitly_and_stays_retryable(mc):
+    """Finding 2: key uniqueness is checked over the original selection, before the scope filters
+    it. A duplicate key is an explicit error, nothing is written and the input stays pending."""
+    ledger, key = ledger_for(mc, 'scope_duplicate_key')
+    decision = dict(outcome='applied', reason='Batch', selection_version='fixture:v1', records=[
+        dict(key='one', operation='add', shelf='episodes', title='First meeting', raw='We met Ada.', scope=IN),
+        dict(key='one', operation='add', shelf='episodes', title='Status', raw='Status moved.',
+             scope=dict(kind='project', why_durable='status'))], links=[])
+    with pytest.raises(ValueError, match='duplicate selected record key'):
+        ledger.assess(key, decision)
+    assert titles(mc) == []
+    [pending] = ledger.pending('fixture:scope_duplicate_key')
+    assert pending['event_key'] == key and pending['state'] == 'failed'
+    fixed = dict(decision, records=[decision['records'][0]])
+    assert ledger.assess(key, fixed)['state'] == 'applied' and titles(mc) == ['First meeting']
+
+
+COMMANDS = 'scripts/run.py --force /srv/p/q /tmp/a/b'
+
+
+def test_an_update_without_title_or_summary_is_judged_by_its_raw(mc):
+    """Finding 5: the author-selected raw is checked on its own (it also becomes the summary)."""
+    cid = mc.add_text('episodes', 'Jo delivered the invitation', 'Jo delivered the invitation.')
+    ledger, key = ledger_for(mc, 'scope_update_raw')
+    receipt = ledger.assess(key, dict(outcome='applied', reason='Correction', selection_version='fixture:v1',
+        records=[dict(key='jo', operation='update', chapter_id=cid, expected_revision=1, raw=COMMANDS,
+                      scope=CORRECTS)], links=[]))
+    assert receipt['state'] == 'omitted' and receipt['held'][0]['reason'].startswith('raw is dominated')
+    assert mc._read_chapter(cid)['revision'] == 1
+
+
+def test_an_update_is_judged_by_the_title_it_leaves(mc):
+    """Finding 5: an update that gives no title keeps the current one, which is checked."""
+    cid = mc.add_text('library', 'Run scripts/repair.py --force on /srv/a/b.db', 'Ran it.')
+    ledger, key = ledger_for(mc, 'scope_update_current_title')
+    receipt = ledger.assess(key, dict(outcome='applied', reason='Correction', selection_version='fixture:v1',
+        records=[dict(key='r', operation='update', chapter_id=cid, expected_revision=1,
+                      raw='Jo later said the repair failed.', scope=CORRECTS)], links=[]))
+    assert receipt['state'] == 'omitted' and receipt['held'][0]['reason'].startswith('title is dominated')
+
+
+def test_a_quoted_source_dialogue_with_commands_does_not_drop_a_real_lesson(mc):
+    """Finding 5: only the writer that quotes source blocks establishes the verbatim origin; its
+    lesson is kept although the dialogue contains commands. A summary is still checked, and no
+    other writer can claim the origin."""
+    sources = [dict(id='s1', status='new', channel='human_conversation', received_at='2026-12-01',
+                    originating_body='fixture:body',
+                    content=f'we lost a night of work: {COMMANDS} --all /var/x/y --yes /etc/z/w.conf run.sh #142 3f9a2c1 PR#7')]
+    decision = portable_capture.selected_decision(dict(outcome='applied', reason='Lesson', links=[], records=[
+        dict(key='ask', operation='add', shelf='library', title='we lost a night of work', source_ids=['s1'],
+             kind='lesson', why_durable='ask before a destructive step')]), sources, [])
+    [record] = decision['records']
+    assert record['raw_origin'] == dmk_scope.SOURCE_EXCERPT
+    assert dmk_scope.technical_hold('raw', record['raw'])  # the quotation alone would be held
+    assert dmk_scope.admit_record(record) is None
+    assert dmk_scope.admit_record(dict(record, summary=COMMANDS)).startswith('summary is dominated')
+    ledger, key = ledger_for(mc, 'scope_source_excerpt')
+    payload = dict(outcome='applied', reason='Lesson', selection_version='fixture:v1', records=[
+        dict(record, key='ask')], links=[])
+    with pytest.raises(ValueError, match='raw_origin'):
+        ledger.assess(key, payload)
+    assert ledger.assess(key, payload, _source_excerpts=True)['state'] == 'applied'
+    assert titles(mc) == ['we lost a night of work']
