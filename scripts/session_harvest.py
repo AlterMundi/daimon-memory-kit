@@ -202,20 +202,17 @@ def gateway_inventory(cfg):
                       EXISTS(SELECT 1 FROM turns r WHERE r.session_id=s.id AND r.status='running'),
                       {key}
                  FROM sessions s ORDER BY s.id""").fetchall()
-        turns, harnesses = {}, {}
-        turn_columns = {row[1] for row in con.execute('PRAGMA table_info(turns)')}
-        harness = 'execution_harness' if 'execution_harness' in turn_columns else 'NULL'
-        for session_id, turn_id, completed_at, recorded in con.execute(  # noqa: S608 - constant column choice
-                f"""SELECT session_id, id, completed_at, {harness} FROM turns
+        turns = {}
+        for session_id, turn_id, completed_at in con.execute(
+                """SELECT session_id, id, completed_at FROM turns
                     WHERE status='completed' AND completed_at IS NOT NULL ORDER BY id"""):
             turns.setdefault(session_id, []).append((turn_id, completed_at))
-            harnesses.setdefault(session_id, {})[turn_id] = recorded
     sessions = []
     for session_id, title, busy, running, conversation in rows:
         sessions.append(dict(
             id=session_id, title=title or f'session {session_id}', source='gateway',
             conversation=conversation or f'gateway:{session_id}', busy=bool(busy) or bool(running),
-            excluded=False, turns=turns.get(session_id, []), turn_harness=harnesses.get(session_id, {})))
+            excluded=False, turns=turns.get(session_id, [])))
     return sessions
 
 
@@ -872,83 +869,6 @@ def quota_state(profile):
     return dict(state='sufficient', remaining_fraction=remaining, minimum=minimum)
 
 
-HARNESS_NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
-
-
-def recorded_harness(session, delta):
-    """The harness the store recorded for the asked turns, or None when it does not say.
-
-    A core session runs on one harness. A Gateway session records it per turn
-    (`execution_harness`); a delta that spans several harnesses, or has a turn
-    without one, has no single answering body.
-    """
-    if session.get('source') != 'gateway':
-        found = {session.get('harness')}
-    else:
-        recorded = session.get('turn_harness') or {}
-        found = {recorded.get(turn_id) for turn_id, *_ in delta}
-    harness = found.pop() if len(found) == 1 else None
-    return harness if isinstance(harness, str) and HARNESS_NAME.fullmatch(harness) else None
-
-
-LABEL_BEING = re.compile(r'[a-z0-9][a-z0-9-]{0,30}')
-LABELS_SCHEMA = 'dm.labels.registry/v1'
-
-
-class Unattributable(ValueError):
-    """The destination pool's being cannot be named; nothing is written for it."""
-
-
-def pool_owner(profile):
-    """Who owns the harvest's destination pool, read from the owner's own files.
-
-    The attribution invariant (#138 r3): `source_instance` is
-    `<being>.<harness>@<host>`, where `being` is the labels registry's
-    (`dm.labels.registry/v1`, daimon-matrix embodiment-labels) name for the
-    `being_ref` of the binding that owns the destination pool, `host` is that
-    binding's `body_ref` host, and `harness` is the harness of the session that
-    produced the answer. The pool written to is the binding's own pool. A
-    missing registry name or pool raises Unattributable (the item is held).
-    """
-    dmk = profile.get('routing', {}).get('dmk', {})
-    try:
-        binding = json.loads(Path(dmk['binding']).expanduser().read_text())
-        registry = json.loads(Path(dmk['labels']).expanduser().read_text())
-    except (KeyError, TypeError, OSError, ValueError) as error:
-        raise Unattributable('routing.dmk needs a readable binding and labels registry '
-                             f'({type(error).__name__})') from None
-    if not isinstance(registry, dict) or registry.get('schema') != LABELS_SCHEMA \
-            or set(registry) - {'schema', 'beings', 'overrides'} or not isinstance(registry.get('beings'), dict):
-        raise Unattributable('labels_registry_invalid')
-    if not isinstance(binding, dict):
-        raise Unattributable('the binding is not a JSON object')
-    name = registry['beings'].get(binding.get('being_ref'))
-    if not isinstance(name, str) or not LABEL_BEING.fullmatch(name):
-        raise Unattributable('labels_being_name_missing: the registry names no being for the binding')
-    if list(registry['beings'].values()).count(name) != 1:
-        raise Unattributable('labels_registry_invalid: two beings share one name')
-    parts = binding.get('body_ref', '').split(':') if isinstance(binding.get('body_ref'), str) else []
-    if len(parts) != 3 or not all(LABEL_PART.fullmatch(part) for part in parts[:2]) or not parts[2]:
-        raise Unattributable('the binding has no valid body_ref <kind>:<host>:<name>')
-    pool = dmk.get('pool', 'main')
-    databases = [p.get('database') for p in binding.get('pools') or [] if isinstance(p, dict) and p.get('name') == pool]
-    if len(databases) != 1 or not isinstance(databases[0], str) or not databases[0]:
-        raise Unattributable(f'the binding owns no single pool named {pool!r}')
-    return dict(being=name, being_ref=binding['being_ref'], host=parts[1], pool=pool,
-                database=str(Path(databases[0]).expanduser()))
-
-
-LABEL_PART = re.compile(r'[a-z0-9][a-z0-9.-]{0,62}')
-
-
-def body_label(owner, harness):
-    """`<being>.<harness>@<host>` for a known owner and answering harness; None otherwise."""
-    if not owner or not isinstance(harness, str) or not HARNESS_NAME.fullmatch(harness):
-        return None
-    label = f"{owner['being']}.{harness}@{owner['host']}"
-    return label if len(label.encode()) <= 128 and not any(c.isspace() for c in label) else None
-
-
 def plan(profile, *, now=None):
     now = now or now_utc()
     _, cursor_path, _, nights = state_paths(profile)
@@ -1013,7 +933,6 @@ def plan(profile, *, now=None):
         through_turn, through_at = delta[-1]
         candidates.append(dict(
             record, destination=session['destination'], busy_now=session['busy'], new_turns=len(delta),
-            harness=recorded_harness(session, delta),
             since_turn=since_turn, since=since, through_turn=through_turn, through_at=through_at,
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
@@ -1043,7 +962,6 @@ def plan(profile, *, now=None):
             # The request keeps its own range and conversation, so its answer's provenance never
             # depends on later cursor moves and other sources can see it is outstanding.
             entry['pending_request'] = dict(request_id=item['request_id'], destination=item['destination'],
-                                            harness=item['harness'],
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
                                             through_at=item['through_at'], planned_at=now.isoformat())
@@ -1160,10 +1078,7 @@ def parse_answer(raw):
     return clean
 
 
-def ingest(profile, request, raw_answer, *, answering_harness=None, now=None):
-    """Accept one answer. `answering_harness` is the harness the answering session recorded
-    when it produced this answer (trusted execution evidence from the collector), or None
-    when the collector could not link the answer to a session; it is never inferred here."""
+def ingest(profile, request, raw_answer, *, now=None):
     now = now or now_utc()
     _, cursor_path, answers, _ = state_paths(profile)
     state = load_cursors(cursor_path)
@@ -1176,12 +1091,6 @@ def ingest(profile, request, raw_answer, *, answering_harness=None, now=None):
         raise ValueError('unknown or already answered harvest request')
     key, entry, pending = owner
     items = parse_answer(raw_answer)
-    harness = answering_harness if isinstance(answering_harness, str) \
-        and HARNESS_NAME.fullmatch(answering_harness) else None
-    try:
-        owner, unattributable = pool_owner(profile), None
-    except Unattributable as error:
-        owner, unattributable = None, str(error)
     if 'since_turn' in pending:
         since_turn = pending['since_turn']
     else:  # a request planned before requests kept their range
@@ -1191,15 +1100,8 @@ def ingest(profile, request, raw_answer, *, answering_harness=None, now=None):
                   request_id=request, since_turn=since_turn,
                   through_turn=pending['through_turn'], through_at=pending['through_at'],
                   answered_at=now.isoformat(), items=items,
-                  # Attribution is fixed here, at acceptance (the #138 r3 invariant, pool_owner):
-                  # the destination pool's being and host, and the harness that answered. The
-                  # asked range's harness stays evidence only; a later profile changes nothing.
-                  harness=harness, range_harness=pending.get('harness'), pool=owner,
-                  source_instance=body_label(owner, harness),
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
                   consolidated=[])
-    if unattributable:
-        record['attribution_hold'] = unattributable
     if since_turn is None:
         record['provenance'] = 'since_turn unavailable: the request kept no range and no plan names it'
     answers.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1243,39 +1145,6 @@ def expire(profile, request, *, now=None):
     raise ValueError('no pending harvest request with that ID')
 
 
-HARVEST_SOURCE_VERSION = 'dmk-session-harvest/v1'
-
-
-def item_event_id(answer, index):
-    """One stable key per request and item: two answers never share a record."""
-    return f"{answer['request_id']}#{index + 1}"
-
-
-def native_metadata(answer, item, index):
-    """The provenance of a harvested DMK record in DMK's own native fields
-    (native_records.SOURCE_FIELDS): DMK refuses any other key.
-
-    The answering conversation reported it (`mode: reported`, `reported_at`
-    the answer time); the request item is the source event; session, delta
-    end, harvest date and kind stay as attributed evidence. `source_instance`
-    is the label fixed when the answer was accepted (pool_owner, body_label);
-    when the answering harness is unknown it is absent and the evidence says
-    `body:unknown`. `range-body` is the harness of the asked turns.
-    """
-    key = str(answer['session_id'])
-    meta = dict(source_version=HARVEST_SOURCE_VERSION, source_event_id=item_event_id(answer, index),
-                source_uri=f"session-harvest:{answer['being']}:{key}"[:512], mode='reported',
-                reported_at=int(parse_time(answer['answered_at']).timestamp()),
-                evidence=[e[:512] for e in (f'session:{key}', f"request:{answer['request_id']}",
-                                            f"through:{answer['through_at']}",
-                                            f"harvested:{answer['answered_at'][:10]}", f"kind:{item['kind']}",
-                                            f"body:{answer.get('harness') or 'unknown'}",
-                                            f"range-body:{answer.get('range_harness') or 'unknown'}")])
-    if answer.get('source_instance'):
-        meta['source_instance'] = answer['source_instance']
-    return meta
-
-
 def route(profile, answer, item, index):
     """One effect description per item; nothing here performs the effect."""
     routing = profile.get('routing', {})
@@ -1289,25 +1158,17 @@ def route(profile, answer, item, index):
     if item.get('secret_withheld'):
         return dict(destination=destination, action='hold',
                     reason='a secret-like value was withheld; the owner reviews this item')
-    if destination == 'dmk' and not (answer.get('pool') or {}).get('database'):
-        return dict(destination='dmk', action='hold',
-                    reason='attribution: ' + (answer.get('attribution_hold') or
-                                              'the answer was accepted without a destination pool owner'))
     if destination == 'dmk':
         dmk = routing.get('dmk', {})
-        title = (f"{item['kind'].capitalize()} from session {answer['session_id']} ({stamp}) "
-                 f"· request {answer['request_id']} #{index + 1}")
+        title = f"{item['kind'].capitalize()} from session {answer['session_id']} ({stamp}) #{index + 1}"
         raw = item['text'] + (f"\n\nCorrects: {item['corrects']}" if item.get('corrects') else '')
         tags = ['session-harvest', item['kind']] + (['correction'] if item.get('corrects') else [])
         argv = list(dmk.get('command', ['dmk', 'memoryctl.py'])) + [
-            'add-text', '--create-only', '--shelf', dmk.get('shelf', 'library'), '--title', title, '--raw', raw,
+            'add-text', '--shelf', dmk.get('shelf', 'library'), '--title', title, '--raw', raw,
             '--tags', ','.join(tags),
             '--type', 'procedural' if item['kind'] in {'practice', 'operational'} else 'semantic',
-            '--metadata-json', json.dumps(native_metadata(answer, item, index), sort_keys=True)]
-        return dict(destination='dmk', action='add-text', argv=argv, title=title, raw=raw,
-                    database=answer['pool']['database'], metadata=native_metadata(answer, item, index),
-                    shelf=dmk.get('shelf', 'library'), command=list(dmk.get('command', ['dmk', 'memoryctl.py'])),
-                    event_id=item_event_id(answer, index))
+            '--metadata-json', json.dumps(provenance, sort_keys=True)]
+        return dict(destination='dmk', action='add-text', argv=argv)
     if destination in {'skill_change', 'new_skill'}:
         skills = routing.get('skills', {})
         name = item.get('target') or 'new-skill'
@@ -1359,13 +1220,7 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
-                try:
-                    perform(effect, runner)
-                except DivergentRecord as e:
-                    # Never overwrite and never acknowledge: the owner reviews it.
-                    effect.update(action='hold', reason=str(e))
-                    effects.append(effect)
-                    continue
+                perform(effect, runner)
                 answer.setdefault('consolidated', []).append(index)
                 checkpoint(path, answer)
                 effect['performed'] = True
@@ -1373,28 +1228,10 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
     return effects
 
 
-class DivergentRecord(ValueError):
-    """The item's title is taken by a record that is not this item's committed write."""
-
-
-def pool_env(effect):
-    """The writer is pointed at the binding's own pool, the one the label was derived from."""
-    return dict(os.environ, HMK_DB_PATH=effect['database'])
-
-
 def perform(effect, runner):
     action = effect['action']
     if action == 'add-text':
-        try:
-            runner(effect['argv'], check=True, capture_output=True, text=True, env=pool_env(effect))
-        except subprocess.CalledProcessError as e:
-            if 'native record conflict' not in f'{e.stderr or ""}{e.stdout or ""}':
-                raise
-            # A retry after a committed write whose checkpoint was lost: acknowledge it only
-            # if the record under that title is exactly this item's write.
-            if not committed_as_expected(effect, runner):
-                raise DivergentRecord(f"a different record holds the title {effect['title']!r}; "
-                                      'nothing was written or acknowledged') from e
+        runner(effect['argv'], check=True, capture_output=True, text=True)
     elif action in {'skill-proposal', 'context-proposal'}:
         if not effect.get('file'):
             raise ValueError(f'{action} needs a configured outbox')
@@ -1408,37 +1245,6 @@ def perform(effect, runner):
             handle.write(effect['entry'])
     else:
         raise ValueError(f'unsupported effect {action}')
-
-
-PROVENANCE_KEYS = ('source_version', 'source_event_id', 'source_uri', 'mode', 'source_instance', 'evidence')
-
-
-def writer_text(text):
-    """memoryctl.normalize_text: what the writer stores for a given input."""
-    return text.replace('\r\n', '\n').replace('\r', '\n').strip()
-
-
-def committed_as_expected(effect, runner):
-    """True only if the record under the title is exactly this item's write: same text as the
-    writer stores it and the same provenance, including the body (or its absence)."""
-    done = runner(effect['command'] + ['search', '--query', effect['title'], '--shelf', effect['shelf'],
-                                       '--limit', '20'], check=True, capture_output=True, text=True,
-                  env=pool_env(effect))
-    try:
-        rows = json.loads(done.stdout)
-    except (TypeError, ValueError):
-        return False
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict) or row.get('title') != effect['title']:
-            continue
-        try:
-            meta = json.loads(row.get('source_metadata_json') or '{}')
-        except ValueError:
-            return False
-        if not isinstance(meta, dict) or writer_text(row.get('raw') or '') != writer_text(effect['raw']):
-            return False
-        return all(meta.get(k) == effect['metadata'].get(k) for k in PROVENANCE_KEYS)
-    return False
 
 
 def night_report(result, profile):
@@ -1485,8 +1291,6 @@ def main(argv=None):
             p.add_argument('--request-id', required=True)
         if name == 'ingest':
             p.add_argument('--answer-file', required=True)
-            p.add_argument('--answering-harness', default=None,
-                           help="the harness the answering session recorded for this answer; omit if unknown")
         if name == 'consolidate':
             p.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
@@ -1507,8 +1311,7 @@ def main(argv=None):
         for item in withheld:
             print(json.dumps(dict(withheld=item), ensure_ascii=False), file=sys.stderr)
     elif args.command == 'ingest':
-        record = ingest(profile, args.request_id, Path(args.answer_file).read_text(),
-                        answering_harness=args.answering_harness)
+        record = ingest(profile, args.request_id, Path(args.answer_file).read_text())
         print(json.dumps(dict(request_id=record['request_id'], items=len(record['items']))))
     elif args.command == 'expire':
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))

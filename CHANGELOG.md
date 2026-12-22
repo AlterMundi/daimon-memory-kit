@@ -7,23 +7,6 @@
   redundant zeroes are removed and significant digits bounded before
   conversion. `docs/session-harvest.md` distinguishes a withheld `dry-run`
   replan from a live pending request (review round 5 on #137).
-- Session harvest: harvested `dmk` items are written with provenance in
-  DMK's native metadata fields (`source_version`, `source_event_id`,
-  `source_uri`, `mode: reported`, `reported_at`, `evidence`). The earlier keys
-  (`source`, `being`, `session_id`, ...) were refused by `memoryctl add-text`
-  as `unsupported native source metadata`, so no harvested item could reach
-  DMK. Each item is written with `add-text --create-only` under a title and
-  `source_event_id` that name its request and position, so a late answer and
-  a current one stay two records. A retry after a lost checkpoint is
-  acknowledged only when the existing record is exactly that item; otherwise
-  it is held. The exact-match check covers the writer-normalized text and all supplied
-  provenance, the body included. `source_instance` follows one invariant,
-  fixed when the answer is accepted: the labels registry's name for the
-  being of the binding that owns the destination pool, that binding's host,
-  and the harness the answering session recorded (`ingest
-  --answering-harness`); without that harness it is absent (`body:unknown`),
-  and a being without a registry name holds the items. The writer is pointed
-  at the binding's pool.
 - Session harvest: a `core-entries` inventory source reads the owner's
   new-core conversations (`entry.json`, `core.sqlite` opened read-only or
   immutable, and the adapter's native Claude, Codex or Antigravity

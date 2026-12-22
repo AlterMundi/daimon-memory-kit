@@ -46,9 +46,6 @@ own; the only model work is the answer each conversation gives in its own turn.
    are rejected before the cursor moves. Secret-like values (private keys,
    provider/API tokens, `token: ...`) are replaced and the item is held for the
    owner. The cursor advances to the asked delta only after a valid answer.
-   `--answering-harness` names the harness the answering session recorded for
-   this answer (for a new-core conversation: the session of the core turn that
-   carried the request's original); omit it when that link is not known.
    A session's pending request stays its request until it is answered: new
    turns that arrive meanwhile wait, and are asked about after the answer.
    `session_harvest.py expire --request-id ID` gives up waiting explicitly, so
@@ -68,7 +65,7 @@ own; the only model work is the answer each conversation gives in its own turn.
 
 | Destination | Effect |
 |---|---|
-| `dmk` | A new record through `memoryctl.py add-text --create-only`, tagged `session-harvest`. Its title names the request and the item (`… · request <id> #<n>`), and `source_event_id` is `<request id>#<n>`, so two answers (a late one and a current one included) never share a record. A title already on the shelf changes nothing: on a retry whose earlier write committed but whose checkpoint was lost, the item is acknowledged only if that record has exactly this item's text (as the writer normalizes it) and the same provenance (`source_event_id`, `source_instance` or its absence, `evidence`, `source_uri`, `source_version`, `mode`); any other record under the title, including a later metadata-only correction, holds the item for the owner. Provenance uses DMK's native fields: `source_version` `dmk-session-harvest/v1`, `source_uri` `session-harvest:<being>:<session>`, `mode` `reported`, `reported_at` the answer time, and `evidence` naming the session, request, delta end, harvest date, kind, `body:<answering harness or unknown>` and `range-body:<harness of the asked turns or unknown>`. **Attribution invariant.** `source_instance` is `<being>.<harness>@<host>`, fixed when the answer is accepted: `being` is the labels registry's (`routing.dmk.labels`, `dm.labels.registry/v1`) name for the `being_ref` of the binding that owns the destination pool (`routing.dmk.binding`, pool `routing.dmk.pool`, default `main`), `host` is that binding's `body_ref` host, and `harness` is the one the answering session recorded when it produced the answer, given by the collector (`ingest --answering-harness`). The writer runs with `HMK_DB_PATH` set to that binding's pool. Without an answering harness (the collector could not link the answer to a session) it is absent; it is never taken from the asked turns, the current harness or the profile. A being without a registry name, or a binding without that pool, holds every `dmk` item of the answer. A later profile, binding or registry change does not change an accepted answer. An item that `corrects` an earlier belief becomes a new record tagged `correction`, so the original stays. |
+| `dmk` | A new record through the supported `memoryctl.py add-text` path, tagged `session-harvest`, with provenance metadata (being, session, request, delta end, harvest date). Never `--if-revision`: nothing is overwritten. An item that `corrects` an earlier belief becomes a new record tagged `correction`, so the original stays. |
 | `skill_change`, `new_skill` | A proposal file in the skills outbox, named after the target skill, for a pull request to AlterMundi/Skills. CompAII reviews and merges; the harvest never pushes. |
 | `context` | A proposal file (role contract, AGENTS context) for the owning repository. |
 | `experiment` | One dated line appended to the configured experiment log, only for experiments named in the profile. Unknown experiments are held. |
@@ -100,9 +97,7 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
   "window": {"hold_hours": 6},
   "quota": {"status_file": "/private/account-pool/status.json", "min_remaining_fraction": 0.25},
   "routing": {
-    "dmk": {"command": ["/owner/workspace/scripts/dmk", "memoryctl.py"], "shelf": "library",
-            "binding": "/owner/state/dmk/bindings/claude-dmk.json", "pool": "main",
-            "labels": "/owner/state/daimon-matrix/labels/registry.json"},
+    "dmk": {"command": ["/owner/workspace/scripts/dmk", "memoryctl.py"], "shelf": "library"},
     "skills": {"repo": "AlterMundi/Skills", "outbox": "/private/state/session-harvest/skills-outbox"},
     "context": {"outbox": "/private/state/session-harvest/context-outbox"},
     "experiments": [{"name": "integradora-replicability", "log": "/owner/goals/experiment-log.md"}]
