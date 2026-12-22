@@ -246,14 +246,6 @@ def active_wake(cfg):
     return path, read_json(path, None)
 
 
-def sleeping_wake(cfg):
-    """The newest wake record still `sleeping` (one the watcher wrote but did not make active)."""
-    wakes = Path(cfg['watch']['state_dir']) / 'wakes'
-    found = [p for p in sorted(wakes.glob('w-*.json')) if read_json(p, {}).get('state') == 'sleeping'] \
-        if wakes.exists() else []
-    return found[-1] if found else None
-
-
 def stop_file(cfg):
     return Path(cfg['outbox']) / 'STOP'
 
@@ -277,15 +269,6 @@ def check(cfg, dry_run):
     watch, at = cfg['watch'], now()
     state = read_json(state_path(cfg), {'created_at': at.isoformat()})
     state.setdefault('created_at', at.isoformat())
-    orphan = None if state.get('active') else sleeping_wake(cfg)
-    if orphan is not None:  # written just before an interruption, never made active: adopt it, never wake twice
-        if dry_run:
-            return report('would adopt an interrupted wake', wake=str(orphan))
-        record = read_json(orphan, {})
-        state.update(active=str(orphan))
-        if cfg['watch'].get('canary_once'):
-            state['canary_woken'] = record.get('id')
-        write_json(state_path(cfg), state)
     wake_path, wake = active_wake(cfg)
     if wake is not None and wake['state'] in ('done', 'interrupted', 'stopped'):
         if dry_run:

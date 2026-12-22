@@ -711,8 +711,9 @@ def body_label(owner, harness):
     return label if len(label.encode()) <= 128 and not any(c.isspace() for c in label) else None
 
 
-def plan(profile, *, now=None):
-    """Tonight's plan and report: new-core Topics only, addressed from core data alone."""
+def plan(profile, *, now=None, wake=None):
+    """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
+    plan made for a sleep records the wake that created each request (`wake`, `wakes`)."""
     now = now or now_utc()
     if profile['mode'] == 'live':
         settle_accepted(profile)  # an accepted answer is never waited for again
@@ -813,7 +814,8 @@ def plan(profile, *, now=None):
                                             harness=item['harness'],
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
-                                            through_at=item['through_at'], planned_at=now.isoformat())
+                                            through_at=item['through_at'], planned_at=now.isoformat(),
+                                            **(dict(wake=wake, wakes=[wake]) if wake else {}))
         checkpoint(cursor_path, state)
     return result
 
@@ -916,6 +918,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
         record['attribution_hold'] = unattributable
     if answered_by:
         record['answered_by'] = answered_by
+    if pending.get('wake'):  # the request's one record keeps the wakes that created and resumed it
+        record.update(wake=pending['wake'], wakes=list(pending.get('wakes', [pending['wake']])))
     if since_turn is None:
         record['provenance'] = 'since_turn unavailable: the request kept no range and no plan names it'
     answers.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -970,6 +974,45 @@ def settle_accepted(profile):
     if settled:
         checkpoint(cursor_path, state)
     return settled
+
+
+def claim(profile, request, wake):
+    """Write `wake` onto a pending request's record (idempotent): a wake that resumes a request
+    it inherited records that before it touches it. Returns the request, or None."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    found = find_request(state, request)
+    if found is None:
+        return None
+    pending = found[2]
+    if wake not in pending.setdefault('wakes', [pending['wake']] if pending.get('wake') else []):
+        pending['wakes'].append(wake)
+        checkpoint(cursor_path, state)
+    return pending
+
+
+def wake_requests(profile, wake):
+    """The requests a wake created or resumed, from their one record (pending, expired or
+    answered): its budget. {request: record}."""
+    _, cursor_path, answers, _ = state_paths(profile)
+    state = load_cursors(cursor_path)
+    found = {}
+    for entry in state['sessions'].values():
+        for record in [entry.get('pending_request') or {}] + entry.get('expired_requests', []):
+            if wake in record.get('wakes', []):
+                found[record['request_id']] = record
+    for path in sorted(answers.glob('*.json')) if answers.exists() else []:
+        record = json.loads(path.read_text())
+        if wake in record.get('wakes', []):
+            found[record['request_id']] = record
+    return found
+
+
+def pending_requests(profile):
+    """{request: (session key, pending record)} for every pending request."""
+    state = load_cursors(state_paths(profile)[1])
+    return {e['pending_request']['request_id']: (key, e['pending_request'])
+            for key, e in state['sessions'].items() if e.get('pending_request')}
 
 
 def expire(profile, request, *, now=None):
@@ -1309,21 +1352,21 @@ def route(profile, answer, item, index):
         name = item.get('target') or 'new-skill'
         outbox = skills.get('outbox')
         return dict(destination=destination, action='skill-proposal', repo=skills.get('repo', 'AlterMundi/Skills'),
-                    file=str(Path(outbox) / f"{stamp}-{answer['request_id'][:8]}-{index + 1}-{slug(name)}.md") if outbox else None,
+                    file=str(Path(outbox) / f"{stamp}-{answer['request_id']}-{index + 1}-{slug(name)}.md") if outbox else None,
                     skill=name, body=proposal_body(item, provenance))
     if destination == 'context':
         outbox = routing.get('context', {}).get('outbox')
         return dict(destination='context', action='context-proposal',
-                    file=str(Path(outbox) / f"{stamp}-{answer['request_id'][:8]}-{index + 1}.md") if outbox else None,
+                    file=str(Path(outbox) / f"{stamp}-{answer['request_id']}-{index + 1}.md") if outbox else None,
                     body=proposal_body(item, provenance))
     experiments = {e['name']: e for e in routing.get('experiments', [])}
     selected = experiments.get(item['target'])
     if selected is None:
         return dict(destination='experiment', action='hold',
                     reason=f"no configured experiment log named {item['target']!r}")
-    return dict(destination='experiment', action='append-log', log=selected['log'],
-                entry=f"- {stamp} · session {answer['session_id']} · {item['kind']}: {item['text']}"
-                      f" (harvest {answer['request_id'][:8]})\n")
+    key = f'[harvest {item_event_id(answer, index)}]'
+    return dict(destination='experiment', action='append-log', log=selected['log'], key=key,
+                entry=f"- {stamp} · session {answer['session_id']} · {item['kind']}: {item['text']} {key}\n")
 
 
 def slug(text):
@@ -1448,11 +1491,21 @@ def perform(effect, runner):
             raise ValueError(f'{action} needs a configured outbox')
         target = Path(effect['file'])
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            raise ValueError('proposal file already exists; nothing is overwritten')
-        target.write_text(effect['body'])
+        try:  # create-only: the file is named by <request>#<item>
+            with open(target, 'x', encoding='utf-8') as handle:
+                handle.write(effect['body'])
+        except FileExistsError:
+            if target.read_text() != effect['body']:  # a retry acknowledges only its own write
+                raise DivergentRecord(f'{target} holds something else; nothing was written or acknowledged') from None
     elif action == 'append-log':
-        with open(effect['log'], 'a', encoding='utf-8') as handle:
+        log = Path(effect['log'])
+        held = [line for line in (log.read_text().splitlines(keepends=True) if log.exists() else [])
+                if line.rstrip('\n').endswith(effect['key'])]
+        if held:  # create-only by key: a retry acknowledges only its own entry
+            if held != [effect['entry']]:
+                raise DivergentRecord(f"{log} holds another entry for {effect['key']}; nothing was written")
+            return
+        with open(log, 'a', encoding='utf-8') as handle:
             handle.write(effect['entry'])
     else:
         raise ValueError(f'unsupported effect {action}')
