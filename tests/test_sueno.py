@@ -301,11 +301,13 @@ def test_r3_a_plan_made_outside_the_wake_is_never_admitted(sueno):
 # checkpoint, or running twice, leaves exactly one effect in each destination (r3's experiment case).
 
 EVERY_DESTINATION = ('<harvest>{"items":['
-                     '{"kind":"practice","text":"one row","destination":"dmk"},'
+                     '{"kind":"lesson","text":"one row","destination":"dmk","why_durable":"it holds anywhere"},'
                      '{"kind":"people","text":"one log line,\\nwritten on two","destination":"experiment",'
                      '"target":"integradora-replicability"},'
-                     '{"kind":"practice","text":"one skill proposal","destination":"skill_change","target":"s"},'
-                     '{"kind":"practice","text":"one context proposal","destination":"context"}]}</harvest>')
+                     '{"kind":"lesson","text":"one skill proposal","destination":"skill_change","target":"s",'
+                     '"why_durable":"it holds anywhere"},'
+                     '{"kind":"lesson","text":"one context proposal","destination":"context",'
+                     '"why_durable":"it holds anywhere"}]}</harvest>')
 
 
 @pytest.mark.parametrize('cut', ['none', 'dmk', 'experiment', 'skill_change', 'context'])
@@ -366,8 +368,8 @@ def test_r2_a_halt_between_two_writes_keeps_the_first_and_holds_the_second(sueno
     s = sueno
     s.wake()
     s.sh('night')
-    two = ('<harvest>{"items":[{"kind":"practice","text":"the first","destination":"dmk"},'
-           '{"kind":"practice","text":"the second","destination":"dmk"}]}</harvest>')
+    two = ('<harvest>{"items":[{"kind":"lesson","text":"the first","destination":"dmk","why_durable":"w"},'
+           '{"kind":"lesson","text":"the second","destination":"dmk","why_durable":"w"}]}</harvest>')
     for rid in s.pending():
         put_docs(core_store(s.profile), harvest_original(rid), *answering_turn(f'o-{rid[:12]}', two))
         harvest.collect_answer(s.profile, rid, now=NOW)
