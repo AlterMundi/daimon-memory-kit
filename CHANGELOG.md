@@ -10,6 +10,13 @@
   deferred, a malformed one is set aside whole. The disposition is saved before it is acted on.
   A collision is bound to the proposal's key and sources, so renaming it does not resolve it. `repair_selection_titles.py` and
   `repair_selection_shape.py`, which only acted on halted batches, are removed.
+- Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
+  itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it
+  again, at most once per run and not before a known reset time. Both retained dispatches
+  (`dispatch.json`, `context-dispatch.json`) follow the rule. Repeated temporary refusals are kept
+  as a count and the latest per request, outside the rejection limit. The status tells the host's
+  own `daily_cap` (renewed at 00:00 UTC) apart from a provider limit and shows `retry_after`.
+  Invalid requests and uncertain effects still need a decision.
 
 ## [3.19.1] — 2026-12-22
 
