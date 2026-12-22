@@ -104,6 +104,13 @@ def test_a_unit_without_a_calendar_has_no_timer_and_words_reach_the_program_as_w
      "one line"),
     ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"], "credentials": ["k:relative"]}}},
      "credentials"),
+    ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"],
+                      "working_directory": "/h/daimon-memory-kit/runtime/v1.2.3"}}},
+     "not a tree"),
+    ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"],
+                      "output": "/h/daimon-memory-kit/staged/x/log"}}}, "not a tree"),
+    ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"],
+                      "credentials": ["k:/h/daimon-memory-kit/hotfix/x/key"]}}}, "not a tree"),
     ({"files": {"reader": "relative/path"}}, "absolute"),
     ({"schema": "dmk.host/v2"}, "not a dmk.host/v1"),
 ])
@@ -188,11 +195,13 @@ def test_a_file_that_pins_a_tag_or_names_nothing_or_is_gone_is_reported(tmp_path
     consumers = report["consumers"]
     # The same version as current, but named by tag: it would stay behind.
     assert consumers["file:wrapper"]["reasons"] == ["pins runtime/v1.2.4"]
-    assert consumers["file:hooks"]["trees"] == ["releases/3957d2"]
+    assert consumers["file:hooks"]["trees"] == [
+        "/h/.local/share/hermes-memory-kit/releases/3957d2"]
     assert consumers["file:silent"]["reasons"] == ["names no runtime"]
     assert consumers["file:gone"] == {"trees": [], "sources": 0, "dropins": 0,
                                       "reasons": ["missing"]}
-    assert report["versions"] == ["releases/3957d2", "runtime/v1.2.4"]
+    assert report["versions"] == [
+        "/h/.local/share/hermes-memory-kit/releases/3957d2", "runtime/v1.2.4"]
     assert not report["healthy"]
 
 
@@ -221,3 +230,79 @@ def test_render_writes_only_what_changed_and_the_cli_reports_health(tmp_path, ca
         "hmk-memory-worker.service", "hmk-memory-worker.timer"]
     assert dmk_host.main(["census", "--host", str(path), "--check"]) == 0
     assert dmk_host.main(["census", "--host", str(tmp_path / "absent.json")]) == 2
+
+
+def test_a_selection_that_is_not_installed_is_never_healthy(tmp_path, capsys):
+    host, root, _units = healthy_host(tmp_path)
+    os.remove(root / "runtime" / "current")
+    os.symlink("v9.9.9", root / "runtime" / "current")
+    report = dmk_host.census(host)
+    assert not report["healthy"]
+    assert "which is not installed" in report["reasons"][0]
+    assert report["versions"] == ["runtime/v9.9.9 (not installed)"]
+    assert "v9.9.9" not in report["installed"]
+    assert dmk_host.main(["census", "--host", str(tmp_path / "host.json"), "--check"]) == 1
+    capsys.readouterr()
+    # A link to another link is not an installed tree either.
+    os.symlink("v1.2.4", root / "runtime" / "v9.9.9")
+    assert not dmk_host.census(host)["healthy"]
+
+
+def test_a_reader_on_another_root_is_a_separate_selector_even_on_the_same_tag(
+        tmp_path, capsys):
+    host, root, _units = healthy_host(tmp_path)
+    other = tmp_path / "elsewhere" / "daimon-memory-kit"
+    (other / "runtime" / "v1.2.4" / "scripts").mkdir(parents=True)
+    os.symlink("v1.2.4", other / "runtime" / "current")
+    reader = tmp_path / "mcp-servers.json"
+    reader.write_text(json.dumps(
+        {"dmk": {"args": [f"{other}/runtime/current/scripts/dmk_mcp.py"]}}))
+    report = dmk_host.census(host)
+    assert report["consumers"]["file:reader"] == {
+        "trees": [f"{other}/runtime/v1.2.4"], "sources": 1, "dropins": 0,
+        "reasons": [f"separate selector {other}/runtime/current"]}
+    assert report["version_count"] == 2 and not report["healthy"]
+    assert dmk_host.main(["census", "--host", str(tmp_path / "host.json"), "--check"]) == 1
+    capsys.readouterr()
+    # The same holds when that other selector names an older tree.
+    (other / "runtime" / "v1.2.0").mkdir()
+    os.remove(other / "runtime" / "current")
+    os.symlink("v1.2.0", other / "runtime" / "current")
+    assert dmk_host.census(host)["consumers"]["file:reader"]["trees"] == [
+        f"{other}/runtime/v1.2.0"]
+
+
+def test_another_path_to_the_same_root_is_the_same_selection(tmp_path):
+    host, root, _units = healthy_host(tmp_path)
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    os.symlink(root, alias / "daimon-memory-kit")
+    reader = tmp_path / "mcp-servers.json"
+    reader.write_text(json.dumps(
+        {"dmk": {"args": [f"{alias}/daimon-memory-kit/runtime/current/scripts/dmk_mcp.py"]}}))
+    report = dmk_host.census(host)
+    assert report["healthy"] and report["versions"] == ["runtime/v1.2.4"]
+
+
+def test_a_reference_that_cannot_be_resolved_is_not_counted_as_current(tmp_path):
+    host, _root, _units = healthy_host(tmp_path)
+    reader = tmp_path / "mcp-servers.json"
+    reader.write_text('{"args": ["daimon-memory-kit/runtime/current/scripts/dmk_mcp.py"]}')
+    report = dmk_host.census(host)
+    consumer = report["consumers"]["file:reader"]
+    assert consumer["trees"] == ["unresolved: daimon-memory-kit/runtime/current"]
+    assert consumer["reasons"] == ["cannot resolve daimon-memory-kit/runtime/current"]
+    assert not report["healthy"]
+
+
+def test_an_emptied_setting_in_a_later_file_is_not_counted(tmp_path):
+    host, root, units = healthy_host(tmp_path)
+    extra = units / "hmk-memory-worker.service.d"
+    extra.mkdir()
+    (extra / "10-old.conf").write_text(
+        f"[Service]\nEnvironment=PYTHONPATH={root}/staged/old\n")
+    (extra / "20-reset.conf").write_text(
+        f"[Service]\nEnvironment=\nEnvironment=PYTHONPATH={root}/runtime/current/scripts\n")
+    worker = dmk_host.census(host)["consumers"]["unit:hmk-memory-worker"]
+    assert worker["trees"] == ["runtime/v1.2.4"]
+    assert worker["reasons"] == ["2 drop-in(s)"]

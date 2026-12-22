@@ -11,9 +11,12 @@ selection and a unit never needs a drop-in.
 
 'census' counts, without a model and without changing anything, which runtime
 tree each consumer really resolves to and how many files define it. It is
-healthy only when every consumer names runtime/current, no unit has a drop-in
-and each rendered unit is the one installed. Its report is meant for the daily
-signal; `--check` turns an unhealthy report into exit status 1.
+healthy only when the selected tag is installed, every consumer reaches that
+selection through its own path, no unit has a drop-in and each rendered unit
+is the one installed. It reads configuration, not effects: what a run produced
+is accepted from its receipt. Its report is meant for the daily signal;
+`--check` turns an unhealthy report into exit status 1. Run it with
+`python3 -B` so that it writes nothing at all, not even bytecode.
 
 Standard library only.
 """
@@ -37,8 +40,11 @@ UNIT_KEYS = {
     "output", "memory_high", "credentials", "timeout", "nice", "calendar",
 }
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,63}$")
+# A runtime tree as a consumer names it: the consumer's own path to the kit,
+# then the kind of tree and its name.
 TREE_RE = re.compile(
-    r"(?:daimon|hermes)-memory-kit/(runtime|releases|hotfix|staged)/([A-Za-z0-9][A-Za-z0-9._-]*)"
+    r"""([^\s"'=,;:]*?)((?:daimon|hermes)-memory-kit)/(runtime|releases|hotfix|staged)/"""
+    r"""([A-Za-z0-9][A-Za-z0-9._-]*)"""
 )
 
 
@@ -114,7 +120,9 @@ def load(path: Path) -> dict:
             if key in unit:
                 _path(unit[key], f"unit {name}: {key}")
         # A unit's own words may not pin a tree: only {runtime} names one.
-        words = command + list(fixed.values())
+        words = command + list(fixed.values()) + credentials + [
+            unit[key] for key in ("environment_file", "working_directory", "output")
+            if key in unit]
         if any(TREE_RE.search(word) for word in words):
             raise HostError(f"unit {name}: name the runtime as {RUNTIME}, not a tree")
         host["units"][name] = unit
@@ -221,58 +229,92 @@ def _dropins(unit_dir: Path, file_name: str) -> list[Path]:
 def _effective(sources: list[Path]) -> str:
     """The words of a unit that can name a runtime, as systemd would read them.
 
-    An empty `ExecStart=` discards the commands before it, as in systemd, so a
-    command a later file replaced is not counted. Every other line counts.
+    An empty assignment discards what the setting had before it, as in
+    systemd, so a command or an environment a later file replaced is not
+    counted. This reads configuration only: it does not say which processes
+    already adopted it, whether a timer is enabled, or what a run produced.
     """
-    commands: list[str] = []
-    rest: list[str] = []
+    settings: dict[str, list[str]] = {}
     for source in sources:
         for raw in source.read_text().splitlines():
             line = raw.strip()
             if not line or line.startswith(("#", ";", "[")):
                 continue
             key, _, value = line.partition("=")
-            if key.strip() == "ExecStart":
-                if value.strip():
-                    commands.append(value)
-                else:
-                    commands.clear()
+            if value.strip():
+                settings.setdefault(key.strip(), []).append(value)
             else:
-                rest.append(value)
-    return "\n".join(commands + rest)
+                settings.pop(key.strip(), None)
+    return "\n".join(value for values in settings.values() for value in values)
+
+
+def _same(a: Path, b: Path) -> bool:
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def _selection(root: Path) -> tuple[str | None, str | None]:
+    """The host's selected tag, and why it cannot be used when it cannot."""
+    try:
+        tag = dmk_release.selected(root)
+    except dmk_release.ReleaseError as exc:
+        return None, str(exc)
+    if tag is None:
+        return None, "no runtime is selected: runtime/current is missing"
+    tree = root / "runtime" / tag
+    if tree.is_symlink() or not tree.is_dir():
+        return tag, f"runtime/current names {tag}, which is not installed under {root}"
+    return tag, None
 
 
 def _trees(text: str, root: Path) -> tuple[list[str], list[str]]:
-    """Resolved trees a text names, and those it names other than through current."""
-    resolved: set[str] = set()
-    pinned: set[str] = set()
-    for kind, name in TREE_RE.findall(text):
+    """The trees a text names, and why any of them is not the host's selection.
+
+    Each reference is resolved through the consumer's own path to the kit. A
+    path that reaches the host's root (directly or through links) uses the
+    host's selection. `runtime/current` under any other root is a separate
+    selector and is reported even when it names the same tag today.
+    """
+    tag, problem = _selection(root)
+    trees: set[str] = set()
+    reasons: set[str] = set()
+    for prefix, kit_name, kind, name in TREE_RE.findall(text):
+        named = f"{prefix}{kit_name}/{kind}/{name}"
+        if prefix.startswith("~/"):
+            prefix = str(Path(prefix).expanduser()) + "/"
+        if not prefix.startswith("/"):
+            trees.add(f"unresolved: {named}")
+            reasons.add(f"cannot resolve {named}")
+            continue
+        kit = Path(prefix + kit_name)
+        ours = _same(kit, root)
         if kind == "runtime" and name == dmk_release.CURRENT:
-            tag = dmk_release.selected(root)
-            resolved.add(f"runtime/{tag}" if tag else "runtime/current (not selected)")
+            if ours:
+                if problem:
+                    trees.add(f"runtime/{tag} (not installed)" if tag
+                              else "runtime/current (not selected)")
+                else:
+                    trees.add(f"runtime/{tag}")
+                continue
+            link = kit / "runtime" / dmk_release.CURRENT
+            target = os.readlink(link) if link.is_symlink() else "(missing)"
+            trees.add(f"{kit}/runtime/{target}")
+            reasons.add(f"separate selector {link}")
+        elif ours:
+            trees.add(f"{kind}/{name}")
+            reasons.add(f"pins {kind}/{name}")
         else:
-            resolved.add(f"{kind}/{name}")
-            pinned.add(f"{kind}/{name}")
-    return sorted(resolved), sorted(pinned)
+            trees.add(f"{kit}/{kind}/{name}")
+            reasons.add(f"pins {kit}/{kind}/{name}")
+    return sorted(trees), sorted(reasons)
 
 
 def census(host: dict) -> dict:
     """Count the runtime each consumer resolves to and the files that define it."""
     root, unit_dir = host["root"], host["unit_dir"]
-    try:
-        current = dmk_release.selected(root)
-    except dmk_release.ReleaseError as exc:
-        current = None
-        broken = str(exc)
-    else:
-        broken = None
+    current, problem = _selection(root)
     rendered = render(host)
     consumers: dict[str, dict] = {}
-    reasons: list[str] = []
-    if broken:
-        reasons.append(broken)
-    elif current is None:
-        reasons.append("no runtime is selected: runtime/current is missing")
+    reasons: list[str] = [problem] if problem else []
 
     def record(name: str, text: str | None, sources: int, dropins: int, extra: list[str]):
         why = list(extra)
@@ -280,13 +322,10 @@ def census(host: dict) -> dict:
         if text is None:
             why.append("missing")
         else:
-            try:
-                trees, pinned = _trees(text, root)
-            except dmk_release.ReleaseError:
-                trees, pinned = ["runtime/current (invalid)"], []
+            trees, found = _trees(text, root)
             if not trees:
                 why.append("names no runtime")
-            why += [f"pins {tree}" for tree in pinned]
+            why += found
         if dropins:
             why.append(f"{dropins} drop-in(s)")
         consumers[name] = {"trees": trees, "sources": sources, "dropins": dropins,

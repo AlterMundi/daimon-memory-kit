@@ -105,28 +105,59 @@ units run DMK and with what command, and which other files name a runtime:
 }
 ```
 
-`{runtime}` is the only way a unit names a runtime; a document that names a
-tree is refused. Optional unit keys: `description`, `environment`,
+`{runtime}` is the only way a unit names a runtime; a unit whose command,
+environment, credentials or path values name a tree is refused. Optional unit keys: `description`, `environment`,
 `environment_file`, `working_directory`, `output` (a log both streams append
 to), `memory_high`, `credentials`, `timeout`, `nice`. A unit without
 `calendar` gets no timer.
 
 ```sh
-python3 scripts/dmk_host.py render --host host.json            # print, write nothing
-python3 scripts/dmk_host.py render --host host.json --out ~/.config/systemd/user
-python3 scripts/dmk_host.py census --host host.json --check
+python3 -B scripts/dmk_host.py render --host host.json            # print, write nothing
+python3 -B scripts/dmk_host.py render --host host.json --out staged-units/
+python3 -B scripts/dmk_host.py census --host host.json --check
 ```
+
+Render into a private directory and install from there one unit at a time,
+after saving the unit and its drop-in directory it replaces: `render` writes
+every unit the document defines.
 
 A unit is changed by changing the document and rendering again, never by a
 drop-in. `census` is the deterministic count for the daily signal: the runtime
-tree each consumer really resolves to (reading units as systemd does, with
-their drop-ins) and how many files define it. It is healthy only when every
-consumer names `runtime/current`, no unit has a drop-in and each installed unit
-is the rendered one. It reports a consumer that names the selected tag directly
-as pinned, because the next `select` would leave it behind.
+tree each consumer names, resolved through that consumer's own path (reading
+units as systemd does, with their drop-ins), and how many files define it. It
+is healthy only when:
 
-Earlier releases selected a tag by adding a systemd drop-in after the existing
-ones (`dmk_release.py selection`). That command is removed. On a host that
-used it: write the host document from the command `systemctl show -p ExecStart`
-reports, render, move the unit's `.d` directory aside as the rollback, and
-check with `census`.
+- the selected tag is an installed tree under the host's root;
+- every consumer reaches that selection. A `runtime/current` under any other
+  root is a separate selector and is reported even when it names the same tag
+  today. A consumer that names the selected tag directly is reported as
+  pinned, because the next `select` would leave it behind. A path that cannot
+  be resolved is reported, never assumed;
+- no unit has a drop-in, and each installed unit is the rendered one.
+
+`census` reads configuration. It does not say which running processes already
+adopted it, whether a timer is enabled, which pool a wrapper writes to, or
+whether memory formed: those are accepted from receipts. With `python3 -B` it
+writes nothing at all.
+
+## Hosts that still select by drop-in
+
+Releases up to v3.14.0 selected a tag by adding a systemd drop-in after the
+existing ones (`dmk_release.py selection`). That command is removed from later
+releases, so there is one selector going forward. A host that has not migrated
+keeps working, and keeps using the `dmk_release.py` shipped in v3.14.0
+(`runtime/v3.14.0/scripts/dmk_release.py selection …`): keep that tree
+installed until the host has migrated. Do not use `select` on such a host
+while one of its services still names a pinned path; it would move a link
+nothing reads.
+
+To migrate, with one owner for the whole migration:
+
+1. Save every consumer's present configuration and note the tree each one
+   resolves to. The first `select` on a host creates no `runtime/previous`, so
+   these saved targets are the way back; keep those trees installed.
+2. Install a release that has `dmk_host.py`, and `select` it.
+3. Write the host document from the command `systemctl show -p ExecStart`
+   reports, render into a private directory, and install one unit at a time,
+   moving its `.d` directory aside.
+4. Repoint the other consumers at `runtime/current` and check with `census`.

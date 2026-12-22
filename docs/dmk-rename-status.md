@@ -76,7 +76,7 @@ compatible implementation, not text substitution.
    are kept. Nothing is replayed outside that control.
 5. **Select in a quiet window.** With a release that has it, use
    `dmk_release.py select` and a rendered unit
-   ([one configuration source](releases.md#one-configuration-source-per-consumer)),
+   ([migration](releases.md#hosts-that-still-select-by-drop-in)),
    moving the unit's drop-in directory aside for rollback. Releases up to
    v3.14.0 select with `dmk_release.py selection` from the current `ExecStart`
    (same profile and interpreter), added as the last drop-in; keep the
