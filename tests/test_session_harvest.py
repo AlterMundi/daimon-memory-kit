@@ -21,6 +21,7 @@ def profile(tmp_path):
         con.executescript((FIXTURES / 'gateway.sql').read_text())
     experiment_log = tmp_path / 'integradora-learning-log.md'
     experiment_log.write_text('# Integradora replicability: learning log\n')
+    owner = attribution_files(tmp_path)
     return dict(
         schema=harvest.PROFILE_SCHEMA, being='fixture-being', mode='live',
         state_dir=str(tmp_path / 'harvest'),
@@ -29,10 +30,24 @@ def profile(tmp_path):
         budget=dict(max_sessions_per_night=6, min_completed_turns=2),
         window=dict(hold_hours=6),
         routing=dict(
-            dmk=dict(command=['dmk', 'memoryctl.py'], shelf='library'),
+            dmk=dict(command=['dmk', 'memoryctl.py'], shelf='library', **owner),
             skills=dict(repo='AlterMundi/Skills', outbox=str(tmp_path / 'skills-outbox')),
             context=dict(outbox=str(tmp_path / 'context-outbox')),
             experiments=[dict(name='integradora-replicability', log=str(experiment_log))]))
+
+
+FIXTURE_BEING = 'dm:being:v1:fixture-being'
+
+
+def attribution_files(tmp_path, *, being_ref=FIXTURE_BEING, kind='codex', name='fixture', tag=''):
+    """The owner's binding (pool and being) and labels registry, as the harvest reads them."""
+    binding = tmp_path / f'binding{tag}.json'
+    binding.write_text(json.dumps(dict(
+        schema='hmk.deep-recall.binding/v1', being_ref=being_ref, body_ref=f'{kind}:host:fixture',
+        pools=[dict(name='main', database=str(tmp_path / 'pool' / 'library.db'))])))
+    labels = tmp_path / f'labels{tag}.json'
+    labels.write_text(json.dumps(dict(schema='dm.labels.registry/v1', beings={being_ref: name})))
+    return dict(binding=str(binding), labels=str(labels))
 
 
 def test_plan_selects_owned_deltas_and_explains_every_skip(profile):
@@ -1086,7 +1101,10 @@ def real_pool(tmp_path):
            'HMK_AGENT_MEMORY_BASE': str(db.parent), 'HMK_WORKSPACE_ROOT': str(tmp_path)}
     memoryctl = str(Path(__file__).resolve().parents[1] / 'scripts' / 'memoryctl.py')
     subprocess.run([sys.executable, '-B', memoryctl, 'init'], env=env, check=True, capture_output=True)
-    run = lambda argv, **kw: subprocess.run(argv, env=env, check=True, capture_output=True, text=True)
+    def run(argv, **kw):
+        # The harvest points the writer at the binding's pool; it must be this pool.
+        assert kw.get('env', {}).get('HMK_DB_PATH', str(db)) == str(db)
+        return subprocess.run(argv, env=env, check=True, capture_output=True, text=True)
     return db, [sys.executable, '-B', memoryctl], run
 
 
@@ -1102,7 +1120,7 @@ ONE_PRACTICE = '<harvest>{{"items":[{{"kind":"practice","text":"{}","destination
 def test_harvested_records_are_written_by_the_real_memoryctl(profile, tmp_path):
     """DMK refused the harvest's earlier provenance keys (unsupported native source metadata)."""
     db, command, run = real_pool(tmp_path)
-    profile['routing']['dmk'] = dict(command=command, shelf='library', body_label='fixture.{harness}@host')
+    profile['routing']['dmk'].update(command=command)
     general = next(r for r in harvest.plan(profile, now=NOW)['requests'] if r['title'] == 'Studio')
     harvest.ingest(profile, general['request_id'], (FIXTURES / 'answer-general.md').read_text(), now=NOW)
     effects = harvest.consolidate(profile, apply=True, runner=run)
@@ -1118,15 +1136,17 @@ def test_harvested_records_are_written_by_the_real_memoryctl(profile, tmp_path):
 def test_a_late_answer_and_a_current_answer_stay_two_records(core_profile, tmp_path):
     """SabioAstra on #138: plan A, expire A, plan B next day, late answer to A and answer to B."""
     db, command, run = real_pool(tmp_path)
-    core_profile['routing']['dmk'] = dict(command=command, shelf='library', body_label='fixture.{harness}@host')
+    core_profile['routing']['dmk'].update(command=command)
     first = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
     harvest.expire(core_profile, first['request_id'], now=NOW)
     later = NOW + dt.timedelta(days=1)
     second = next(r for r in harvest.plan(core_profile, now=later)['requests'] if r['title'] == 'CoreCodex')
     assert second['request_id'] != first['request_id']
-    harvest.ingest(core_profile, first['request_id'], ONE_PRACTICE.format('late A'), now=later)
+    harvest.ingest(core_profile, first['request_id'], ONE_PRACTICE.format('late A'), answering_harness='codex',
+                   now=later)
     harvest.consolidate(core_profile, apply=True, runner=run)
-    harvest.ingest(core_profile, second['request_id'], ONE_PRACTICE.format('current B'), now=later)
+    harvest.ingest(core_profile, second['request_id'], ONE_PRACTICE.format('current B'),
+                   answering_harness='codex', now=later)
     harvest.consolidate(core_profile, apply=True, runner=run)
     rows = harvest_rows(db)
     assert sorted(r[3] for r in rows) == ['current B', 'late A']
@@ -1136,7 +1156,7 @@ def test_a_late_answer_and_a_current_answer_stay_two_records(core_profile, tmp_p
 
 def test_a_retry_after_a_lost_checkpoint_acknowledges_only_the_exact_write(core_profile, tmp_path):
     db, command, run = real_pool(tmp_path)
-    core_profile['routing']['dmk'] = dict(command=command, shelf='library')
+    core_profile['routing']['dmk'].update(command=command)
     asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
     harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('once'), now=NOW)
     harvest.consolidate(core_profile, apply=True, runner=run)
@@ -1160,27 +1180,112 @@ def test_a_retry_after_a_lost_checkpoint_acknowledges_only_the_exact_write(core_
     assert harvest_rows(db)[0][3] == 'someone else'
 
 
-def test_the_answering_body_is_fixed_when_the_answer_is_accepted(core_profile, tmp_path):
+def lose_checkpoint(answer_file):
+    answer = json.loads(answer_file.read_text())
+    answer['consolidated'] = []  # the write committed, its checkpoint did not
+    answer_file.write_text(json.dumps(answer))
+
+
+def test_a_retry_never_acknowledges_a_record_with_another_body(core_profile, tmp_path):
+    """SabioAstra #138 r2 (1): same title, text and event ID, but another body, or a later
+    metadata-only correction: held, never acknowledged, never overwritten."""
     db, command, run = real_pool(tmp_path)
-    core_profile['routing']['dmk'] = dict(command=command, shelf='library', body_label='fixture.{harness}@host')
+    core_profile['routing']['dmk'].update(command=command)
     asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
-    assert asked['harness'] == 'codex'
-    record = harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('kept'), now=NOW)
+    harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('line one\\r\\nline two'),
+                   answering_harness='codex', now=NOW)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    answer_file = Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json"
+    # The writer stored the internal CRLF as LF: the exact retry is still acknowledged.
+    lose_checkpoint(answer_file)
+    again = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [e.get('performed') for e in again if e['action'] == 'add-text'] == [True]
+    title, _, uid, raw, meta = harvest_rows(db)[0]
+    assert raw == 'line one\nline two'
+    for change in (dict(source_instance='fixture.claude@host'), dict(source_instance=None),
+                   dict(evidence=['body:claude'])):
+        stored = dict(json.loads(meta), **change)
+        stored = {k: v for k, v in stored.items() if v is not None}
+        with closing(sqlite3.connect(db)) as con:
+            con.execute("UPDATE chapters SET source_metadata_json=?, revision=2 WHERE record_uid=?",
+                        (json.dumps(stored), uid))
+            con.commit()
+        lose_checkpoint(answer_file)
+        held = harvest.consolidate(core_profile, apply=True, runner=run)
+        assert [e['action'] for e in held] == ['hold'] and 'different record' in held[0]['reason'], change
+        assert json.loads(answer_file.read_text())['consolidated'] == []
+        assert len(harvest_rows(db)) == 1 and json.loads(harvest_rows(db)[0][4]) == stored
+
+
+def test_the_label_is_fixed_when_the_answer_is_accepted(core_profile, tmp_path):
+    db, command, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(command=command)
+    asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    record = harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('kept'),
+                            answering_harness='codex', now=NOW)
     assert record['source_instance'] == 'fixture.codex@host'
-    core_profile['routing']['dmk']['body_label'] = 'other.{harness}@elsewhere'  # a later profile
+    # A later registry or binding change never relabels an accepted answer.
+    core_profile['routing']['dmk'].update(attribution_files(tmp_path, name='renamed', tag='-later'))
     harvest.consolidate(core_profile, apply=True, runner=run)
     assert json.loads(harvest_rows(db)[0][4])['source_instance'] == 'fixture.codex@host'
 
 
+def test_a_harness_switch_mid_request_names_the_body_that_answered(core_profile, tmp_path):
+    """SabioAstra #138 r2 (2): asked on Codex, the conversation moved to Claude before answering."""
+    db, command, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(command=command)
+    asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    assert asked['harness'] == 'codex'  # the asked range ran on Codex
+    on_b = harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('answered on B'),
+                          answering_harness='claude', now=NOW)
+    assert on_b['source_instance'] == 'fixture.claude@host' and on_b['range_harness'] == 'codex'
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    meta = json.loads(harvest_rows(db)[0][4])
+    assert meta['source_instance'] == 'fixture.claude@host'
+    assert 'body:claude' in meta['evidence'] and 'range-body:codex' in meta['evidence']
+
+
+def test_a_late_reply_from_the_old_body_and_an_unlinked_answer(core_profile, tmp_path):
+    db, command, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(command=command)
+    first = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    harvest.expire(core_profile, first['request_id'], now=NOW)
+    later = NOW + dt.timedelta(days=1)
+    second = next(r for r in harvest.plan(core_profile, now=later)['requests'] if r['title'] == 'CoreCodex')
+    # A late reply produced on A (Codex) keeps A; an answer the collector cannot link keeps no body,
+    # even though the profile and the asked range both say Codex.
+    late = harvest.ingest(core_profile, first['request_id'], ONE_PRACTICE.format('late from A'),
+                          answering_harness='codex', now=later)
+    unlinked = harvest.ingest(core_profile, second['request_id'], ONE_PRACTICE.format('unlinked'), now=later)
+    assert late['source_instance'] == 'fixture.codex@host'
+    assert unlinked['source_instance'] is None and unlinked['harness'] is None
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    metas = {r[3]: json.loads(r[4]) for r in harvest_rows(db)}
+    assert metas['late from A']['source_instance'] == 'fixture.codex@host'
+    assert 'source_instance' not in metas['unlinked'] and 'body:unknown' in metas['unlinked']['evidence']
+
+
+def test_a_pool_whose_being_has_no_registry_name_is_held(core_profile, tmp_path):
+    core_profile['routing']['dmk'].update(attribution_files(tmp_path, being_ref='dm:being:v1:other', tag='-x'))
+    labels = Path(core_profile['routing']['dmk']['labels'])
+    labels.write_text(json.dumps(dict(schema='dm.labels.registry/v1', beings={FIXTURE_BEING: 'fixture'})))
+    asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    record = harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('whose?'),
+                            answering_harness='codex', now=NOW)
+    assert record['source_instance'] is None and 'labels_being_name_missing' in record['attribution_hold']
+    calls = []
+    effects = harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
+    assert [e['action'] for e in effects] == ['hold'] and calls == []
+
+
 def test_a_legacy_pending_request_gets_no_body_from_the_current_profile(core_profile):
-    core_profile['routing']['dmk']['body_label'] = 'fixture.{harness}@host'
     asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
     cursor_file = Path(core_profile['state_dir']) / 'cursors.json'
     state = json.loads(cursor_file.read_text())
     state['sessions'][asked['session_id']]['pending_request'].pop('harness')  # planned by an older reader
     cursor_file.write_text(json.dumps(state))
     record = harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('old'), now=NOW)
-    assert record['source_instance'] is None and record['harness'] is None
+    assert record['source_instance'] is None and record['harness'] is None and record['range_harness'] is None
 
 
 def test_a_gateway_delta_names_its_harness_only_when_every_turn_records_the_same(profile):

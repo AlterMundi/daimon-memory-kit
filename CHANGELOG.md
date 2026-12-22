@@ -16,10 +16,14 @@
   `source_event_id` that name its request and position, so a late answer and
   a current one stay two records. A retry after a lost checkpoint is
   acknowledged only when the existing record is exactly that item; otherwise
-  it is held. The answering body (`source_instance`) is fixed when the answer
-  is accepted, from the harness the store recorded for the asked turns and
-  the owner's `routing.dmk.body_label` template; without a recorded harness
-  it is absent (`body:unknown` in the evidence).
+  it is held. The exact-match check covers the writer-normalized text and all supplied
+  provenance, the body included. `source_instance` follows one invariant,
+  fixed when the answer is accepted: the labels registry's name for the
+  being of the binding that owns the destination pool, that binding's host,
+  and the harness the answering session recorded (`ingest
+  --answering-harness`); without that harness it is absent (`body:unknown`),
+  and a being without a registry name holds the items. The writer is pointed
+  at the binding's pool.
 - Session harvest: a `core-entries` inventory source reads the owner's
   new-core conversations (`entry.json`, `core.sqlite` opened read-only or
   immutable, and the adapter's native Claude, Codex or Antigravity
