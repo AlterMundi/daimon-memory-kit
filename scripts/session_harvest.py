@@ -202,17 +202,20 @@ def gateway_inventory(cfg):
                       EXISTS(SELECT 1 FROM turns r WHERE r.session_id=s.id AND r.status='running'),
                       {key}
                  FROM sessions s ORDER BY s.id""").fetchall()
-        turns = {}
-        for session_id, turn_id, completed_at in con.execute(
-                """SELECT session_id, id, completed_at FROM turns
+        turns, harnesses = {}, {}
+        turn_columns = {row[1] for row in con.execute('PRAGMA table_info(turns)')}
+        harness = 'execution_harness' if 'execution_harness' in turn_columns else 'NULL'
+        for session_id, turn_id, completed_at, recorded in con.execute(  # noqa: S608 - constant column choice
+                f"""SELECT session_id, id, completed_at, {harness} FROM turns
                     WHERE status='completed' AND completed_at IS NOT NULL ORDER BY id"""):
             turns.setdefault(session_id, []).append((turn_id, completed_at))
+            harnesses.setdefault(session_id, {})[turn_id] = recorded
     sessions = []
     for session_id, title, busy, running, conversation in rows:
         sessions.append(dict(
             id=session_id, title=title or f'session {session_id}', source='gateway',
             conversation=conversation or f'gateway:{session_id}', busy=bool(busy) or bool(running),
-            excluded=False, turns=turns.get(session_id, [])))
+            excluded=False, turns=turns.get(session_id, []), turn_harness=harnesses.get(session_id, {})))
     return sessions
 
 
@@ -869,6 +872,35 @@ def quota_state(profile):
     return dict(state='sufficient', remaining_fraction=remaining, minimum=minimum)
 
 
+HARNESS_NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
+
+
+def recorded_harness(session, delta):
+    """The harness the store recorded for the asked turns, or None when it does not say.
+
+    A core session runs on one harness. A Gateway session records it per turn
+    (`execution_harness`); a delta that spans several harnesses, or has a turn
+    without one, has no single answering body.
+    """
+    if session.get('source') != 'gateway':
+        found = {session.get('harness')}
+    else:
+        recorded = session.get('turn_harness') or {}
+        found = {recorded.get(turn_id) for turn_id, *_ in delta}
+    harness = found.pop() if len(found) == 1 else None
+    return harness if isinstance(harness, str) and HARNESS_NAME.fullmatch(harness) else None
+
+
+def body_label(profile, harness):
+    """The answering body's label from the owner's template (`routing.dmk.body_label`,
+    for example `compaii.{harness}@itaca`) and the recorded harness; None if either is missing."""
+    template = profile.get('routing', {}).get('dmk', {}).get('body_label')
+    if not harness or not isinstance(template, str) or template.count('{harness}') != 1:
+        return None
+    label = template.replace('{harness}', harness)
+    return label if 0 < len(label.encode()) <= 128 and not any(c.isspace() for c in label) else None
+
+
 def plan(profile, *, now=None):
     now = now or now_utc()
     _, cursor_path, _, nights = state_paths(profile)
@@ -933,6 +965,7 @@ def plan(profile, *, now=None):
         through_turn, through_at = delta[-1]
         candidates.append(dict(
             record, destination=session['destination'], busy_now=session['busy'], new_turns=len(delta),
+            harness=recorded_harness(session, delta),
             since_turn=since_turn, since=since, through_turn=through_turn, through_at=through_at,
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
@@ -962,6 +995,7 @@ def plan(profile, *, now=None):
             # The request keeps its own range and conversation, so its answer's provenance never
             # depends on later cursor moves and other sources can see it is outstanding.
             entry['pending_request'] = dict(request_id=item['request_id'], destination=item['destination'],
+                                            harness=item['harness'],
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
                                             through_at=item['through_at'], planned_at=now.isoformat())
@@ -1100,6 +1134,9 @@ def ingest(profile, request, raw_answer, *, now=None):
                   request_id=request, since_turn=since_turn,
                   through_turn=pending['through_turn'], through_at=pending['through_at'],
                   answered_at=now.isoformat(), items=items,
+                  # Who answered is fixed here, from the request's recorded harness; a later profile
+                  # never changes it, and a request without one keeps no body (never backfilled).
+                  harness=pending.get('harness'), source_instance=body_label(profile, pending.get('harness')),
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
                   consolidated=[])
     if since_turn is None:
@@ -1148,33 +1185,32 @@ def expire(profile, request, *, now=None):
 HARVEST_SOURCE_VERSION = 'dmk-session-harvest/v1'
 
 
-def answer_source(session_id):
-    """The inventory source a harvested session came from: its core entry or the Gateway store."""
-    key = str(session_id)
-    return key.split(':', 2)[1] if key.startswith('core:') and key.count(':') >= 2 else 'gateway'
+def item_event_id(answer, index):
+    """One stable key per request and item: two answers never share a record."""
+    return f"{answer['request_id']}#{index + 1}"
 
 
-def native_metadata(profile, answer, item):
+def native_metadata(answer, item, index):
     """The provenance of a harvested DMK record in DMK's own native fields
     (native_records.SOURCE_FIELDS): DMK refuses any other key.
 
     The answering conversation reported it (`mode: reported`, `reported_at`
-    the answer time); the request is the source event; session, delta end,
-    harvest date and kind stay as attributed evidence. `source_instance` is
-    the answering body's label from `routing.dmk.source_instances`, keyed by
-    core entry name or `gateway`: owner configuration, never the answer.
+    the answer time); the request item is the source event; session, delta
+    end, harvest date and kind stay as attributed evidence. `source_instance`
+    is the body stored with the answer when it was accepted, from the request's
+    recorded harness; when the store did not say, it is absent and the
+    evidence says `body:unknown`.
     """
     key = str(answer['session_id'])
-    meta = dict(source_version=HARVEST_SOURCE_VERSION, source_event_id=str(answer['request_id']),
+    meta = dict(source_version=HARVEST_SOURCE_VERSION, source_event_id=item_event_id(answer, index),
                 source_uri=f"session-harvest:{answer['being']}:{key}"[:512], mode='reported',
                 reported_at=int(parse_time(answer['answered_at']).timestamp()),
                 evidence=[e[:512] for e in (f'session:{key}', f"request:{answer['request_id']}",
                                             f"through:{answer['through_at']}",
-                                            f"harvested:{answer['answered_at'][:10]}", f"kind:{item['kind']}")])
-    labels = profile.get('routing', {}).get('dmk', {}).get('source_instances') or {}
-    label = labels.get(answer_source(key)) if isinstance(labels, dict) else None
-    if isinstance(label, str) and label and len(label.encode()) <= 128 and not any(c.isspace() for c in label):
-        meta['source_instance'] = label
+                                            f"harvested:{answer['answered_at'][:10]}", f"kind:{item['kind']}",
+                                            f"body:{answer.get('harness') or 'unknown'}")])
+    if answer.get('source_instance'):
+        meta['source_instance'] = answer['source_instance']
     return meta
 
 
@@ -1193,15 +1229,18 @@ def route(profile, answer, item, index):
                     reason='a secret-like value was withheld; the owner reviews this item')
     if destination == 'dmk':
         dmk = routing.get('dmk', {})
-        title = f"{item['kind'].capitalize()} from session {answer['session_id']} ({stamp}) #{index + 1}"
+        title = (f"{item['kind'].capitalize()} from session {answer['session_id']} ({stamp}) "
+                 f"· request {answer['request_id']} #{index + 1}")
         raw = item['text'] + (f"\n\nCorrects: {item['corrects']}" if item.get('corrects') else '')
         tags = ['session-harvest', item['kind']] + (['correction'] if item.get('corrects') else [])
         argv = list(dmk.get('command', ['dmk', 'memoryctl.py'])) + [
-            'add-text', '--shelf', dmk.get('shelf', 'library'), '--title', title, '--raw', raw,
+            'add-text', '--create-only', '--shelf', dmk.get('shelf', 'library'), '--title', title, '--raw', raw,
             '--tags', ','.join(tags),
             '--type', 'procedural' if item['kind'] in {'practice', 'operational'} else 'semantic',
-            '--metadata-json', json.dumps(native_metadata(profile, answer, item), sort_keys=True)]
-        return dict(destination='dmk', action='add-text', argv=argv)
+            '--metadata-json', json.dumps(native_metadata(answer, item, index), sort_keys=True)]
+        return dict(destination='dmk', action='add-text', argv=argv, title=title, raw=raw,
+                    shelf=dmk.get('shelf', 'library'), command=list(dmk.get('command', ['dmk', 'memoryctl.py'])),
+                    event_id=item_event_id(answer, index))
     if destination in {'skill_change', 'new_skill'}:
         skills = routing.get('skills', {})
         name = item.get('target') or 'new-skill'
@@ -1253,7 +1292,13 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
-                perform(effect, runner)
+                try:
+                    perform(effect, runner)
+                except DivergentRecord as e:
+                    # Never overwrite and never acknowledge: the owner reviews it.
+                    effect.update(action='hold', reason=str(e))
+                    effects.append(effect)
+                    continue
                 answer.setdefault('consolidated', []).append(index)
                 checkpoint(path, answer)
                 effect['performed'] = True
@@ -1261,10 +1306,23 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
     return effects
 
 
+class DivergentRecord(ValueError):
+    """The item's title is taken by a record that is not this item's committed write."""
+
+
 def perform(effect, runner):
     action = effect['action']
     if action == 'add-text':
-        runner(effect['argv'], check=True, capture_output=True, text=True)
+        try:
+            runner(effect['argv'], check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as e:
+            if 'native record conflict' not in f'{e.stderr or ""}{e.stdout or ""}':
+                raise
+            # A retry after a committed write whose checkpoint was lost: acknowledge it only
+            # if the record under that title is exactly this item's write.
+            if not committed_as_expected(effect, runner):
+                raise DivergentRecord(f"a different record holds the title {effect['title']!r}; "
+                                      'nothing was written or acknowledged') from e
     elif action in {'skill-proposal', 'context-proposal'}:
         if not effect.get('file'):
             raise ValueError(f'{action} needs a configured outbox')
@@ -1278,6 +1336,24 @@ def perform(effect, runner):
             handle.write(effect['entry'])
     else:
         raise ValueError(f'unsupported effect {action}')
+
+
+def committed_as_expected(effect, runner):
+    done = runner(effect['command'] + ['search', '--query', effect['title'], '--shelf', effect['shelf'],
+                                       '--limit', '20'], check=True, capture_output=True, text=True)
+    try:
+        rows = json.loads(done.stdout)
+    except (TypeError, ValueError):
+        return False
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get('title') != effect['title']:
+            continue
+        try:
+            meta = json.loads(row.get('source_metadata_json') or '{}')
+        except ValueError:
+            return False
+        return row.get('raw') == effect['raw'] and meta.get('source_event_id') == effect['event_id']
+    return False
 
 
 def night_report(result, profile):

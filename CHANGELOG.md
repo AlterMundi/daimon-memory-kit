@@ -12,8 +12,14 @@
   `source_uri`, `mode: reported`, `reported_at`, `evidence`). The earlier keys
   (`source`, `being`, `session_id`, ...) were refused by `memoryctl add-text`
   as `unsupported native source metadata`, so no harvested item could reach
-  DMK. Optional `routing.dmk.source_instances` maps a core entry name or
-  `gateway` to the answering body's label, stamped as `source_instance`.
+  DMK. Each item is written with `add-text --create-only` under a title and
+  `source_event_id` that name its request and position, so a late answer and
+  a current one stay two records. A retry after a lost checkpoint is
+  acknowledged only when the existing record is exactly that item; otherwise
+  it is held. The answering body (`source_instance`) is fixed when the answer
+  is accepted, from the harness the store recorded for the asked turns and
+  the owner's `routing.dmk.body_label` template; without a recorded harness
+  it is absent (`body:unknown` in the evidence).
 - Session harvest: a `core-entries` inventory source reads the owner's
   new-core conversations (`entry.json`, `core.sqlite` opened read-only or
   immutable, and the adapter's native Claude, Codex or Antigravity
