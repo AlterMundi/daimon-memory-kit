@@ -110,6 +110,14 @@
     entry declares can hold or release a pair; a broken entry holds only its
     own pair. The same decision holds the pair in `plan`, `ingress`,
     `collect` and `consolidate`. The inventory-level `flag_store` is retired.
+  - `decide` never raises. A path in a pair's own entry.json that is not
+    absolute (`dir`, `flag_store`, an adapter `--state-dir`) holds that pair
+    as `path_rejected:<field>`, and any other error reading the pair's own
+    data holds it as `unreadable`; the other pairs are still asked, answered
+    and written. Before this, one such value on CoreClaude stopped `plan`
+    and `consolidate` for every pair (CoreCodex wrote 0 rows). Invalid
+    shared inputs (the profile, its entry paths, state and pool) still stop
+    the command with exit 2.
   - "No session to answer yet" is a state after the decision. `plan` and
     `collect` decode only the named pair's conversation, filtered in the
     query.

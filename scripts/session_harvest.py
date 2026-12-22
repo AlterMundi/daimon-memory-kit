@@ -113,7 +113,12 @@ def parse_time(value):
 
 
 class PathRejected(ValueError):
-    """A path input that is not absolute. It is refused, never interpreted (exit 2)."""
+    """A path input that is not absolute. It is refused, never interpreted: a shared input stops
+    the command (exit 2); a pair's own entry.json path holds that pair only (`decide`)."""
+
+    def __init__(self, message, what=None):
+        super().__init__(message)
+        self.what = what
 
 
 def absolute_path(value, what):
@@ -124,7 +129,7 @@ def absolute_path(value, what):
     if isinstance(value, os.PathLike):
         value = os.fspath(value)
     if not isinstance(value, str) or not value.startswith('/') or '\0' in value:
-        raise PathRejected(f'{what} must be an absolute path; {value!r} is refused, not interpreted')
+        raise PathRejected(f'{what} must be an absolute path; {value!r} is refused, not interpreted', what)
     return value
 
 
@@ -330,6 +335,8 @@ def decide(spec, being):
 
     A conjunction of exact equalities, so anything absent, empty, padded or of another type
     matches nothing and holds; nothing another entry declares can hold or release the pair.
+    It never raises: whatever reading the pair's own data raises holds that pair only, and a
+    path of its own that is not absolute holds it as `path_rejected:<field>`.
     """
     key = spec['conversation']
     try:
@@ -347,9 +354,9 @@ def decide(spec, being):
         flags = entry.get('flag_store')
         if not isinstance(flags, str) or ownership([flags], key, {}) != ('owner', 'new'):
             return f'its own engine flag store does not say new for {key}'
-    except PathRejected:
-        raise  # a path that is not absolute stops the run; it is never read around
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as error:
+    except PathRejected as refused:  # refused, never read around; the other pairs go on
+        return f'path_rejected:{refused.what} ({refused})'
+    except Exception as error:  # noqa: BLE001 - anything from the pair's own data holds that pair only
         return f'unreadable ({type(error).__name__}: {error})'
     return None
 
@@ -363,7 +370,7 @@ def entry_title(spec):
     """For the report only: the profile's title, the entry's conversation name, or the key."""
     try:
         return spec.get('title') or json.loads(entry_file(spec).read_text())['conversation']['name']
-    except (OSError, ValueError, KeyError, TypeError):
+    except Exception:  # noqa: BLE001 - a title is never a reason to stop; the pair is already held
         return spec['conversation']
 
 
@@ -725,9 +732,7 @@ def plan(profile, *, now=None):
         else:
             try:
                 sessions += core_entry_sessions(source, spec, name, notes)
-            except PathRejected:
-                raise
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, sqlite3.Error) as error:
+            except Exception as error:  # noqa: BLE001 - one entry's sessions never stop the night
                 notes.append(f'{name}: unreadable ({type(error).__name__}: {error}); skipped')
     sources = {}
     for session in sessions:

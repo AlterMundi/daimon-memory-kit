@@ -1276,9 +1276,16 @@ def test_a_relative_core_entry_or_store_is_refused_before_another_copy_is_read(c
         real_entry.write_text(json.dumps(value))
         reason = 'entry.json dir must be an absolute path'
     profile_path = save_profile(core_profile, tmp_path)
-    for command in (['collect', '--request-id', rid], ['ingress', '--request-id', rid], ['plan']):
-        assert harvest.main([command[0], '--profile', profile_path, *command[1:]]) == 2, command
-        assert reason in capsys.readouterr().err
+    if where == 'entry':  # a shared input: the whole command is refused
+        for command in (['collect', '--request-id', rid], ['ingress', '--request-id', rid], ['plan']):
+            assert harvest.main([command[0], '--profile', profile_path, *command[1:]]) == 2, command
+            assert reason in capsys.readouterr().err
+    else:  # the pair's own path: that pair is held, never read around; the command goes on
+        for command in (['collect', '--request-id', rid], ['ingress', '--request-id', rid]):
+            assert harvest.main([command[0], '--profile', profile_path, *command[1:]]) == 4, command
+            assert 'path_rejected:entry.json dir' in capsys.readouterr().out
+        plan = harvest.plan(dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run'), now=NOW)
+        assert 'path_rejected:entry.json dir' in held(plan, 'corecodex')
     assert pending_of(core_profile, asked) == rid
     assert not (Path(core_profile['state_dir']) / 'answers').exists()
     harvest.consolidate(core_profile, apply=True, runner=run) if where == 'entry-dir' else None
@@ -1400,6 +1407,13 @@ def test_every_path_input_refuses_a_value_that_is_not_absolute(core_profile, tmp
             with pytest.raises(harvest.PathRejected, match='state answer pool.database'):
                 harvest.consolidate(profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
             assert calls == [], name
+        elif name.startswith('entry.json '):  # a pair's own path holds that pair only
+            assert harvest.main(run) == 0, (name, bad)
+            night = max((Path(profile['state_dir']) / 'nights').iterdir())  # tonight's, after the fixture's
+            planned = json.loads((night / 'plan.json').read_text())
+            source = 'agy' if 'adapter' in name else 'corecodex'
+            assert f'path_rejected:{name}' in held(planned, source), (name, bad)
+            assert held(planned, 'coreclaude') is None, name  # the other pairs are still decided on their own
         else:
             assert harvest.main(run) == 2, (name, bad)
             assert 'must be an absolute path' in capsys.readouterr().err, name
@@ -1909,3 +1923,101 @@ def test_a_broken_entry_json_holds_only_its_own_pair(core_profile, tmp_path):
     assert asked_titles(plan) == ['CoreCodex']  # the others still harvest
     assert held(plan, 'coreclaude').startswith('held: unreadable')
 
+
+
+# SabioAstra on the pairs redesign (sabioastra-dmk-140-pairs-redesign.md): decide() never raises. A rejected
+# path or any error in one pair's own data holds that pair only; the healthy pair still writes exactly once.
+
+def healthy_pair_writes_once(core_profile, tmp_path, capsys):
+    """CoreCodex's question, answer and write go through while CoreClaude stays broken."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    return db, run
+
+
+@pytest.mark.parametrize('field, bad', [('dir', ''), ('dir', '~/test'), ('flag_store', 'relative/flags.db'),
+                                        ('adapter --state-dir', '.')])
+def test_a_rejected_path_holds_only_its_own_pair(core_profile, tmp_path, capsys, field, bad):
+    db, run = healthy_pair_writes_once(core_profile, tmp_path, capsys)
+    asked = one_question(core_profile)
+    rid = asked['request_id']
+    put_docs(core_store(core_profile), harvest_original(rid),
+             *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format('the healthy pair')))
+    sibling = entry_json(tmp_path, 'coreclaude')
+    value = json.loads(sibling.read_text())
+    if field == 'adapter --state-dir':
+        value['adapter']['args'] = ['--state-dir', bad]
+    else:
+        value[field] = bad
+    sibling.write_text(json.dumps(value))
+    path = save_profile(core_profile, tmp_path)
+    plan = harvest.plan(dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run'), now=NOW)
+    assert 'CoreClaude' not in asked_titles(plan)  # zero questions for the broken pair
+    assert f'path_rejected:entry.json {field}' in held(plan, 'coreclaude')
+    capsys.readouterr()
+    assert harvest.main(['plan', '--profile', path]) == 0
+    assert harvest.main(['ingress', '--profile', path, '--request-id', rid]) == 0
+    assert harvest.collect_answer(core_profile, rid)['state'] == 'answered'
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    [(_, _, _, raw, _)] = harvest_rows(db)
+    assert raw == 'the healthy pair'
+
+
+class Boom(Exception):
+    """Anything at all raised while one pair's own data is read."""
+
+
+def inject(monkeypatch, step, error):
+    """Make one read step of decide() raise, for CoreClaude (100:1) only."""
+    mine = lambda value: 'daimon-coreclaude' in str(value)
+    def wrap(name, when):
+        real = getattr(harvest, name)
+        def broken(*args, **kwargs):
+            if when(*args, **kwargs):
+                raise error
+            return real(*args, **kwargs)
+        monkeypatch.setattr(harvest, name, broken)
+    if step == 'entry path':
+        wrap('entry_file', lambda spec: spec.get('conversation') == '100:1')
+    elif step == 'entry.json decode':
+        real_loads = harvest.json.loads
+        monkeypatch.setattr(harvest.json, 'loads', lambda text, *a, **k: (_ for _ in ()).throw(error)
+                            if mine(text) and '"dir"' in str(text) else real_loads(text, *a, **k))
+    elif step == 'entry.json shape':
+        wrap('require', lambda value, *a: mine(value))
+    elif step == 'entry.json paths':
+        wrap('checked_entry', lambda entry: mine(entry))
+    elif step == 'core store open':
+        wrap('open_core_readonly', lambda path: mine(path))
+    elif step == 'record decode':
+        real_loads = harvest.json.loads
+        monkeypatch.setattr(harvest.json, 'loads', lambda text, *a, **k: (_ for _ in ()).throw(error)
+                            if '"id":"100:1"' in str(text) and '"arbiter"' in str(text) else real_loads(text, *a, **k))
+    elif step == 'engine flag':
+        wrap('ownership', lambda stores, key, cache: key == '100:1')
+
+
+READ_STEPS = ['entry path', 'entry.json decode', 'entry.json shape', 'entry.json paths', 'core store open',
+              'record decode', 'engine flag']
+
+
+@pytest.mark.parametrize('error', [Boom('injected'), RecursionError('injected'), MemoryError('injected')],
+                         ids=['exception', 'recursion', 'memory'])
+@pytest.mark.parametrize('step', READ_STEPS)
+def test_an_error_at_any_read_step_holds_only_that_pair(core_profile, tmp_path, capsys, monkeypatch, step, error):
+    db, run = healthy_pair_writes_once(core_profile, tmp_path, capsys)
+    asked = one_question(core_profile)
+    rid = asked['request_id']
+    put_docs(core_store(core_profile), harvest_original(rid),
+             *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format('the healthy pair')))
+    inject(monkeypatch, step, error)
+    assert 'unreadable' in harvest.decide(core_profile['inventory'][0]['entries'][0], 'fixture-being')
+    plan = harvest.plan(dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run'), now=NOW)
+    assert asked_titles(plan) == ['CoreCodex'] and held(plan, 'coreclaude')
+    capsys.readouterr()
+    assert harvest.main(['ingress', '--profile', save_profile(core_profile, tmp_path), '--request-id', rid]) == 0
+    assert harvest.collect_answer(core_profile, rid)['state'] == 'answered'
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    assert len(harvest_rows(db)) == 1

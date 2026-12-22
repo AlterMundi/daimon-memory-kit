@@ -64,7 +64,11 @@ label. Either case holds the item (`attribution_hold`).
 **Paths are refused, never interpreted.** Every path input of the harvest
 must be absolute (start with `/`) before it is used. This is the same rule as
 the #142 launcher. A relative path, `.`, a literal `~` or `~user` and an empty
-value are refused with the input's name, and the command exits 2. Nothing is
+value are refused with the input's name. A shared input (the profile, the
+entry paths it names, state, pool, transcript roots) stops the command with
+exit 2. A path inside one pair's own `entry.json` (`entry.json dir`,
+`entry.json flag_store`, an adapter `--state-dir`) holds that pair only, as
+`path_rejected:<field>`, and the other pairs go on. Nothing is
 expanded, resolved against a working directory or taken from the environment.
 Those are the only refusals: `%`, `?`, `#`, `[`, `]` and spaces are ordinary
 characters in a name, and every reader opens the file it is named, literally.
@@ -295,7 +299,10 @@ value. `decide` takes one pair, receives no sessions, and checks:
 
 Anything absent, empty, padded, in another format or of another type does
 not match, so the pair is held. Nothing another entry declares can hold or
-release a pair, and a broken entry holds only its own pair. Two named entries
+release a pair, and a broken entry holds only its own pair. `decide` never
+raises: a path of the pair's own that is not absolute holds it as
+`path_rejected:<field>`, and any other error while reading the pair's own data
+holds it as `unreadable (...)`. Two named entries
 cannot both be eligible for one conversation: pair keys are unique and each
 home must equal its own key. Core health should warn when two entries declare
 the same home (a follow-up outside the harvest).
