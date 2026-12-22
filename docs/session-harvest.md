@@ -403,6 +403,11 @@ and wherever these appear (profile, source or entry):
 A `gateway-sqlite` source is an unknown inventory kind. An unknown extra key
 (a `database` on a source, say) is never read.
 
+**What capture could not learn.** When the profile names `capture_worker_state` (the
+absolute state directory of the being's capture worker), the night report lists the
+capture batches set aside, with their reason and how they are selected again (see
+[capture-maintenance.md](capture-maintenance.md#titles-identity-and-batches-set-aside)).
+
 **Not named, not counted (follow-up).** The night report should count the
 being's existing entries that are not named. There is no registry of a
 being's entries to count from without reading them, so this stays an owned

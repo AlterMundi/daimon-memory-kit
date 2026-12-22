@@ -14,7 +14,7 @@ import time
 from capturectl import digest
 from codex_coordinator import checkpoint
 from consolidationctl import reconciliation_plan
-from portable_producer import process_once, maintain_index_once
+from portable_producer import process_once, maintain_index_once, set_aside_entries
 from provider_status import ACTIONS, Alerts, ProviderProblem
 from sqlite_snapshot import verified_snapshot
 from snapshot_store import SnapshotCapacityError
@@ -177,6 +177,11 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                     reported['receipts'].append(dict(phase=phase,event_key=event_key,held=result['held_from_dmk'],
                         reason_code=result.get('reason_code') or 'record_held_outside_dmk_scope'))
                     reported['count']+=result['held_from_dmk']
+            # Batches that could not be learned stay visible here until selected again.
+            aside=[{k:e.get(k) for k in ('sequence','state','reason','selections')}
+                   for e in set_aside_entries(state_dir) if e['state']!='reselected']
+            if aside:
+                status['set_aside']=aside
             status.update(steps=len(outcomes),updated_ns=time.time_ns())
             checkpoint(path,status)
             if result['state'] in {'idle','pending','deferred'}:

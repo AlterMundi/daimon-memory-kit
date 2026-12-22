@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+- Capture titles follow the harvest's rule: a title names the knowledge in the author's words and
+  need not be a quotation of the sources. One check, `dmk_scope.title_hold`, judges the worker's
+  selection, the ledger and the harvest. An add naming a missing shelf is refused, not a crash.
+- Capture identity is decided by the writer on the evidence in its final form: a record whose
+  quoted evidence equals a current record's is refused, naming it; the way out is revising it.
+- A capture selection still invalid after two corrections no longer halts capture: the whole batch
+  is set aside (committed as omitted with its reason, listed in `set-aside.json` by reference),
+  the worker selects it again once by itself, and after that it stays visible (worker status,
+  harvest night report with `capture_worker_state`) until `memory_runtime.py reselect`.
+  `repair_selection_titles.py` and `repair_selection_shape.py`, which only acted on halted
+  batches, are removed.
+
 - Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
   itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it
   again, at most once per run and not before a known reset time. Both retained dispatches

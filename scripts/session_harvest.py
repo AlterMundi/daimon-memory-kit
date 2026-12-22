@@ -180,6 +180,8 @@ def profile_path_inputs(profile):
                 yield 'profile inventory[].entries[].entry', spec.get('entry')
                 for root in roots(spec.get('transcript_roots')):
                     yield 'profile inventory[].entries[].transcript_roots[]', root
+    if profile.get('capture_worker_state') is not None:
+        yield 'profile capture_worker_state', profile['capture_worker_state']
     if (profile.get('quota') or {}).get('status_file') is not None:
         yield 'profile quota.status_file', profile['quota']['status_file']
     routing = profile.get('routing') or {}
@@ -887,7 +889,7 @@ def parse_answer(raw):
             entry['secret_withheld'] = True
         given = item.get('title')
         title = ' '.join(scrub(given)[0].split()) if isinstance(given, str) else ''
-        if not title or dmk_scope.technical_hold('title', title):  # a technical title never stands
+        if dmk_scope.title_hold(title):  # the shared title rule; a title that cannot stand is derived
             title = derived_title(entry['text'])
         entry['title'] = short(title, 2 * TITLE_CHARS)
         clean.append(entry)
@@ -1784,6 +1786,16 @@ def night_report(result, profile):
                                        for name, s in result['sources'].items()] + ['']
     if result.get('notes'):
         lines += ['## Notes', ''] + [f'- {note}' for note in result['notes']] + ['']
+    if profile.get('capture_worker_state'):  # what the capture worker could not learn, and why
+        aside = Path(profile['capture_worker_state']) / 'set-aside.json'
+        batches = [b for b in (json.loads(aside.read_text())['batches'].values() if aside.exists() else [])
+                   if b['state'] != 'reselected']
+        if batches:
+            lines += ['## Could not be learned (capture batches set aside)', '']
+            lines += [f"- batch {b['sequence']}: {b['reason']} ("
+                      + ('the worker selects it again' if b['state'] == 'retry'
+                         else f"set aside; `memory_runtime.py reselect --sequence {b['sequence']}` selects it again")
+                      + ')' for b in batches] + ['']
     notes_dir = Path(profile['state_dir']) / 'project-notes'
     topics = sorted(notes_dir.glob('*.md')) if notes_dir.exists() else []
     if topics:  # the `project` destination: each Topic keeps these in its own project record

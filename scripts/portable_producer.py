@@ -203,6 +203,16 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 raise ValueError('pending producer code/binding changed; preserve and reconcile explicitly')
             if digest(job['inputs']) != job['input_hash']:
                 raise ValueError('producer inputs changed')
+        elif (due := next((e for e in set_aside_entries(state_dir) if e['state'] == 'retry'), None)):
+            # The worker's own cycle selects a set-aside batch again, from its archived job.
+            original = json.loads((state_dir/due['job']).read_text())
+            inputs = dict(original['inputs'], reselection=dict(of=due['sequence'], selection=len(due['selections'])+1))
+            request = dict(messages=selection.block_messages(original['inputs']['sources'],[],inputs['context']),
+                           response_schema=selection_navigation.response_schema())
+            job = dict(owner=owner, sequence=sequence, inputs=inputs, input_hash=digest(inputs),
+                       code_hash=code_hash, request=request, retrieval=retrieval,
+                       created_ns=time.time_ns(), state='prepared')
+            checkpoint(job_path,job)
         else:
             group_path = state_dir/f"source-group-after-{index['after']}.json"
             if group_path.exists():
@@ -361,7 +371,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 proposer_invoked = bool(dispatches)
                 if proposal is None:
                     pending = job['navigation'].get('source_budget_pending',{})
-                    return {'state':'pending','reason':pending.get('reason') or job['navigation'].get('halted_reason','navigation invocation budget reached'),
+                    return {'state':'pending','reason':pending.get('reason') or 'navigation invocation budget reached',
                         'processed_through':index['after'],'proposer_invoked':proposer_invoked,
                         'minimum_required_bytes':pending.get('minimum_required_bytes'),
                         'source_max_bytes':source_max_bytes,
@@ -449,8 +459,12 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         artifact_id = bundle['artifact_id'] if decision['outcome'] == 'applied' else None
         job.update(state='complete',decision=decision,receipt=receipt,artifact_id=artifact_id)
         checkpoint(job_path,job)
+        if job['proposal'].get('set_aside') or inputs.get('reselection'):
+            record_set_aside(state_dir, job)
         window = inputs.get('source_window')
-        if window is None or window['complete']:
+        if inputs.get('reselection'):
+            pass  # a batch selected again leaves the source cursor where it is
+        elif window is None or window['complete']:
             index['after'] = max(r['id'] for r in inputs['observations'])
             index['source_revisions'].update({s:r['revision'] for s,r in inputs['revisions'].items()})
             index.pop('window_group',None)
@@ -468,8 +482,58 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 'proposer_invoked':proposer_invoked,'artifact_id':artifact_id,
                 # Records outside DMK's scope: reported in the receipt (`held`), never written.
                 'held_from_dmk':len([h for h in receipt.get('held',[]) if not h.get('reported_before')]),
+                **({'set_aside':job['proposal']['set_aside']['reason']} if job['proposal'].get('set_aside') else {}),
                 'source_group_complete':window is None or window['complete'],
                 'source_progress':window['progress'] if window else None}
+
+
+def set_aside_entries(state_dir):
+    """The batches set aside after their corrections ran out (`set-aside.json`), oldest first.
+    Each names its archived job and source event, never a copy: `state` is `retry` (the worker
+    selects it again by itself), `set_aside` (it stays, visible, until `reselect`) or `reselected`
+    (a later selection was admitted)."""
+    path = Path(state_dir)/'set-aside.json'
+    return list(json.loads(path.read_text())['batches'].values()) if path.exists() else []
+
+
+def record_set_aside(state_dir, job):
+    """Record a completed batch that was set aside, or a selection-again of one. Idempotent."""
+    path = Path(state_dir)/'set-aside.json'
+    batches = json.loads(path.read_text())['batches'] if path.exists() else {}
+    again = job['inputs'].get('reselection')
+    origin = str(again['of'] if again else job['sequence'])
+    entry = batches.get(origin) or dict(sequence=int(origin), job=f'batch-{origin}.json',
+        event_key=job['receipt']['event_key'], input_hash=job['input_hash'], selections=[], requests=[])
+    if job['sequence'] in entry['selections']:
+        return entry
+    entry['selections'].append(job['sequence'])
+    aside = job['proposal'].get('set_aside')
+    if aside:
+        entry.update(reason=aside['reason'], at=time.time_ns(),
+                     state='set_aside' if again else 'retry')  # one retry by the worker itself
+    else:
+        entry.update(state='reselected', admitted_by=job['sequence'])
+    batches[origin] = entry
+    checkpoint(path, dict(schema='dmk.capture-set-aside/v1', batches=batches))
+    return entry
+
+
+def reselect(inbox, state_dir, sequence, reason):
+    """Select a set-aside batch again: the worker's next cycle makes a fresh selection of it."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError('a reason is required to select a batch again')
+    state_dir = Path(state_dir).absolute()
+    with open(str(inbox.path)+'.producer.lock', 'a+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = state_dir/'set-aside.json'
+        batches = json.loads(path.read_text())['batches'] if path.exists() else {}
+        entry = batches.get(str(sequence))
+        if not entry or entry['state'] != 'set_aside':
+            raise ValueError('no batch set aside under that sequence')
+        entry['requests'].append(dict(reason=reason.strip()[:500], at=time.time_ns()))
+        entry['state'] = 'retry'
+        checkpoint(path, dict(schema='dmk.capture-set-aside/v1', batches=batches))
+        return entry
 
 
 def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, notice_sender=None, _fault=None, kind='capture', snapshot_policy=None):

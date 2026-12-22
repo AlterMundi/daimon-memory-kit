@@ -35,8 +35,8 @@ def test_collapse_keeps_all_selected_originals_and_recognition_alias():
 
 
 def test_discarded_duplicate_cannot_hide_fabricated_title_or_prose():
-    value=candidate();value['records'][1]['title']='Jo attended with Ilex'
-    with pytest.raises(ValueError,match='exact recognition'):selected_decision(value,sources(),[])
+    value=candidate();value['records'][1]['title']='/a/b.py --x 0123456789abcdef ~/c/d.json'
+    with pytest.raises(ValueError,match='dominated by paths'):selected_decision(value,sources(),[])
     value=candidate();value['records'][1]['raw']='fabrication'
     with pytest.raises(ValueError,match='closed block'):selected_decision(value,sources(),[])
 

@@ -181,6 +181,9 @@ only a safe error class, preserve the previous worker observation and must be
 observed through the receiving supervisor's exit status as well as DMK's journal.
 `status` exits 0 for a successful read even if processing is unhealthy: it does
 not open the canonical pool, read credentials, dispatch models or resume work.
+Its `set_aside` lists capture batches that could not be learned, with the reason;
+`memory_runtime.py reselect --profile ... --sequence <batch> --reason '<why>'` selects
+one again on the next `run` ([capture-maintenance.md](capture-maintenance.md#titles-identity-and-batches-set-aside)).
 
 DeepSeek credentials are resolved lazily from the named process environment
 variable. An idle run or successful dispatch replay needs no credential. The

@@ -22,6 +22,7 @@ from codex_memory_provider import NATIVE_REVIEW_MODELS
 import account_reconciliation
 import version_switch
 import memory_worker
+import portable_producer
 from memory_models import Models, authorize_retry, reconcile_policy
 import snapshot_store
 
@@ -509,7 +510,7 @@ def reconcile(value, request_path, reason):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy", "pending"])
+    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy", "pending", "reselect"])
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument(
         "--request",
@@ -519,11 +520,15 @@ def main(argv=None):
     parser.add_argument(
         "--reason", help="Private record of reconciliation before retrying"
     )
+    parser.add_argument("--sequence", type=int, help="Set-aside capture batch to select again (reselect)")
     args = parser.parse_args(argv)
+    if (args.command == "reselect") != (args.sequence is not None) or (
+            args.command == "reselect" and (not args.reason or args.request)):
+        parser.error("reselect requires --sequence and --reason; other commands take no --sequence")
     decision = args.command in {"retry", "reconcile-policy"}
-    if decision != bool(args.request and args.reason) or (
+    if args.command != "reselect" and (decision != bool(args.request and args.reason) or (
         not decision and (args.request or args.reason)
-    ):
+    )):
         parser.error(
             "retry and reconcile-policy require --request and --reason; "
             "other commands accept neither"
@@ -534,6 +539,13 @@ def main(argv=None):
             result = memory_worker.observe(value["state_dir"])
         elif args.command == "retry":
             result = retry(value, args.request, args.reason)
+        elif args.command == "reselect":
+            # The worker's next cycle selects the batch again from its archived job.
+            binding = json.loads(Path(value["binding"]).read_text())
+            entry = portable_producer.reselect(Inbox(value["inbox"], binding), value["state_dir"],
+                                               args.sequence, args.reason)
+            result = dict(schema="dmk.capture-reselect/v1", state=entry["state"],
+                          sequence=entry["sequence"], network_invoked=False)
         elif args.command == "reconcile-policy":
             result = reconcile(value, args.request, args.reason)
         elif args.command in {"pending", "run"}:
