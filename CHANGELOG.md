@@ -40,6 +40,36 @@
   - STOP and the human's return are checked before every effect, the watcher
     spends no wake while STOP is present, and `check --dry-run` writes
     nothing.
+- The harvest keeps DMK for what is transversal (the owner's decisions of
+  2026-12-22; docs/session-harvest.md, "What goes to DMK", the single
+  statement of the boundary).
+  - Questionnaire: the kinds are now `milestone`, `first_idea` (with its
+    `context`), `people`, `lesson` and `experience`. Each `dmk` item must
+    carry a `why_durable` line, and the answerer applies a plain test.
+    Project decisions, state, commands, routes and traps are kind and
+    destination `project`.
+  - The answering Topic judges redundancy: it checks `dmk_recall`, leaves out
+    what memory holds, and declares `already_in` (new field) or `corrects`.
+    The script drops or holds nothing for being similar; `consolidate --apply`
+    only notes `possible duplicate of <UID>` in its output.
+  - The new `project` destination never writes to DMK. It lists the item,
+    with every field it carried, under its Topic in `project-notes/` and in
+    the night report. Each line is create-only, keyed
+    `[harvest <request>#<item>]`.
+  - Consolidation guards: a `dmk` item that has no `why_durable`, is a
+    `first_idea` without `context`, or has any written field (`text`,
+    `context`, `corrects`, `why_durable`) dominated by paths, commands,
+    references or hashes (deterministic, documented thresholds) becomes a
+    `project` note.
+  - Older answers: `practice` and `mistake` map to `lesson`, and
+    `operational` maps to `project`.
+  - The harvest turn also brings the Topic's project record up to date (the
+    owner's decision of 2026-12-22). The Topic updates it with its own tools
+    and lists `project_updates` (`where`, `what`, `items`) or "nothing to
+    update". The answer record and the night report keep them verbatim, and
+    the report flags a `project` item no update names as "project item not
+    filed". The script never writes project files.
+
 - `scripts/dmk` (and its `hmk` alias) fixes runtime, workspace and pool on
   entry and refuses what it used to interpret. Before this, a workspace `.env`
   could replace the pool its caller chose (a write handed pool A's database

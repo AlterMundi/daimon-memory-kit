@@ -1,6 +1,7 @@
 """Sleep-window session harvest: planning, idempotent deltas, ingestion and routing."""
 import datetime as dt
 import json
+import subprocess
 import re
 import os
 import sqlite3
@@ -146,7 +147,12 @@ def test_apply_performs_each_effect_once(profile):
     general = next(r for r in plan['requests'] if r['title'] == 'CoreCodex')
     harvest.ingest(profile, general['request_id'], (FIXTURES / 'answer-general.md').read_text(), now=NOW)
     calls = []
-    effects = harvest.consolidate(profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
+
+    def runner(argv, **kw):  # the possible-duplicate search finds nothing; writes are recorded
+        if 'search' in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout='[]', stderr='')
+        calls.append(argv)
+    effects = harvest.consolidate(profile, apply=True, runner=runner)
     assert sum(1 for e in effects if e.get('performed')) == 4
     assert len(calls) == 1
     routing = profile['routing']
@@ -154,7 +160,7 @@ def test_apply_performs_each_effect_once(profile):
     assert len(list(Path(routing['context']['outbox']).iterdir())) == 1
     log = Path(routing['experiments'][0]['log']).read_text()
     assert 'Emma writes on behalf of Jesi' in log
-    again = harvest.consolidate(profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
+    again = harvest.consolidate(profile, apply=True, runner=runner)
     assert [e['action'] for e in again] == ['hold'] and len(calls) == 1
 
 
@@ -578,7 +584,8 @@ def harvest_rows(db):
                            "WHERE tags_json LIKE '%session-harvest%' ORDER BY id").fetchall()
 
 
-ONE_PRACTICE = '<harvest>{{"items":[{{"kind":"practice","text":"{}","destination":"dmk"}}]}}</harvest>'
+ONE_PRACTICE = ('<harvest>{{"items":[{{"kind":"lesson","text":"{}","destination":"dmk",'
+                '"why_durable":"it holds in every project"}}]}}</harvest>')
 
 
 def test_harvested_records_are_written_by_the_real_memoryctl(profile, tmp_path):
