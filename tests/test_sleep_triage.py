@@ -373,3 +373,35 @@ def test_reviewed_omission_preserves_page_without_provider_and_recovers(context,
     assert len(receipt['sources']) == 1 and b'Is the job' not in retained
     assert sleep_triage.run(binding, root, steps=1, opener=never_dispatch)['state'] == 'caught_up'
     assert packet.read_bytes() == retained
+
+
+def test_the_status_names_the_hosts_daily_cap_and_when_it_is_sent_again(context, tmp_path, monkeypatch):
+    """`daily_cap` is this host's own call cap, not a provider limit: the status says so, with
+    the time the next ordinary run sends the request again."""
+    import memory_runtime
+    from capture_inbox import Inbox
+
+    binding, source, event = context
+    inbox = Inbox(binding['inbox'], binding)
+    selected = tmp_path / 'worker'
+    selected.mkdir()
+    status = dict(schema='hmk.worker-status/v1', state='idle', phase=None, observed=True,
+                  updated_ns=sleep_triage.time.time_ns(), owner='fixture-owner', phases={})
+    (selected / 'worker-status.json').write_text(json.dumps(status))
+    settings = dict(state_dir=str(selected / 'triage'), initial_after=0, steps=1,
+                    decisions=dict(provider='claude-pool', socket=str(tmp_path / 'pool.sock')),
+                    source_review_report=str(tmp_path / 'missing'), max_age_seconds=60)
+    refused = dict(state='failed', request_sha256='a' * 64, problem=dict(
+        code='rate_limited', http_status=None, action='wait', provider='claude-pool',
+        remote_completion='rejected', limit='daily_cap', retry_after=1798070400))
+
+    def capped(binding, root, **kwargs):
+        Path(root).mkdir(parents=True, exist_ok=True)
+        (Path(root) / 'dispatch.json').write_text(json.dumps(refused))
+        raise ValueError('rate_limited: retried by the first run after 1798070400')
+    monkeypatch.setattr(sleep_triage, 'run', capped)
+    result = {'status': status}
+    memory_runtime.run_sleep_triage(dict(state_dir=str(selected), sleep_triage=settings), inbox, binding, result)
+    receipt = result['status']['sleep_triage']
+    assert (receipt['state'], receipt['reason_code'], receipt['limit'], receipt['retry_after'],
+            receipt['retried_by_next_run']) == ('blocked', 'rate_limited', 'daily_cap', 1798070400, True)

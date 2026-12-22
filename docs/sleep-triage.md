@@ -49,8 +49,14 @@ identifiers, and its retained hash names `claude-haiku-5-5`. Receipts keep the
 same format. Claude's cache reads count as cached input. A request the service
 refuses before reaching the provider is recorded with `remote_completion:
 rejected`: a daily cap, exhausted pool, invalid request or unreachable socket.
-That rejection can be released with the explicit retry below. A timeout or
-provider error stays uncertain and is not retried.
+A temporary rejection (rate limited, pool unavailable, socket unreachable) is
+sent again by the next ordinary run, once per run, after the answer's
+`resetsAt` when it has one; the status names `limit: daily_cap` (this host's
+own call cap, renewed at 00:00 UTC) and `retry_after`. These attempts are kept
+per request as a count and the latest refusal, outside the rejection limit. An
+invalid request needs the explicit retry below. A timeout or provider error
+stays uncertain and is not retried: the service has no lookup that could tell
+whether the provider did the work.
 
 When a body changes provider while it holds an OpenAI request that the
 provider rejected over HTTP, the run keeps it held. The explicit retry names
