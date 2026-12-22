@@ -82,34 +82,36 @@
 - The labels registry is validated by daimon-matrix `validate_registry`'s
   rules (exactly `schema`, `beings`, `overrides`). A registry with overrides
   derives no label.
-- The harvest no longer reads the Gateway (rumbo on #140). A question is
-  addressed with core data only: the entry is in the profile, the
-  conversation is the entry's own from its core record, and the engine flag
-  says `new`. The `gateway-sqlite` inventory, the effective-target receiver,
-  selectors, `destinations` (and `destinations.json`), title exclusions, the
-  sleep-topic title and the `requests` command are removed. The retired keys
-  (`destinations`, `exclude_titles`, `sleep_topic`, `exclude_session_ids`,
-  `selector`) are refused when the profile loads; exclusions name a
-  conversation key (`exclude_conversations`) or an entry (`exclude_entries`).
-  Old-engine Topics (decided 2026-12-22: they wait until they move) are no
-  longer listed in the night report. A turn that only answered a harvest
-  question is not new work.
-- `ingress`, `collect` and `consolidate` re-check a request's eligibility
-  against current core data before use (SabioAstra on the redesign). The
-  entry, the conversation it serves by its core record, the session, the
-  arbiter status (positive evidence required, also in `plan`), the exclusions
-  and the engine flag are all checked. A request that is no longer eligible
+- The harvest no longer reads the Gateway (rumbo on #140). The
+  `gateway-sqlite` inventory, the effective-target receiver, selectors,
+  `destinations` (and `destinations.json`), title exclusions, the sleep-topic
+  title and the `requests` command are removed, and their keys are refused
+  when the profile loads. Old-engine Topics (decided 2026-12-22: they wait
+  until they move) are no longer listed in the night report. A turn that only
+  answered a harvest question is not new work.
+- `ingress`, `collect` and `consolidate` take the plan's eligibility decision
+  again from current data before use. A request that is no longer eligible
   stays pending with its reason (`ingress` exits 4) and is never admitted or
-  redirected. A kept answer is held until its conversation is eligible again.
-  Misplaced exclusion keys and scalar `transcript_roots` are refused at load.
-- Eligibility is one decision per conversation over the whole profile
-  (`conversation_decisions`), shared by `plan`, `ingress`, `collect` and
-  `consolidate` through one `addressing` view. Every entry and flag store
-  that mentions the conversation counts: a sibling entry's flag
-  disagreement, a sibling's arbiter record, an unreadable sibling entry or
-  two entries serving it make it ineligible everywhere (SabioAstra, redesign
-  r2). Consolidation validates one file list, one file at a time, and reads
-  no eligibility for completed answers.
+  redirected; a kept answer is held until it is eligible again. Scalar
+  `transcript_roots` are refused at load.
+- Eligibility is declared; sessions only answer (SabioFable's rumbo on
+  eligibility, #140).
+  - The profile names entry + conversation pairs. What is not named is
+    neither asked nor read.
+  - `exclude_conversations` and `exclude_entries` are retired. A profile
+    with them, or with an entry that has no conversation key, is refused
+    with a message saying how to write it.
+  - One function, `decide`, takes no sessions. It decides from the pair, the
+    home the entry.json declares, that home's conversation record and the
+    engine flags. A different home, two entries with one home, a missing
+    record, `arbiter` true or unstated, or a flag that does not say `new`
+    holds the pair in `plan`, `ingress`, `collect` and `consolidate`.
+  - "No session to answer yet" is a state after the decision.
+  - Consolidation validates one file list, one file at a time.
+  - Follow-up (owned by Rewrite): the night report should count the being's
+    existing entries that are not named. That needs a registry of a being's
+    entries, which does not exist yet; one source of a being's Topics should
+    also produce the pair list before Integradora.
 - One SQLite opener (`open_core_readonly`, a `Path.as_uri()` URI) reads core
   and engine flag stores; transcript roots are `glob.escape`d and used
   literally. `%`, `?`, `#`, `[...]` and spaces in a name are ordinary: tests

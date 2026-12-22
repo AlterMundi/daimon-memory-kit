@@ -185,12 +185,11 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
   "inventory": [{
     "kind": "core-entries", "owner": "compaii",
     "flag_store": "/private/engine-flag/flag.sqlite",
-    "exclude_conversations": ["160773344:339431"], "exclude_entries": ["sueno"],
     "transcript_roots": {"claude": ["/private/claude/seat-a/config/projects",
                                     "/private/claude/seat-b/config/projects"],
                          "codex": ["/private/codex/sessions"]},
-    "entries": [{"entry": "/private/state/daimon-rewrite/core/entry.json"},
-                {"entry": "/private/state/daimon-integradora", "name": "integradora"}]
+    "entries": [{"entry": "/private/state/daimon-rewrite/entry.json", "conversation": "100:483421"},
+                {"entry": "/private/state/daimon-integradora", "name": "integradora", "conversation": "100:500000"}]
   }],
   "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2, "initial_lookback_days": 7},
   "window": {"hold_hours": 6},
@@ -210,17 +209,26 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
 new-core entries. Another daimon uses the same mechanism with its own profile
 and entries; nobody harvests another being's sessions.
 
-Exclusions belong on the source: `exclude_conversations` or `exclude_entries`
-on the profile or on an entry is refused. `transcript_roots` maps each
-harness to a list of absolute directories; a scalar is refused at load.
+**The profile names pairs.** Each entry is an `entry` path plus the
+`conversation` key of the Topic it is expected to serve. A conversation is
+named once. What is not named is neither asked nor read; to stop harvesting
+a Topic, remove its pair. `transcript_roots` maps each harness to a list of
+absolute directories; a scalar is refused at load.
 
-**Retired keys are refused, not ignored.** The Gateway addressing keys
-`destinations`, `exclude_titles`, `sleep_topic`, `exclude_session_ids` and
-`selector` make `load_profile` fail, wherever they appear (profile, source or
-entry). Name an exclusion by conversation key (`exclude_conversations`) or by
-entry name (`exclude_entries`), never by title. A `gateway-sqlite` source is
-an unknown inventory kind. An unknown extra key (a `database` on a source,
-say) is never read.
+**Retired keys are refused, not ignored.** `load_profile` fails, with a
+message saying how to write the pair, on an entry without a conversation key
+and wherever these appear (profile, source or entry):
+- the Gateway addressing keys `destinations`, `exclude_titles`, `sleep_topic`,
+  `exclude_session_ids` and `selector`;
+- the negative lists `exclude_conversations` and `exclude_entries`.
+
+A `gateway-sqlite` source is an unknown inventory kind. An unknown extra key
+(a `database` on a source, say) is never read.
+
+**Not named, not counted (follow-up).** The night report should count the
+being's existing entries that are not named. There is no registry of a
+being's entries to count from without reading them, so this stays an owned
+follow-up (see the CHANGELOG).
 
 ## Inventory sources
 
@@ -250,9 +258,8 @@ For each registered new-core entry the harvest:
 - reads, from the entry's `flag_store` and the source's `flag_store`, which
   engine serves the conversation (the engine flag `owners` table), with the
   same opener and rules.
-- takes each core `session` document of the entry's own conversation as one
-  session. Sessions of any other conversation in the store are not
-  addressable and are listed as not asked. Only turns that finished with
+- after the decision, takes each core `session` document of the pair's
+  conversation as one session; nothing else in the store is read. Only turns that finished with
   result `completed` count (originals and own-goal continuations); refused,
   interrupted and uncertain turns are not evidence. The turn number is the
   store counter in the turn ID (`t-e0000000263` is 263), and its time is the
@@ -274,71 +281,43 @@ For each registered new-core entry the harvest:
 
 The title of a core session is the entry's `conversation.name` (set `title` on
 an entry to override it); it is shown in the report and never used to
-address or exclude. The `plan` output and the night report list every source
+address. The `plan` output and the night report list every source
 with its session and completed-turn counts, and every note.
 
-### Who is asked: core data only
+### Who is asked: declared, not discovered
 
-Before budgeting or recording anything, the plan decides which session, if
-any, may be asked for each conversation. Only core data decides:
+Eligibility is declared; sessions only answer. One function (`decide`) makes
+the decision for each named pair, and it receives no sessions. It reads four
+declarations:
+- the profile's pair;
+- the home each named `entry.json` declares;
+- that home's conversation record in the entry's own store;
+- the engine flags (every store the profile and its named entries name).
 
-1. **The entry is in the profile.** Nothing else is inventoried.
-2. **The conversation is the entry's own**, from its `entry.json` and its
-   core record. The question goes to that conversation through the core
-   ingress; there is no selector, title or target list.
-3. **Exclusions** name a conversation key (`exclude_conversations`) or an
-   entry (`exclude_entries`). A conversation is excluded when any entry that
-   records it is excluded, or when any core record of it says `arbiter`.
-   Every record must say `arbiter: false` explicitly; a missing record or
-   field holds the conversation. An entry that is unreadable tonight holds
-   the conversation it names.
-4. **The engine flag says `new`.** The flag stores come from the entries and
-   the sources (`flag_store`).
-   - A conversation with no owner row is served by the old engine (the flag's
-     `Owner::DEFAULT`) and is not asked.
-   - A flag store that is missing or unreadable holds every conversation;
-     stores that disagree about one conversation hold only that one.
-   - Without any flag store, no conversation is asked: a core question needs
-     ownership proof.
-5. **At most one session per conversation.** If more than one active session
-   remains for a conversation, from one entry or several, all of them are
-   held.
+Any contradiction holds the pair:
+- the entry is missing, unreadable or another being's;
+- the declared home differs from the pair;
+- two named entries declare the same home;
+- the conversation record is missing;
+- `arbiter` is true or not stated;
+- a flag does not say `new`, cannot be read, or the stores disagree.
 
-Rules 2–5 are **one decision per conversation, over the whole profile**
-(`conversation_decisions`). Every entry and every flag store that mentions a
-conversation is evidence about it, and any disagreement, arbiter signal or
-ambiguity makes it ineligible. Nothing is decided per entry.
-6. **One outstanding question per conversation.** Each pending request
-   records its conversation (`destination`); a pending request written
-   before that is mapped through the conversation in its `core:` key. A
-   session is not asked while any session key has a pending request for the
-   same conversation. A pending request that names no conversation (one
-   written for a Gateway session by an earlier version) stays listed in the
-   plan's `unmapped_pending` and in the notes: expire it.
+Only after the decision are the pair's sessions read. An open session
+answers. Archived or opening sessions, none at all ("no session to answer
+yet") or two open ones mean nothing is asked tonight; the decision itself is
+unchanged. One question per conversation is outstanding at a time.
 
-No old-engine store, and no other database, is opened to decide any of this,
-so none can change who is asked.
+`ingress`, `collect` and `consolidate` take the same decision from current
+declarations (`ineligibility`); the request's entry must still be named with
+that pair. A held request stays pending, with the reason under
+`pending_request.held`, and is never redirected. `ingress` then exits 4,
+`collect` returns `held`, and `consolidate` holds the answer until it is
+eligible again. A renewal, a harness change or a late reply keeps the request.
 
-**The same decision is made again before anything is used.** `ingress`,
-`collect` and `consolidate` recompute the plan's whole-profile view
-(`addressing`, the function `plan` uses) from current data. The
-conversation's decision must be eligible, and the request's session must
-still be a session of that conversation in an entry that still serves it.
-An archived session stays valid, so a harness change or a late reply keeps
-the request, its destination and its provenance. `ingress` also holds while
-another request is outstanding for the same conversation.
-- On any mismatch the request stays pending, with the reason recorded under
-  `pending_request.held`, and nothing is redirected.
-- `ingress` prints `{"state": "held", "reason": ...}` and exits 4; nothing is
-  admitted.
-- `collect` returns `held` and records nothing.
-- `consolidate` holds every item of a kept answer and performs it once the
-  conversation is eligible again.
-- Answers record their `destination`.
-
-Example: CompAII's new-core Topics plus the Integradora's future entry
-(skipped with a note until it exists). The reviewer Topics are excluded by
-conversation key, and the sleep Topic by entry.
+Example: CompAII's harvested Topics, each named with its conversation key,
+plus the Integradora's future entry (a note until it exists). A Topic that is
+not named, such as the reviewers or the sleep Topic, is neither asked nor
+read.
 
 ~~~json
 {
@@ -348,15 +327,13 @@ conversation key, and the sleep Topic by entry.
   "state_dir": "/home/debian/.local/state/dmk-session-harvest/compaii-core",
   "inventory": [
     {"kind": "core-entries", "owner": "compaii",
-     "exclude_conversations": ["<SabioAstra conversation key>", "<SabioFable conversation key>"],
-     "exclude_entries": ["sueno"],
      "transcript_roots": {"claude": ["/home/debian/.claude/projects",
                                      "/home/debian/.local/state/claude-altermundi/<account>/config/projects"]},
      "entries": [
-       {"entry": "/home/debian/.local/state/daimon-rewrite/core/entry.json", "name": "rewrite"},
-       {"entry": "/home/debian/.local/state/daimon-ratios/core/entry.json", "name": "ratios"},
-       {"entry": "/home/debian/.local/state/daimon-brainstorm/core/entry.json", "name": "brainstorm"},
-       {"entry": "/home/debian/.local/state/daimon-integradora/core/entry.json", "name": "integradora"}
+       {"entry": "/home/debian/.local/state/daimon-rewrite/entry.json", "conversation": "<Rewrite key>"},
+       {"entry": "/home/debian/.local/state/daimon-ratios/entry.json", "conversation": "<Ratios key>"},
+       {"entry": "/home/debian/.local/state/daimon-brainstorm/entry.json", "conversation": "<BrainStorm key>"},
+       {"entry": "/home/debian/.local/state/daimon-integradora/entry.json", "conversation": "<Integradora key>"}
      ]}
   ],
   "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2},

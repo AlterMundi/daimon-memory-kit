@@ -41,14 +41,14 @@ def profile(tmp_path):
         schema=harvest.PROFILE_SCHEMA, being='fixture-being', mode='live',
         state_dir=str(tmp_path / 'harvest'),
         inventory=[dict(
-            kind='core-entries', owner='fixture-being', exclude_conversations=['100:9'],
+            kind='core-entries', owner='fixture-being',
             transcript_roots=dict(claude=[str(tmp_path / 'claude' / 'seat-a' / 'projects'),
                                           str(tmp_path / 'claude' / 'seat-b' / 'projects')],
                                   codex=[str(tmp_path / 'codex' / 'sessions')]),
-            entries=[dict(entry=str(states / 'daimon-coreclaude' / 'entry.json')),
-                     dict(entry=str(states / 'daimon-corecodex')),
-                     dict(entry=str(states / 'daimon-coreagy'), name='agy'),
-                     dict(entry=str(states / 'daimon-integradora'))])],
+            entries=[dict(entry=str(states / 'daimon-coreclaude' / 'entry.json'), conversation='100:1'),
+                     dict(entry=str(states / 'daimon-corecodex'), conversation='100:2'),
+                     dict(entry=str(states / 'daimon-coreagy'), name='agy', conversation='100:3'),
+                     dict(entry=str(states / 'daimon-integradora'), conversation='100:4')])],
         budget=dict(max_sessions_per_night=6, min_completed_turns=2),
         window=dict(hold_hours=6),
         routing=dict(
@@ -234,17 +234,16 @@ def test_core_session_cursor_advances_and_the_same_delta_is_asked_once(core_prof
     assert 'CoreCodex' not in {r['title'] for r in later['requests'] + later['skipped']}
 
 
-def test_core_exclusions_and_foreign_or_unreadable_entries_are_skipped_with_notes(core_profile, tmp_path):
+def test_an_unnamed_topic_is_not_asked_and_foreign_or_unreadable_entries_are_notes(core_profile, tmp_path):
     core = core_profile['inventory'][0]
-    core['exclude_conversations'].append('100:2')  # by conversation key, never by title
+    core['entries'] = [e for e in core['entries'] if e['conversation'] != '100:2']  # to stop, remove the pair
     foreign = make_entry(tmp_path / 'state', 'foreign', 'core-codex.sql', ('200:1', 'Foreign'), 'codex',
                          being='another-being')
     broken = tmp_path / 'state' / 'daimon-broken'
     write(broken / 'entry.json', '{"dir": ')
-    core['entries'] += [dict(entry=str(foreign)), dict(entry=str(broken))]
+    core['entries'] += [dict(entry=str(foreign), conversation='200:1'), dict(entry=str(broken), conversation='200:2')]
     plan = harvest.plan(core_profile, now=NOW)
-    assert 'CoreCodex' not in {r['title'] for r in plan['requests']}
-    assert any(s['title'] == 'CoreCodex' and 'excluded' in s['reason'] for s in plan['skipped'])
+    assert 'CoreCodex' not in {r['title'] for r in plan['requests'] + plan['skipped']}  # not named: not read
     assert 'Foreign' not in {r['title'] for r in plan['requests'] + plan['skipped']}
     assert any(n.startswith('foreign: entry belongs to another-being') for n in plan['notes'])
     assert any(n.startswith('broken: unreadable') for n in plan['notes'])
@@ -348,7 +347,8 @@ def test_store_copied_with_wal_but_without_shm_is_refused(core_profile, tmp_path
 def test_entry_of_the_wrong_json_shape_is_a_note(core_profile, tmp_path):
     for name, text in (('array', '[]'), ('dirless', '{"being": "fixture-being", "dir": 7}')):
         write(tmp_path / 'state' / f'daimon-{name}' / 'entry.json', text)
-        core_profile['inventory'][0]['entries'].append(dict(entry=str(tmp_path / 'state' / f'daimon-{name}')))
+        core_profile['inventory'][0]['entries'].append(dict(entry=str(tmp_path / 'state' / f'daimon-{name}'),
+                                                            conversation=f'200:{len(name)}'))
     plan = harvest.plan(core_profile, now=NOW)
     assert any(n.startswith('array: unreadable') for n in plan['notes'])
     assert any(n.startswith('dirless: unreadable') for n in plan['notes'])
@@ -422,13 +422,11 @@ def make_arbiter(tmp_path, entry='corecodex'):
         con.commit()
 
 
-def test_an_arbiter_conversation_or_an_excluded_entry_is_never_asked(core_profile, tmp_path):
+def test_an_arbiter_conversation_is_never_asked(core_profile, tmp_path):
     make_arbiter(tmp_path)
-    core_profile['inventory'][0]['exclude_entries'] = ['coreclaude']
     plan = harvest.plan(core_profile, now=NOW)
-    assert asked_titles(plan) == []
-    reasons = {s['title']: s['reason'] for s in plan['skipped']}
-    assert reasons['CoreCodex'] == reasons['CoreClaude'] == harvest.EXCLUDED
+    assert asked_titles(plan) == ['CoreClaude']
+    assert any(s['title'] == 'CoreCodex' and 'arbiter' in s['reason'] for s in plan['skipped'])
 
 
 def break_sidecars(tmp_path, entry='corecodex'):
@@ -1521,7 +1519,7 @@ def test_the_entry_named_is_the_entry_read(core_profile, tmp_path, name):
     for decoy in misreadings(name):
         write(tmp_path / 'entries' / decoy / 'entry.json',
               json.dumps(dict(json.loads(original.read_text()), being='another-being')))
-    core_profile['inventory'][0]['entries'][1] = dict(entry=str(literal.parent), name='corecodex')
+    core_profile['inventory'][0]['entries'][1] = dict(entry=str(literal.parent), name='corecodex', conversation='100:2')
     plan = harvest.plan(core_profile, now=NOW)
     assert 'CoreCodex' in asked_titles(plan) and not any('another-being' in n for n in plan['notes'])
 
@@ -1599,101 +1597,7 @@ def test_retired_gateway_addressing_is_refused_not_ignored(core_profile, tmp_pat
     target = {'profile': core_profile, 'inventory': core_profile['inventory'][0],
               'entry': core_profile['inventory'][0]['entries'][1]}[where]
     target[key] = {'database': '/srv/gateway.sqlite'} if key in ('destinations', 'selector') else ['General']
-    with pytest.raises(ValueError, match='retired Gateway addressing'):
-        harvest.load_profile(save_profile(core_profile, tmp_path))
-
-
-# SabioAstra on the redesign (sabioastra-dmk-140-redesign.md): a planned question whose conversation
-# stops being eligible before ingress is held where it is, never admitted and never redirected.
-
-def drop_conversation_record(tmp_path, entry='corecodex'):
-    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
-        con.execute("DELETE FROM docs WHERE kind='conversation'")
-        con.commit()
-
-
-def change_after_plan(core_profile, tmp_path, change):
-    if change == 'excluded':
-        core_profile['inventory'][0]['exclude_conversations'].append('100:2')
-    elif change == 'arbiter':
-        make_arbiter(tmp_path)
-    elif change == 'entry-changed':  # same entry name, now the owner's 100:1 entry
-        entries = core_profile['inventory'][0]['entries']
-        entries[1] = dict(entry=str(tmp_path / 'state' / 'daimon-coreclaude'), name='corecodex')
-        del entries[0]
-    elif change == 'no-conversation-record':
-        drop_conversation_record(tmp_path)
-
-
-CHANGES = ['excluded', 'arbiter', 'entry-changed', 'no-conversation-record']
-
-
-def one_question(core_profile):
-    """Two eligible core Topics, a budget of one: the plan picks 100:2."""
-    core_profile['budget']['max_sessions_per_night'] = 1
-    [asked] = harvest.plan(core_profile, now=NOW)['requests']
-    assert (asked['title'], asked['destination']) == ('CoreCodex', '100:2')
-    return asked
-
-
-@pytest.mark.parametrize('change', CHANGES)
-def test_ingress_holds_a_question_whose_conversation_is_no_longer_eligible(core_profile, tmp_path, capsys, change):
-    asked = one_question(core_profile)
-    change_after_plan(core_profile, tmp_path, change)
-    path = save_profile(core_profile, tmp_path)
-    capsys.readouterr()
-    assert harvest.main(['ingress', '--profile', path, '--request-id', asked['request_id']]) == 4
-    out = json.loads(capsys.readouterr().out)
-    assert out['state'] == 'held' and '100:1' not in out.get('conversation', '')
-    with pytest.raises(harvest.IneligibleRequest):
-        harvest.ingress_item(core_profile, asked['request_id'])
-    cursor = cursor_sessions(core_profile)[asked['session_id']]
-    assert cursor['pending_request']['request_id'] == asked['request_id']  # kept for review, not expired
-    assert cursor['pending_request']['held']['reason'] and 'through_turn' not in cursor
-
-
-@pytest.mark.parametrize('change', CHANGES)
-def test_collect_holds_an_answer_whose_conversation_is_no_longer_eligible(core_profile, tmp_path, change):
-    asked = one_question(core_profile)
-    oid = f"o-{asked['request_id'][:12]}"
-    put_docs(core_store(core_profile), harvest_original(asked['request_id']),
-             *answering_turn(oid, ONE_PRACTICE.format('x')))
-    change_after_plan(core_profile, tmp_path, change)
-    found = harvest.collect_answer(core_profile, asked['request_id'])
-    assert found['state'] == 'held' and 'not eligible now' in found['reason']
-    assert pending_of(core_profile, asked) == asked['request_id']
-    assert not (Path(core_profile['state_dir']) / 'answers').exists()
-
-
-@pytest.mark.parametrize('change', CHANGES)
-def test_consolidate_holds_the_answer_of_a_conversation_that_is_no_longer_eligible(core_profile, tmp_path, change):
-    asked = one_question(core_profile)
-    harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('kept'), now=NOW)
-    pristine = json.loads(json.dumps(core_profile))
-    change_after_plan(core_profile, tmp_path, change)
-    calls = []
-    effects = harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
-    assert [e['action'] for e in effects] == ['hold'] and 'not eligible now' in effects[0]['reason']
-    assert calls == []
-    if change in ('excluded', 'entry-changed'):  # undone, the kept answer is performed once
-        effects = harvest.consolidate(pristine, apply=True, runner=lambda argv, **kw: calls.append(argv))
-        assert [e.get('performed') for e in effects] == [True] and len(calls) == 1
-
-
-def test_without_a_conversation_record_the_plan_asks_the_other_topic(core_profile, tmp_path):
-    drop_conversation_record(tmp_path)
-    core_profile['budget']['max_sessions_per_night'] = 1
-    plan = harvest.plan(core_profile, now=NOW)
-    assert [(r['title'], r['destination']) for r in plan['requests']] == [('CoreClaude', '100:1')]
-    assert any(s['title'] == 'CoreCodex' and s['reason'] == harvest.NO_CONVERSATION_RECORD for s in plan['skipped'])
-
-
-@pytest.mark.parametrize('where', ['profile', 'entry'])
-@pytest.mark.parametrize('key', ['exclude_conversations', 'exclude_entries'])
-def test_an_exclusion_outside_the_source_is_refused_not_ignored(core_profile, tmp_path, where, key):
-    target = core_profile if where == 'profile' else core_profile['inventory'][0]['entries'][1]
-    target[key] = ['100:2']
-    with pytest.raises(ValueError, match='exclusions belong on the inventory source'):
+    with pytest.raises(ValueError, match='retired keys .* entry \\+ conversation pair'):
         harvest.load_profile(save_profile(core_profile, tmp_path))
 
 
@@ -1705,85 +1609,167 @@ def test_a_scalar_transcript_root_is_refused_at_load(core_profile, tmp_path, whe
         harvest.load_profile(save_profile(core_profile, tmp_path))
 
 
-# SabioAstra, redesign r2 (sabioastra-dmk-140-redesign-r2.md): the revalidation saw only the named entry.
-# One conversation, one decision over the whole profile, for plan, ingress, collect and consolidate.
+# SabioFable's rumbo on eligibility (sabiofable-rumbo-dmk-140-elegibilidad.md): eligibility is declared,
+# sessions only answer. The deciding function receives no sessions.
 
-def sibling_evidence(core_profile, tmp_path):
-    """CoreCodex (100:2) gets its own flag store, agreeing at first; the others keep the shared one."""
-    own = make_flag_store(tmp_path / 'flags' / 'codex-own.sqlite', [('100:1', 'new'), ('100:2', 'new'), ('100:3', 'new')])
-    rewrite_entry(tmp_path / 'state' / 'daimon-corecodex' / 'entry.json', flag_store=str(own))
-    return own
-
-
-def conflict(core_profile, tmp_path, case):
-    """Introduce one conflict about 100:2 after the plan; return how to undo it."""
-    shared, own = flag_path(tmp_path), tmp_path / 'flags' / 'codex-own.sqlite'
-    if case in ('flag-sibling-says-old', 'flag-selected-says-old'):
-        store = shared if case == 'flag-sibling-says-old' else own
-        set_owner(store, '100:2', 'old')
-        return lambda profile: set_owner(store, '100:2', 'new')
-    # Another owned entry records the same conversation, from its own copy of the store.
-    if not (tmp_path / 'state' / 'daimon-codexcopy').exists():
-        make_entry(tmp_path / 'state', 'codexcopy', 'core-codex.sql', ('100:2', 'CoreCodex'), 'codex',
-                   flag_store=shared)
-    core_profile['inventory'][0]['entries'].append(dict(entry=str(tmp_path / 'state' / 'daimon-codexcopy')))
-    if case == 'arbiter-in-sibling':
-        make_arbiter(tmp_path, 'codexcopy')
-    elif case == 'arbiter-in-selected':
-        make_arbiter(tmp_path, 'corecodex')
-    # 'two-entries' leaves both copies non-arbiter: the conversation is ambiguous.
-    def undo(profile):
-        profile['inventory'][0]['entries'] = [e for e in profile['inventory'][0]['entries']
-                                              if not e['entry'].endswith('daimon-codexcopy')]
-        with closing(sqlite3.connect(core_store(profile))) as con:
-            body = json.loads(con.execute("SELECT body FROM docs WHERE kind='conversation'").fetchone()[0])
-            con.execute("UPDATE docs SET body=? WHERE kind='conversation'", (json.dumps(dict(body, arbiter=False)),))
-            con.commit()
-    return undo
+def one_question(core_profile):
+    """Two eligible core Topics, a budget of one: the plan picks 100:2."""
+    core_profile['budget']['max_sessions_per_night'] = 1
+    [asked] = harvest.plan(core_profile, now=NOW)['requests']
+    assert (asked['title'], asked['destination']) == ('CoreCodex', '100:2')
+    return asked
 
 
-CONFLICTS = ['flag-sibling-says-old', 'flag-selected-says-old', 'arbiter-in-sibling', 'arbiter-in-selected',
-             'two-entries']
+def conversation_body(tmp_path, entry='corecodex'):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
+        row = con.execute("SELECT body FROM docs WHERE kind='conversation'").fetchone()
+    return json.loads(row[0]) if row else None
 
 
-@pytest.mark.parametrize('case', CONFLICTS)
-def test_one_conversation_decision_holds_at_plan_ingress_collect_and_consolidate(core_profile, tmp_path, capsys,
-                                                                                 case):
+def put_conversation(tmp_path, body, entry='corecodex'):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
+        con.execute("DELETE FROM docs WHERE kind='conversation' AND id=?", (body['id'],))
+        con.execute("INSERT INTO docs VALUES ('conversation', ?, ?)", (body['id'], json.dumps(body)))
+        con.commit()
+
+
+def drop_conversation_record(tmp_path, entry='corecodex'):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
+        con.execute("DELETE FROM docs WHERE kind='conversation'")
+        con.commit()
+
+
+def set_home(tmp_path, entry, key):
+    path = tmp_path / 'state' / f'daimon-{entry}' / 'entry.json'
+    value = json.loads(path.read_text())
+    value['conversation']['id'] = key
+    path.write_text(json.dumps(value))
+
+
+def contradiction(core_profile, tmp_path, case):
+    """Introduce one contradiction about the 100:2 pair; return a function that lifts it."""
+    original = conversation_body(tmp_path)
+    if case == 'unnamed':
+        entries = core_profile['inventory'][0]['entries']
+        spec = entries.pop(1)
+        return lambda: entries.insert(1, spec)
+    if case == 'home-differs':
+        set_home(tmp_path, 'corecodex', '100:9')
+        return lambda: set_home(tmp_path, 'corecodex', '100:2')
+    if case == 'two-homes':  # SabioAstra r3: CoreClaude declares 100:2 as home, a record and no session
+        set_home(tmp_path, 'coreclaude', '100:2')
+        put_conversation(tmp_path, dict(original, revision=0, harness=None, session=None), 'coreclaude')
+        return lambda: set_home(tmp_path, 'coreclaude', '100:1')
+    if case == 'record-missing':
+        drop_conversation_record(tmp_path)
+        return lambda: put_conversation(tmp_path, original)
+    if case in ('arbiter-true', 'arbiter-unstated'):
+        body = dict(original, arbiter=True) if case == 'arbiter-true' else \
+            {k: v for k, v in original.items() if k != 'arbiter'}
+        put_conversation(tmp_path, body)
+        return lambda: put_conversation(tmp_path, original)
+    if case == 'flag-old':
+        set_owner(flag_path(tmp_path), '100:2', 'old')
+        return lambda: set_owner(flag_path(tmp_path), '100:2', 'new')
+    if case == 'flag-disagrees':  # CoreCodex's own store says new, the sibling's shared store says old
+        own = tmp_path / 'flags' / 'codex-own.sqlite'
+        if not own.exists():
+            make_flag_store(own, [('100:2', 'new')])
+        rewrite_entry(tmp_path / 'state' / 'daimon-corecodex' / 'entry.json', flag_store=str(own))
+        set_owner(flag_path(tmp_path), '100:2', 'old')
+        return lambda: set_owner(flag_path(tmp_path), '100:2', 'new')
+    if case == 'flag-unreadable':
+        saved = flag_path(tmp_path).read_bytes()
+        flag_path(tmp_path).write_bytes(b'not a database' * 100)
+        return lambda: flag_path(tmp_path).write_bytes(saved)
+    raise AssertionError(case)
+
+
+CONTRADICTIONS = ['unnamed', 'home-differs', 'two-homes', 'record-missing', 'arbiter-true', 'arbiter-unstated',
+                  'flag-old', 'flag-disagrees', 'flag-unreadable']
+
+
+@pytest.mark.parametrize('case', CONTRADICTIONS)
+def test_each_contradiction_holds_at_plan_ingress_collect_and_consolidate(core_profile, tmp_path, capsys, case):
     db, memoryctl, run = real_pool(tmp_path)
     core_profile['routing']['dmk'].update(memoryctl=memoryctl)
-    sibling_evidence(core_profile, tmp_path)
-    first = one_question(core_profile)  # 100:2, CoreClaude (100:1) also eligible
-    second_profile = json.loads(json.dumps(core_profile))
-    rid = first['request_id']
+    asked = one_question(core_profile)
+    rid = asked['request_id']
     put_docs(core_store(core_profile), harvest_original(rid),
              *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format(f'one row for {case}')))
-    undo = conflict(core_profile, tmp_path, case)
-
-    # plan: a fresh night does not ask 100:2
+    lift = contradiction(core_profile, tmp_path, case)
     fresh = dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run')
-    assert 'CoreCodex' not in asked_titles(harvest.plan(fresh, now=NOW))
-    # ingress: held, exit 4, still pending
+    assert 'CoreCodex' not in asked_titles(harvest.plan(fresh, now=NOW))  # no question
     capsys.readouterr()
     assert harvest.main(['ingress', '--profile', save_profile(core_profile, tmp_path), '--request-id', rid]) == 4
     assert json.loads(capsys.readouterr().out)['state'] == 'held'
-    # collect: held, nothing accepted
     found = harvest.collect_answer(core_profile, rid)
-    assert found['state'] == 'held' and 'not eligible now' in found['reason']
-    assert pending_of(core_profile, first) == rid and harvest_rows(db) == []
-
-    # consolidate: an answer accepted before the conflict is held, never written
-    undo(core_profile)
+    assert found['state'] == 'held' and pending_of(core_profile, asked) == rid and harvest_rows(db) == []
+    lift()
     assert harvest.collect_answer(core_profile, rid)['state'] == 'answered'
-    conflict(core_profile, tmp_path, case)
+    lift = contradiction(core_profile, tmp_path, case)
     effects = harvest.consolidate(core_profile, apply=True, runner=run)
     assert [e['action'] for e in effects] == ['hold'] and harvest_rows(db) == []
-    # the conflict removed: the same request writes exactly one row, once
-    undo(core_profile)
+    lift()  # lifted: the same answer, exactly one row, once
     harvest.consolidate(core_profile, apply=True, runner=run)
     harvest.consolidate(core_profile, apply=True, runner=run)
     [(title, _, _, raw, meta)] = harvest_rows(db)
     assert rid in title and raw == f'one row for {case}' and json.loads(meta)['source_event_id'] == f'{rid}#1'
-    assert second_profile['budget']['max_sessions_per_night'] == 1  # no second budget slot was spent
+
+
+def test_r3_repro_two_equal_homes_hold_both_entries(core_profile, tmp_path, capsys):
+    """SabioAstra r3 as reported: CoreClaude keeps only 100:1 sessions but now declares 100:2 as home."""
+    asked = one_question(core_profile)
+    contradiction(core_profile, tmp_path, 'two-homes')
+    fresh = harvest.plan(dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run'), now=NOW)
+    assert asked_titles(fresh) == []
+    reasons = {s['source']: s['reason'] for s in fresh['skipped'] if s['session_id'] is None}
+    assert 'same home 100:2' in reasons['corecodex']
+    assert "declares home 100:2, not the profile's pair 100:1" in reasons['coreclaude']
+    with pytest.raises(harvest.IneligibleRequest, match='same home'):
+        harvest.ingress_item(core_profile, asked['request_id'])
+
+
+def session_variant(tmp_path, variant):
+    """Replace CoreCodex's sessions of 100:2 (and their turns) by one of the shapes a store can be in."""
+    store = tmp_path / 'state' / 'daimon-corecodex' / 'core' / 'core.sqlite'
+    session = lambda sid, conv, state: ('session', dict(id=sid, conversation=conv, harness='codex',
+                                                        native_session=CODEX_NATIVE, revision=1,
+                                                        state=dict(state=state)))
+    with closing(sqlite3.connect(store)) as con:
+        con.execute("DELETE FROM docs WHERE kind IN ('session', 'turn')")
+        con.commit()
+    docs = {'none': [], 'other-conversation': [session('100:7~1', '100:7', 'open')],
+            'opening': [session('100:2~1', '100:2', 'opening')],
+            'archived': [session('100:2~1', '100:2', 'archived')],
+            'two-active': [session('100:2~1', '100:2', 'open'), session('100:2~2', '100:2', 'open')]}[variant]
+    if docs:
+        put_docs(store, *docs)
+
+
+@pytest.mark.parametrize('held', [False, True])
+def test_the_decision_does_not_change_with_the_sessions(core_profile, tmp_path, held):
+    if held:
+        contradiction(core_profile, tmp_path, 'arbiter-true')
+    fixed = harvest.eligibility(core_profile)[1]
+    assert (fixed['corecodex'] is None) is (not held)
+    for variant in ['none', 'other-conversation', 'opening', 'archived', 'two-active']:
+        session_variant(tmp_path, variant)
+        assert harvest.eligibility(core_profile)[1] == fixed, variant
+        assert harvest.ineligibility(core_profile, 'core:corecodex:100:2~1', '100:2') == fixed['corecodex']
+        plan = harvest.plan(dict(core_profile, state_dir=str(tmp_path / variant), mode='dry-run'), now=NOW)
+        assert 'CoreCodex' not in asked_titles(plan)  # no session answers in any of these shapes
+    assert harvest.decide.__code__.co_varnames[:2] == ('profile', 'declared')  # it receives no sessions
+
+
+def test_a_profile_without_pairs_is_refused_with_how_to_write_it(core_profile, tmp_path):
+    del core_profile['inventory'][0]['entries'][1]['conversation']
+    with pytest.raises(ValueError, match=r'names no conversation key; name each harvested Topic as an entry \+ '
+                                         r'conversation pair .*"conversation": "<chat>:<thread>"'):
+        harvest.load_profile(save_profile(core_profile, tmp_path))
+    core_profile['inventory'][0]['entries'][1]['conversation'] = '100:1'
+    with pytest.raises(ValueError, match='named twice'):
+        harvest.load_profile(save_profile(core_profile, tmp_path))
 
 
 def test_ingress_holds_while_another_request_is_outstanding_for_the_conversation(core_profile):
