@@ -141,7 +141,10 @@ def test_answers_route_with_provenance_and_withhold_secrets(profile):
     dmk = effects[0]
     assert dmk['action'] == 'add-text' and dmk['argv'][:3] == ['dmk', 'memoryctl.py', 'add-text']
     metadata = json.loads(dmk['argv'][dmk['argv'].index('--metadata-json') + 1])
-    assert metadata['session_id'] == 1 and metadata['source'] == 'session-harvest'
+    assert metadata['source_version'] == 'dmk-session-harvest/v1' and 'session:1' in metadata['evidence']
+    assert metadata['source_event_id'] == general['request_id'] and metadata['mode'] == 'reported'
+    import native_records
+    assert native_records.metadata(metadata) == metadata  # DMK accepts its own harvest's provenance
     assert '--if-revision' not in dmk['argv']  # always a new record, never an overwrite
     assert effects[1]['action'] == 'skill-proposal' and effects[1]['skill'] == 'daimon-gateway'
     assert effects[2]['action'] == 'context-proposal' and 'Corrects:' in effects[2]['body']
@@ -1071,3 +1074,26 @@ def test_whitespace_padded_override_does_not_resolve(core_profile):
     core_profile['inventory'][1]['entries'][1]['selector'] = ' t2'
     plan = harvest.plan(core_profile, now=NOW)
     assert any(s['title'] == 'CoreCodex' and 'does not resolve' in s['reason'] for s in plan['skipped'])
+
+
+def test_harvested_records_are_written_by_the_real_memoryctl_with_the_body_label(profile, tmp_path):
+    """DMK refused the harvest's earlier provenance keys (unsupported native source metadata)."""
+    import subprocess, sys
+    db = tmp_path / 'pool' / 'library.db'
+    db.parent.mkdir()
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path), 'HMK_DB_PATH': str(db),
+           'HMK_AGENT_MEMORY_BASE': str(db.parent), 'HMK_WORKSPACE_ROOT': str(tmp_path)}
+    memoryctl = str(Path(__file__).resolve().parents[1] / 'scripts' / 'memoryctl.py')
+    subprocess.run([sys.executable, '-B', memoryctl, 'init'], env=env, check=True, capture_output=True)
+    profile['routing']['dmk'] = {'command': [sys.executable, '-B', memoryctl], 'shelf': 'library',
+                                 'source_instances': {'gateway': 'fixture.codex@host'}}
+    plan = harvest.plan(profile, now=NOW)
+    general = next(r for r in plan['requests'] if r['title'] == 'Studio')
+    harvest.ingest(profile, general['request_id'], (FIXTURES / 'answer-general.md').read_text(), now=NOW)
+    run = lambda argv, **kw: subprocess.run(argv, env=env, check=True, capture_output=True, text=True)
+    effects = harvest.consolidate(profile, apply=True, runner=run)
+    assert any(e.get('performed') and e['action'] == 'add-text' for e in effects)
+    with closing(sqlite3.connect(db)) as con:
+        [(meta,)] = con.execute("SELECT source_metadata_json FROM chapters WHERE tags_json LIKE '%session-harvest%'")
+    meta = json.loads(meta)
+    assert meta['source_instance'] == 'fixture.codex@host' and meta['source_event_id'] == general['request_id']

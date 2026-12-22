@@ -65,7 +65,7 @@ own; the only model work is the answer each conversation gives in its own turn.
 
 | Destination | Effect |
 |---|---|
-| `dmk` | A new record through the supported `memoryctl.py add-text` path, tagged `session-harvest`, with provenance metadata (being, session, request, delta end, harvest date). Never `--if-revision`: nothing is overwritten. An item that `corrects` an earlier belief becomes a new record tagged `correction`, so the original stays. |
+| `dmk` | A new record through the supported `memoryctl.py add-text` path, tagged `session-harvest`, with provenance in DMK's native fields: `source_version` `dmk-session-harvest/v1`, `source_event_id` the request, `source_uri` `session-harvest:<being>:<session>`, `mode` `reported`, `reported_at` the answer time, and `evidence` naming the session, request, delta end, harvest date and kind. `source_instance` is the answering body's label from `routing.dmk.source_instances` (keyed by core entry name, or `gateway`), owner configuration and never the answer. Never `--if-revision`: nothing is overwritten. An item that `corrects` an earlier belief becomes a new record tagged `correction`, so the original stays. |
 | `skill_change`, `new_skill` | A proposal file in the skills outbox, named after the target skill, for a pull request to AlterMundi/Skills. CompAII reviews and merges; the harvest never pushes. |
 | `context` | A proposal file (role contract, AGENTS context) for the owning repository. |
 | `experiment` | One dated line appended to the configured experiment log, only for experiments named in the profile. Unknown experiments are held. |

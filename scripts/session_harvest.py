@@ -1145,6 +1145,39 @@ def expire(profile, request, *, now=None):
     raise ValueError('no pending harvest request with that ID')
 
 
+HARVEST_SOURCE_VERSION = 'dmk-session-harvest/v1'
+
+
+def answer_source(session_id):
+    """The inventory source a harvested session came from: its core entry or the Gateway store."""
+    key = str(session_id)
+    return key.split(':', 2)[1] if key.startswith('core:') and key.count(':') >= 2 else 'gateway'
+
+
+def native_metadata(profile, answer, item):
+    """The provenance of a harvested DMK record in DMK's own native fields
+    (native_records.SOURCE_FIELDS): DMK refuses any other key.
+
+    The answering conversation reported it (`mode: reported`, `reported_at`
+    the answer time); the request is the source event; session, delta end,
+    harvest date and kind stay as attributed evidence. `source_instance` is
+    the answering body's label from `routing.dmk.source_instances`, keyed by
+    core entry name or `gateway`: owner configuration, never the answer.
+    """
+    key = str(answer['session_id'])
+    meta = dict(source_version=HARVEST_SOURCE_VERSION, source_event_id=str(answer['request_id']),
+                source_uri=f"session-harvest:{answer['being']}:{key}"[:512], mode='reported',
+                reported_at=int(parse_time(answer['answered_at']).timestamp()),
+                evidence=[e[:512] for e in (f'session:{key}', f"request:{answer['request_id']}",
+                                            f"through:{answer['through_at']}",
+                                            f"harvested:{answer['answered_at'][:10]}", f"kind:{item['kind']}")])
+    labels = profile.get('routing', {}).get('dmk', {}).get('source_instances') or {}
+    label = labels.get(answer_source(key)) if isinstance(labels, dict) else None
+    if isinstance(label, str) and label and len(label.encode()) <= 128 and not any(c.isspace() for c in label):
+        meta['source_instance'] = label
+    return meta
+
+
 def route(profile, answer, item, index):
     """One effect description per item; nothing here performs the effect."""
     routing = profile.get('routing', {})
@@ -1167,7 +1200,7 @@ def route(profile, answer, item, index):
             'add-text', '--shelf', dmk.get('shelf', 'library'), '--title', title, '--raw', raw,
             '--tags', ','.join(tags),
             '--type', 'procedural' if item['kind'] in {'practice', 'operational'} else 'semantic',
-            '--metadata-json', json.dumps(provenance, sort_keys=True)]
+            '--metadata-json', json.dumps(native_metadata(profile, answer, item), sort_keys=True)]
         return dict(destination='dmk', action='add-text', argv=argv)
     if destination in {'skill_change', 'new_skill'}:
         skills = routing.get('skills', {})
