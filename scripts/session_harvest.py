@@ -1471,10 +1471,15 @@ def route(profile, answer, item, index):
                 entry=f"- {stamp} · session {answer['session_id']} · {item['kind']}: {one_line(item['text'])} {key}\n")
 
 
+LINE_BOUNDARIES = {'\n': '\\n', '\r': '\\r', '\v': '\\v', '\f': '\\f', '\x1c': '\\x1c', '\x1d': '\\x1d',
+                   '\x1e': '\\x1e', '\x85': '\\x85', '\u2028': '\\u2028', '\u2029': '\\u2029'}
+
+
 def one_line(text):
-    """A reversible single-line form of a field for keyed line logs: backslash, CR and LF are
+    """A reversible single-line form of a field for keyed line logs: the backslash and every
+    character `str.splitlines` breaks on (LF, CR, VT, FF, FS, GS, RS, NEL, U+2028, U+2029) are
     escaped, so a keyed entry is always exactly one line and a replay compares it whole."""
-    return text.replace('\\', '\\\\').replace('\r', '\\r').replace('\n', '\\n')
+    return ''.join(LINE_BOUNDARIES.get(c, c) for c in text.replace('\\', '\\\\'))
 
 
 TECHNICAL = re.compile(
@@ -1516,7 +1521,8 @@ def dmk_scope_hold(item):
         return 'no why_durable: nothing says why it lasts beyond this project'
     if item['kind'] == 'first_idea' and not (item.get('context') or '').strip():
         return 'a first_idea needs its context (where it appeared, who was there, what it connects to)'
-    if item.get('already_in') and not RECORD_UID.fullmatch(item['already_in']):
+    if item.get('already_in') and (not RECORD_UID.fullmatch(item['already_in'])
+                                   or not item['already_in'].strip('0-')):  # the nil UUID names no record
         return 'already_in must be a record UID'
     for field in WRITTEN_FIELDS:
         technical, words = technical_words(item.get(field) or '')

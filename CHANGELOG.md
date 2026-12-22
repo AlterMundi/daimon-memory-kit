@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+- Harvest follow-up (SabioAstra's non-blocking notes on #145):
+  - Keyed log lines (experiment log, project notes) escape every line
+    boundary `str.splitlines` breaks on, not only CR and LF: VT, FF, FS, GS,
+    RS, NEL, U+2028 and U+2029 too. A replay of such an item is acknowledged,
+    not held as divergent.
+  - `already_in` refuses the nil UUID; such an item stays out of DMK as a
+    project note.
 - Sueño, the sleep component, ships with DMK (`scripts/sueno_watch.py`,
   `scripts/harvest_sueno.py`, `templates/systemd/dmk-sueno-watch.{service,timer}`,
   `templates/systemd/dmk-harvest-sueno.service`, `templates/sueno.json.example`,
