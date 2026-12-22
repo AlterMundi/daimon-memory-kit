@@ -7,9 +7,13 @@
 #   runtime    the scripts beside this launcher, wherever it was started from;
 #   workspace  HMK_WORKSPACE_ROOT, or the launcher's parent directory;
 #   pool       the caller's, or else the workspace .env's.
-# Workspace and pool paths must be absolute. A path that is not (a relative
-# one, or a literal "~") is refused with exit 2 instead of being interpreted:
-# the same words must never mean another place from another directory.
+# The workspace .env is read as data, one literal KEY=value per line. It is
+# never executed: nothing in it is expanded, and it cannot reach this
+# launcher's own variables. Workspace and pool paths must be absolute. A path
+# that is relative, starts with "~", or carries a shell expression or an
+# unrendered template marker is refused with exit 2 instead of being
+# interpreted: the same words must never mean another place from another
+# directory.
 set -e
 
 # Runtime: resolved first, before any cd.
@@ -22,25 +26,98 @@ refuse() {
 
 DB_VARS="HMK_DB_PATH HERMES_DB_PATH"
 BASE_VARS="HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE"
+POOL_VARS="$DB_VARS $BASE_VARS HMK_VAULT_DIR"
+# Other workspace paths; these may be written relative to the workspace.
+SIDE_VARS="HMK_ENV_FILE HMK_HERMES_HOME HMK_SESSIONS_DIR HMK_DIALOGUE_HANDOFF_PATH"
+
+# A path value is taken as written or refused; it is never expanded.
+literal_path() {
+    local who="$1" var="$2" val="$3"
+    case "$val" in
+        "~"*|*'$'*|*'`'*|*'{{'*|*'}}'*|*"'"*|*'"'*)
+            refuse "$var from $who is not a literal path: $val" ;;
+    esac
+}
 
 # Workspace.
 WORKSPACE="${HMK_WORKSPACE_ROOT:-$(dirname "$SCRIPT_DIR")}"
+literal_path "the caller" HMK_WORKSPACE_ROOT "$WORKSPACE"
 case "$WORKSPACE" in
     /*) ;;
     *) refuse "HMK_WORKSPACE_ROOT must be an absolute path: $WORKSPACE" ;;
 esac
 [ -d "$WORKSPACE" ] || refuse "the workspace root is not a directory: $WORKSPACE"
 
-# One pool from whatever names it now: sets POOL_DB, POOL_BASE and POOL_VAULT,
-# all empty when nothing names a pool.
+# The workspace .env, as data: two parallel lists, never shell variables.
+FILE_KEYS=()
+FILE_VALS=()
+read_env_file() {
+    local line key val number=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        number=$((number + 1))
+        line="${line%$'\r'}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in
+            ""|"#"*) continue ;;
+        esac
+        if [[ ! "$line" =~ ^(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            refuse ".env line $number is not KEY=value"
+        fi
+        key="${BASH_REMATCH[2]}"
+        val="${BASH_REMATCH[3]}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
+            *" $key "*)
+                # A path: bare, or in single quotes, which are literal. It is
+                # checked where it is used, so a pool the file names does not
+                # matter to a caller that named its own.
+                if [[ "$val" =~ ^\'([^\']*)\'$ ]]; then
+                    val="${BASH_REMATCH[1]}"
+                fi ;;
+            *)
+                # Any other setting: one pair of matching quotes is removed,
+                # and the rest is passed on exactly as written.
+                if [[ "$val" =~ ^\'(.*)\'$ ]] || [[ "$val" =~ ^\"(.*)\"$ ]]; then
+                    val="${BASH_REMATCH[1]}"
+                fi ;;
+        esac
+        FILE_KEYS+=("$key")
+        FILE_VALS+=("$val")
+    done < "$1"
+}
+if [ -f "$WORKSPACE/.env" ]; then
+    read_env_file "$WORKSPACE/.env"
+fi
+
+# The value a source gives a variable: the caller's environment, or the file.
+value_of() {
+    local source="$1" var="$2" index
+    VALUE=""
+    if [ "$source" = caller ]; then
+        VALUE="${!var:-}"
+        return
+    fi
+    for index in "${!FILE_KEYS[@]}"; do
+        # The last assignment in the file wins, as it would in any reader.
+        if [ "${FILE_KEYS[$index]}" = "$var" ]; then
+            VALUE="${FILE_VALS[$index]}"
+        fi
+    done
+}
+
+# One pool from one source: sets POOL_DB, POOL_BASE and POOL_VAULT, all empty
+# when that source names no pool.
 resolve_pool() {
-    local who="$1" var val
+    local source="$1" who="$2" var val
     POOL_DB=""
     POOL_BASE=""
     POOL_VAULT=""
-    for var in $DB_VARS $BASE_VARS HMK_VAULT_DIR; do
-        val="${!var:-}"
+    for var in $POOL_VARS; do
+        value_of "$source" "$var"
+        val="$VALUE"
         [ -n "$val" ] || continue
+        literal_path "$who" "$var" "$val"
         case "$val" in
             /*) ;;
             *) refuse "$var from $who must be an absolute path: $val" ;;
@@ -73,56 +150,55 @@ resolve_pool() {
     fi
 }
 
-# Pool: the caller's, decided before the workspace .env is read.
-resolve_pool "the caller"
-CALLER_DB="$POOL_DB"
-CALLER_BASE="$POOL_BASE"
-CALLER_VAULT="$POOL_VAULT"
-
-# The .env supplies provider settings, and the pool only when the caller named
-# none. It never moves the workspace.
-if [ -f "$WORKSPACE/.env" ]; then
-    set -a
-    # shellcheck disable=SC1091
-    . "$WORKSPACE/.env"
-    set +a
-fi
-export HMK_WORKSPACE_ROOT="$WORKSPACE"
-
-if [ -n "$CALLER_BASE" ]; then
-    POOL_DB="$CALLER_DB"
-    POOL_BASE="$CALLER_BASE"
-    POOL_VAULT="$CALLER_VAULT"
-else
-    resolve_pool "the workspace .env"
+# Pool: the caller's; the file's pool is looked at only when the caller names
+# none, so a file naming a retired or unusable pool does not matter to a
+# caller that named its own.
+resolve_pool caller "the caller"
+if [ -z "$POOL_BASE" ]; then
+    resolve_pool file "the workspace .env"
 fi
 
-# Every script gets the same resolved pool, under every name it is read by.
+# The child's environment, built here and nowhere else.
+SET=("HMK_WORKSPACE_ROOT=$WORKSPACE")
+UNSET=()
+for index in "${!FILE_KEYS[@]}"; do
+    case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
+        *" ${FILE_KEYS[$index]} "*) ;;
+        *) SET+=("${FILE_KEYS[$index]}=${FILE_VALS[$index]}") ;;
+    esac
+done
 if [ -n "$POOL_BASE" ]; then
+    # Every script gets the same resolved pool, under every name it is read by.
     for var in $DB_VARS; do
-        export "$var=$POOL_DB"
+        SET+=("$var=$POOL_DB")
     done
     for var in $BASE_VARS; do
-        export "$var=$POOL_BASE"
+        SET+=("$var=$POOL_BASE")
+    done
+else
+    for var in $DB_VARS $BASE_VARS; do
+        UNSET+=(-u "$var")
     done
 fi
 if [ -n "$POOL_VAULT" ]; then
-    export HMK_VAULT_DIR="$POOL_VAULT"
+    SET+=("HMK_VAULT_DIR=$POOL_VAULT")
 else
-    unset HMK_VAULT_DIR
+    UNSET+=(-u HMK_VAULT_DIR)
 fi
-
-# Other workspace paths may still be written relative to the workspace.
-for var in HMK_ENV_FILE HMK_HERMES_HOME HMK_SESSIONS_DIR HMK_DIALOGUE_HANDOFF_PATH; do
-    val="${!var:-}"
-    case "$val" in
-        ""|/*) ;;
-        *) export "$var=$WORKSPACE/${val#./}" ;;
+for var in $SIDE_VARS; do
+    value_of file "$var"
+    who="the workspace .env"
+    if [ -z "$VALUE" ]; then
+        value_of caller "$var"
+        who="the caller"
+    fi
+    [ -n "$VALUE" ] || continue
+    literal_path "$who" "$var" "$VALUE"
+    case "$VALUE" in
+        /*) SET+=("$var=$VALUE") ;;
+        *) SET+=("$var=$WORKSPACE/${VALUE#./}") ;;
     esac
 done
-
-# Predictable cwd
-cd "$WORKSPACE"
 
 # Target script
 if [ "$#" -lt 1 ]; then
@@ -138,4 +214,7 @@ if [ ! -f "$TARGET" ]; then
     echo "dmk: script not found: $TARGET" >&2
     exit 2
 fi
-exec python3 "$TARGET" "$@"
+
+# Predictable cwd
+cd "$WORKSPACE"
+exec env "${UNSET[@]}" "${SET[@]}" python3 "$TARGET" "$@"

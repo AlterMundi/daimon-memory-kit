@@ -6,6 +6,7 @@ invocation is refused with exit 2 and no pool changes.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import sqlite3
@@ -42,7 +43,9 @@ def make_pool(pool: Path, label: str = "m") -> Path:
                              "--raw", "x", "--create-only"]):
         subprocess.run([sys.executable, "-B", str(SCRIPTS / "memoryctl.py"), *words],
                        env=clean_env(**pool_env(pool)), check=True, capture_output=True)
-    with sqlite3.connect(pool / "library.db") as db:
+    # A connection used as a context manager commits but stays open; close it,
+    # or its WAL files can vanish under a copy of the pool taken right after.
+    with contextlib.closing(sqlite3.connect(pool / "library.db")) as db, db:
         (chapter,) = db.execute("select id from chapters where title='seed'").fetchone()
         db.execute(
             "insert into chapter_embeddings(chapter_id, provider, model, input_text_hash,"
@@ -52,12 +55,14 @@ def make_pool(pool: Path, label: str = "m") -> Path:
 
 
 def titles(pool: Path) -> list[str]:
-    with sqlite3.connect(f"file:{pool / 'library.db'}?mode=ro", uri=True) as db:
+    with contextlib.closing(
+            sqlite3.connect(f"file:{pool / 'library.db'}?mode=ro", uri=True)) as db:
         return sorted(t for (t,) in db.execute("select title from chapters") if t != "seed")
 
 
 def embeddings(pool: Path) -> int:
-    with sqlite3.connect(f"file:{pool / 'library.db'}?mode=ro", uri=True) as db:
+    with contextlib.closing(
+            sqlite3.connect(f"file:{pool / 'library.db'}?mode=ro", uri=True)) as db:
         return db.execute("select count(*) from chapter_embeddings").fetchone()[0]
 
 
@@ -179,21 +184,45 @@ def test_what_is_not_an_absolute_single_pool_is_refused_and_nothing_changes(
     "HMK_AGENT_MEMORY_BASE='~/agent-memory'",
     "HMK_BASE_DIR=agent-memory",
     "HMK_AGENT_MEMORY_BASE={{WORKSPACE_ROOT}}/agent-memory",
+    "HMK_AGENT_MEMORY_BASE=~/agent-memory",
+    'HMK_AGENT_MEMORY_BASE="{WS}/agent-memory"',
+    "HMK_AGENT_MEMORY_BASE=$PWD/agent-memory",
+    "HMK_AGENT_MEMORY_BASE=${HMK_WORKSPACE_ROOT:-$HOME}/agent-memory",
+    "HMK_AGENT_MEMORY_BASE=$(pwd)/agent-memory",
+    "HMK_AGENT_MEMORY_BASE=`pwd`/agent-memory",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_DB_PATH=$HMK_AGENT_MEMORY_BASE/library.db",
+    "HMK_AGENT_MEMORY_BASE={WS}/{{WORKSPACE_ROOT}}/agent-memory",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_HERMES_HOME=$PWD/hh",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_SESSIONS_DIR=~/sessions",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_ENV_FILE={{WORKSPACE_ROOT}}/.env",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nthis is not an assignment",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\ncd /tmp",
 ])
 def test_a_workspace_env_with_a_pool_that_is_not_absolute_is_refused(
         tmp_path, launcher, line):
     workspace = tmp_path / "workspace"
     pool = make_pool(workspace / "agent-memory", "label-a")
-    (workspace / ".env").write_text(line + "\n")
-    done = write(SCRIPTS / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace)), "lost",
-                 cwd=workspace)
-    assert done.returncode == 2 and "must be an absolute path" in done.stderr
-    assert titles(pool) == []
-    # A caller that names its pool does not depend on that .env at all.
+    (workspace / ".env").write_text(line.replace("{WS}", str(workspace)) + "\n")
+    # From the workspace and from its parent: the same refusal, the same nothing.
+    for cwd in (workspace, tmp_path):
+        for words in (["memoryctl.py", "add-text", "--shelf", "episodes", "--title", "lost",
+                       "--raw", "x", "--create-only"],
+                      ["embed_clear.py", "--provider", "fixture", "--model", "label-a",
+                       "--confirm"]):
+            done = run(SCRIPTS / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace)),
+                       *words, cwd=cwd)
+            assert done.returncode == 2 and done.stderr.startswith("dmk: "), done.stderr
+    assert titles(pool) == [] and embeddings(pool) == 1
+    # A caller that names its pool does not depend on the pool that .env names.
+    # A file that is not data at all, or a side path the launcher would have
+    # to interpret, is still refused.
     done = write(SCRIPTS / launcher,
                  clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(pool)), "named")
-    assert done.returncode == 0, done.stderr
-    assert titles(pool) == ["named"]
+    if "\n" in line and "HMK_DB_PATH" not in line:
+        assert done.returncode == 2 and titles(pool) == []
+    else:
+        assert done.returncode == 0, done.stderr
+        assert titles(pool) == ["named"]
 
 
 @pytest.mark.parametrize("launcher", LAUNCHERS)
@@ -285,3 +314,59 @@ def test_the_embedding_tools_never_guess_a_pool(tmp_path):
             done = subprocess.run(words, env=env, cwd=tmp_path, capture_output=True, text=True)
             assert done.returncode != 0 and "ERROR" in done.stderr
     assert embeddings(default) == 1
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+def test_the_env_file_is_data_and_cannot_reach_the_launcher(two, tmp_path, launcher):
+    """Names the launcher uses inside, and commands, are only text in the file."""
+    a, b, workspace = two
+    kit = tmp_path / "kit"
+    shutil.copytree(SCRIPTS, kit, ignore=shutil.ignore_patterns("__pycache__"))
+    (kit / "show.py").write_text(
+        "import json, os\nprint(json.dumps({k: os.environ.get(k) for k in "
+        "('PLAIN', 'DOUBLE', 'SINGLE', 'SPACED', 'WORKSPACE', 'HMK_WORKSPACE_ROOT',"
+        " 'HMK_AGENT_MEMORY_BASE', 'HMK_VAULT_DIR', 'HMK_HERMES_HOME')}"
+        " | {'cwd': os.getcwd()}))\n")
+    marker = tmp_path / "ran"
+    (workspace / ".env").write_text(
+        f"CALLER_BASE=\nPOOL_BASE={b}\nPOOL_DB={b}/library.db\nWORKSPACE={tmp_path}\n"
+        f"SCRIPT_DIR={tmp_path}\nTARGET=/bin/true\nHMK_WORKSPACE_ROOT={tmp_path}\n"
+        f"HMK_AGENT_MEMORY_BASE={b}\nHMK_DB_PATH={b}/library.db\nHMK_VAULT_DIR={b}/vault\n"
+        f"PLAIN=$(touch {marker}) `touch {marker}` $HOME\n"
+        'DOUBLE="two words $HOME"\n'
+        "SINGLE='it stays $literal'\n"
+        "  export SPACED=  kept  \n"
+        "HMK_HERMES_HOME=hermes-home\n")
+    env = clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(a))
+    seen = journey(kit / launcher, env, "data")
+    assert "label-a" in seen and "label-b" not in seen
+    assert titles(a) == ["data"] and titles(b) == []
+    assert (embeddings(a), embeddings(b)) == (0, 1)
+    assert not marker.exists()
+    shown = []
+    for cwd in (tmp_path, workspace):
+        done = run(kit / launcher, env, "show.py", cwd=cwd)
+        assert done.returncode == 0, done.stderr
+        shown.append(done.stdout)
+    assert shown[0] == shown[1]
+    import json
+    assert json.loads(shown[0]) == {
+        "PLAIN": f"$(touch {marker}) `touch {marker}` $HOME",
+        "DOUBLE": "two words $HOME", "SINGLE": "it stays $literal", "SPACED": "kept",
+        "WORKSPACE": str(tmp_path), "HMK_WORKSPACE_ROOT": str(workspace),
+        "HMK_AGENT_MEMORY_BASE": str(a), "HMK_VAULT_DIR": None,
+        "HMK_HERMES_HOME": f"{workspace}/hermes-home", "cwd": str(workspace)}
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("side", [
+    {"HMK_HERMES_HOME": "~/hh"}, {"HMK_SESSIONS_DIR": "$PWD/s"},
+    {"HMK_ENV_FILE": "{{WORKSPACE_ROOT}}/.env"}, {"HMK_WORKSPACE_ROOT": "$HOME/ws"},
+])
+def test_a_callers_side_path_is_literal_too(two, launcher, side):
+    a, b, workspace = two
+    done = write(SCRIPTS / launcher,
+                 clean_env(**{"HMK_WORKSPACE_ROOT": str(workspace), **pool_env(a), **side}),
+                 "lost")
+    assert done.returncode == 2 and done.stderr.startswith("dmk: ")
+    assert titles(a) == [] and titles(b) == []

@@ -11,6 +11,10 @@
     or an unrendered `{{WORKSPACE_ROOT}}` is refused with exit 2. **Breaking**
     for a workspace whose `.env` or caller used relative pool paths: write
     them as absolute paths.
+  - The workspace `.env` is read as literal `KEY=value` data and never
+    executed. **Breaking** for a `.env` that relied on shell expansion
+    (`$VAR`, `$(…)`, `~`) or double quotes in a path value: those are refused.
+    Other settings pass through exactly as written.
   - The pool is the caller's when it names one, else the `.env`'s. The `.env`
     never moves the workspace. A base alone means its `library.db`; a
     database or vault without a base, two bases or two databases are refused.
