@@ -48,7 +48,9 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from codex_coordinator import checkpoint
+if str(Path(__file__).resolve().parent) not in sys.path:  # `python -I` drops the script's directory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from codex_coordinator import checkpoint  # noqa: E402 - the sibling module of this release
 
 PROFILE_SCHEMA = 'dmk.session-harvest-profile/v1'
 PLAN_SCHEMA = 'dmk.session-harvest-plan/v1'
@@ -711,9 +713,12 @@ def body_label(owner, harness):
     return label if len(label.encode()) <= 128 and not any(c.isspace() for c in label) else None
 
 
-def plan(profile, *, now=None):
-    """Tonight's plan and report: new-core Topics only, addressed from core data alone."""
+def plan(profile, *, now=None, wake=None):
+    """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
+    plan made for a sleep records the wake that created each request (`wake`, `wakes`)."""
     now = now or now_utc()
+    if profile['mode'] == 'live':
+        settle_accepted(profile)  # an accepted answer is never waited for again
     _, cursor_path, _, nights = state_paths(profile)
     cursors = load_cursors(cursor_path)['sessions']
     budget = profile['budget']
@@ -811,7 +816,8 @@ def plan(profile, *, now=None):
                                             harness=item['harness'],
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
-                                            through_at=item['through_at'], planned_at=now.isoformat())
+                                            through_at=item['through_at'], planned_at=now.isoformat(),
+                                            **(dict(wake=wake, wakes=[wake]) if wake else {}))
         checkpoint(cursor_path, state)
     return result
 
@@ -832,6 +838,8 @@ def parse_answer(raw):
             return []
         raise ValueError('answer has no <harvest> block')
     value = json.loads(match.group(1))
+    if not isinstance(value, dict):  # `<harvest>[]</harvest>` and other shapes are invalid, not a crash
+        raise ValueError('the harvest block must be a JSON object with an items list')
     items = value.get('items')
     if not isinstance(items, list) or len(items) > MAX_ITEMS:
         raise ValueError(f'harvest needs 0..{MAX_ITEMS} items')
@@ -912,24 +920,108 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
         record['attribution_hold'] = unattributable
     if answered_by:
         record['answered_by'] = answered_by
+    if pending.get('wake'):  # the request's one record keeps the wakes that created and resumed it
+        record.update(wake=pending['wake'], wakes=list(pending.get('wakes', [pending['wake']])))
     if since_turn is None:
         record['provenance'] = 'since_turn unavailable: the request kept no range and no plan names it'
     answers.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = answers / f'{request}.json'
     if target.exists():
-        raise ValueError('answer already recorded')
+        saved = json.loads(target.read_text())
+        if saved.get('answer_sha256') != record['answer_sha256'] or str(saved.get('session_id')) != str(key):
+            raise ValueError('answer already recorded')
+        # The same answer, accepted before an interruption: its cursor move is completed and the
+        # saved record, with its original evidence, is the acceptance.
+        advance_cursor(entry, saved)
+        checkpoint(cursor_path, state)
+        return saved
+    # Two files, written in this order: the answer, then the cursor. An interruption between
+    # them is completed from the answer by `settle_accepted`, never by asking again.
     checkpoint(target, record)
-    if pending['through_turn'] > entry.get('through_turn', -1):
-        entry.update(through_turn=pending['through_turn'], through_at=pending['through_at'])
-    entry.update(last_request=request, last_answered_at=now.isoformat())
+    advance_cursor(entry, record)
+    checkpoint(cursor_path, state)
+    return record
+
+
+def advance_cursor(entry, answer):
+    """The cursor transition of an accepted answer, idempotent: the session's cursor moves to the
+    end of the answer's range (never back from newer progress) and the request stops being
+    pending or expired."""
+    request = answer['request_id']
+    if answer['through_turn'] > entry.get('through_turn', -1):
+        entry.update(through_turn=answer['through_turn'], through_at=answer['through_at'])
+    entry.update(last_request=request, last_answered_at=answer['answered_at'])
     if entry.get('pending_request', {}).get('request_id') == request:
         entry.pop('pending_request')
     # The matching expired record is resolved too (older states could hold both under one ID).
     entry['expired_requests'] = [old for old in entry.get('expired_requests', []) if old['request_id'] != request]
     if not entry['expired_requests']:
         entry.pop('expired_requests')
-    checkpoint(cursor_path, state)
-    return record
+
+
+def settle_accepted(profile):
+    """Complete the cursor transition of every saved answer whose request is still pending or
+    expired (an acceptance interrupted between its two writes). Returns the settled request IDs.
+    Evidence that does not agree (the answer names another session than the cursor holding its
+    request) raises ValueError: nothing is guessed."""
+    _, cursor_path, answers, _ = state_paths(profile)
+    if not answers.exists():
+        return []
+    state = load_cursors(cursor_path)
+    settled = []
+    for path in sorted(answers.glob('*.json')):
+        answer = json.loads(path.read_text())
+        found = find_request(state, answer.get('request_id'))
+        if found is None:
+            continue
+        key, entry, _ = found
+        if str(answer.get('session_id')) != str(key):
+            raise ValueError(f"answer {answer.get('request_id')} names session {answer.get('session_id')}, "
+                             f'but its request is held by session {key}')
+        advance_cursor(entry, answer)
+        settled.append(answer['request_id'])
+    if settled:
+        checkpoint(cursor_path, state)
+    return settled
+
+
+def claim(profile, request, wake):
+    """Write `wake` onto a pending request's record (idempotent): a wake that resumes a request
+    it inherited records that before it touches it. Returns the request, or None."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    found = find_request(state, request)
+    if found is None:
+        return None
+    pending = found[2]
+    if wake not in pending.setdefault('wakes', [pending['wake']] if pending.get('wake') else []):
+        pending['wakes'].append(wake)
+        checkpoint(cursor_path, state)
+    return pending
+
+
+def wake_requests(profile, wake):
+    """The requests a wake created or resumed, from their one record (pending, expired or
+    answered): its budget. {request: record}."""
+    _, cursor_path, answers, _ = state_paths(profile)
+    state = load_cursors(cursor_path)
+    found = {}
+    for entry in state['sessions'].values():
+        for record in [entry.get('pending_request') or {}] + entry.get('expired_requests', []):
+            if wake in record.get('wakes', []):
+                found[record['request_id']] = record
+    for path in sorted(answers.glob('*.json')) if answers.exists() else []:
+        record = json.loads(path.read_text())
+        if wake in record.get('wakes', []):
+            found[record['request_id']] = record
+    return found
+
+
+def pending_requests(profile):
+    """{request: (session key, pending record)} for every pending request."""
+    state = load_cursors(state_paths(profile)[1])
+    return {e['pending_request']['request_id']: (key, e['pending_request'])
+            for key, e in state['sessions'].items() if e.get('pending_request')}
 
 
 def expire(profile, request, *, now=None):
@@ -1269,21 +1361,27 @@ def route(profile, answer, item, index):
         name = item.get('target') or 'new-skill'
         outbox = skills.get('outbox')
         return dict(destination=destination, action='skill-proposal', repo=skills.get('repo', 'AlterMundi/Skills'),
-                    file=str(Path(outbox) / f"{stamp}-{answer['request_id'][:8]}-{index + 1}-{slug(name)}.md") if outbox else None,
+                    file=str(Path(outbox) / f"{stamp}-{answer['request_id']}-{index + 1}-{slug(name)}.md") if outbox else None,
                     skill=name, body=proposal_body(item, provenance))
     if destination == 'context':
         outbox = routing.get('context', {}).get('outbox')
         return dict(destination='context', action='context-proposal',
-                    file=str(Path(outbox) / f"{stamp}-{answer['request_id'][:8]}-{index + 1}.md") if outbox else None,
+                    file=str(Path(outbox) / f"{stamp}-{answer['request_id']}-{index + 1}.md") if outbox else None,
                     body=proposal_body(item, provenance))
     experiments = {e['name']: e for e in routing.get('experiments', [])}
     selected = experiments.get(item['target'])
     if selected is None:
         return dict(destination='experiment', action='hold',
                     reason=f"no configured experiment log named {item['target']!r}")
-    return dict(destination='experiment', action='append-log', log=selected['log'],
-                entry=f"- {stamp} · session {answer['session_id']} · {item['kind']}: {item['text']}"
-                      f" (harvest {answer['request_id'][:8]})\n")
+    key = f'[harvest {item_event_id(answer, index)}]'
+    return dict(destination='experiment', action='append-log', log=selected['log'], key=key,
+                entry=f"- {stamp} · session {answer['session_id']} · {item['kind']}: {one_line(item['text'])} {key}\n")
+
+
+def one_line(text):
+    """A reversible single-line form of a field for keyed line logs: backslash, CR and LF are
+    escaped, so a keyed entry is always exactly one line and a replay compares it whole."""
+    return text.replace('\\', '\\\\').replace('\r', '\\r').replace('\n', '\\n')
 
 
 def slug(text):
@@ -1300,7 +1398,36 @@ def proposal_body(item, provenance):
     return '\n'.join(lines) + '\n'
 
 
-def consolidate(profile, *, apply=False, runner=subprocess.run):
+def apply_guard(sueno_config, stop_file=None, *, started):
+    """The hand-run apply's `before_effect`: the human's return since `started` (taken on command
+    entry, before any file is loaded), by the watcher's own `human_since` over the sources
+    sueno.json names, then STOP, read last: sueno.json's outbox STOP and, in addition, `stop_file`.
+    Either marker stops. A source that cannot be read halts too."""
+    import sueno_watch  # shipped beside this script
+    cfg = sueno_watch.load(sueno_config)
+    stops = [sueno_watch.stop_file(cfg)]
+    if stop_file:
+        stops.append(Path(sueno_watch.absolute_path(stop_file, 'cli --stop-file')))
+
+    def before_effect(effect):
+        try:
+            human = sueno_watch.human_since(cfg, started)
+        except sueno_watch.Unreadable as error:
+            return f'cannot tell whether a human returned: {error}'
+        if human:
+            return f"a human turn arrived ({human['source']} {human['id']})"
+        present = [str(stop) for stop in stops if stop.exists()]  # the last check before the effect
+        if present:
+            return f"STOP is present ({', '.join(present)})"
+        return None
+    return before_effect
+
+
+def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None):
+    """Route every unconsolidated item; with apply (live), perform each and checkpoint it.
+    `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
+    run there: that effect and the rest are held (marked `halted`), and every effect already
+    performed stays checkpointed, so a later run resumes with exactly one write per item."""
     _, _, answers, _ = state_paths(profile)
     effects = []
     if not answers.exists():
@@ -1330,6 +1457,11 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
+                halted = before_effect(effect) if before_effect else None
+                if halted:
+                    effect.update(action='hold', reason=f'halted before the effect: {halted}', halted=True)
+                    effects.append(effect)
+                    return effects
                 try:
                     perform(effect, runner)
                 except DivergentRecord as e:
@@ -1399,11 +1531,21 @@ def perform(effect, runner):
             raise ValueError(f'{action} needs a configured outbox')
         target = Path(effect['file'])
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            raise ValueError('proposal file already exists; nothing is overwritten')
-        target.write_text(effect['body'])
+        try:  # create-only: the file is named by <request>#<item>
+            with open(target, 'x', encoding='utf-8') as handle:
+                handle.write(effect['body'])
+        except FileExistsError:
+            if target.read_text() != effect['body']:  # a retry acknowledges only its own write
+                raise DivergentRecord(f'{target} holds something else; nothing was written or acknowledged') from None
     elif action == 'append-log':
-        with open(effect['log'], 'a', encoding='utf-8') as handle:
+        log = Path(effect['log'])
+        held = [line for line in (log.read_text().splitlines(keepends=True) if log.exists() else [])
+                if line.rstrip('\n').endswith(effect['key'])]
+        if held:  # create-only by key: a retry acknowledges only its own entry
+            if held != [effect['entry']]:
+                raise DivergentRecord(f"{log} holds another entry for {effect['key']}; nothing was written")
+            return
+        with open(log, 'a', encoding='utf-8') as handle:
             handle.write(effect['entry'])
     else:
         raise ValueError(f'unsupported effect {action}')
@@ -1472,6 +1614,8 @@ def night_report(result, profile):
 
 
 def main(argv=None):
+    import sueno_watch  # shipped beside this script
+    started = sueno_watch.now()  # the human's-return window opens on entry, before any file is loaded
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('plan', 'ingress', 'collect', 'ingest', 'expire', 'consolidate', 'status'):
@@ -1483,7 +1627,11 @@ def main(argv=None):
             p.add_argument('--answer-file', required=True)
         if name == 'consolidate':
             p.add_argument('--apply', action='store_true')
+            p.add_argument('--sueno-config', help="Sueño's sueno.json: its STOP file and the watcher's sources "
+                                                  "for the human's return, checked before every effect")
+            p.add_argument('--stop-file', help="an additional STOP file, checked as well as sueno.json's")
     args = parser.parse_args(argv)
+    args.started = started
     try:
         if getattr(args, 'answer_file', None) is not None:
             absolute_path(args.answer_file, 'cli --answer-file')
@@ -1520,9 +1668,19 @@ def command(args, profile):
     elif args.command == 'expire':
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))
     elif args.command == 'consolidate':
-        for effect in consolidate(profile, apply=args.apply):
+        before_effect = None
+        if args.apply and profile['mode'] == 'live':
+            if not args.sueno_config:
+                print("session_harvest: consolidate --apply on a live profile needs --sueno-config: STOP and "
+                      "the human's return are checked before every effect", file=sys.stderr)
+                return 2
+            before_effect = apply_guard(args.sueno_config, args.stop_file, started=args.started)
+        halted = False
+        for effect in consolidate(profile, apply=args.apply, before_effect=before_effect):
             effect.pop('body', None)
+            halted = halted or bool(effect.get('halted'))
             print(json.dumps(effect, ensure_ascii=False))
+        return 4 if halted else 0
     else:
         _, cursor_path, _, nights = state_paths(profile)
         latest = max(nights.iterdir(), default=None) if nights.exists() else None

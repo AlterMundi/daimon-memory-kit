@@ -17,6 +17,10 @@ NOW = dt.datetime(2026, 12, 5, 7, 0, tzinfo=dt.timezone.utc)
 
 @pytest.fixture
 def profile(tmp_path):
+    return make_profile(tmp_path)
+
+
+def make_profile(tmp_path):
     """A live profile over the owner's own new-core entries only: no old-engine store anywhere."""
     experiment_log = tmp_path / 'integradora-learning-log.md'
     experiment_log.write_text('# Integradora replicability: learning log\n')

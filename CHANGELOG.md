@@ -1,5 +1,45 @@
 ## [Unreleased]
 
+- Sueño, the sleep component, ships with DMK (`scripts/sueno_watch.py`,
+  `scripts/harvest_sueno.py`, `templates/systemd/dmk-sueno-watch.{service,timer}`,
+  `templates/systemd/dmk-harvest-sueno.service`, `templates/sueno.json.example`,
+  docs/sueno.md). The units run the selected release (`runtime/current`); there
+  is no separate copy. Its scope is the first half of the sleep: silence, one
+  wake, one request, one admission. Collect and consolidate stay the owner's,
+  run by hand (SabioFable's rumbo on #143).
+  - One record per request: session_harvest's. Sueño keeps no per-request
+    state, and has no reconcile and no adoption.
+  - `plan(..., wake=)` records the wake that created the request, and `claim`
+    records a wake that resumes one. `wake_requests` gives the wake's budget,
+    and a request with no origin wake is never admitted.
+  - The admission is idempotent: the engine-flag journal is UNIQUE on
+    conversation and dedup, and the core deduplicates originals by
+    conversation and key.
+  - Every effect is create-only, keyed `<request>#<item>`: pool records,
+    experiment-log lines (now keyed) and proposal files. A retry acknowledges
+    only its own write.
+  - `settle_accepted` completes an acceptance interrupted between the answer
+    and the cursor.
+  - `consolidate(before_effect=...)` checks before each pool write. The
+    hand-run `consolidate --apply` on a live profile requires
+    `--sueno-config` (optionally `--stop-file`). It checks STOP and the
+    human's return (the watcher's `human_since`) before every effect, and a
+    halt exits 4. **Breaking** for a live `consolidate --apply` run without
+    it: it now exits 2. `--stop-file` adds a marker; it never replaces
+    sueno.json's STOP. The human's-return window opens on command entry.
+  - STOP is the last check before every effect, after every read (Sueño's
+    admission and resume, and the hand-run apply).
+  - An accepted answer never holds a wake: `night` settles saved answers
+    before counting its budget, and a repeated `collect` of the same answer
+    completes the cursor and keeps the original record.
+  - Experiment-log entries are one line (backslash, CR and LF escaped), so a
+    replay of a multi-line item is acknowledged, not held as divergent.
+  - `session_harvest.py` runs under `python -I` (it adds its own directory
+    for its sibling modules).
+  - `parse_answer` refuses a block that is not an object.
+  - STOP and the human's return are checked before every effect, the watcher
+    spends no wake while STOP is present, and `check --dry-run` writes
+    nothing.
 - `scripts/dmk` (and its `hmk` alias) fixes runtime, workspace and pool on
   entry and refuses what it used to interpret. Before this, a workspace `.env`
   could replace the pool its caller chose (a write handed pool A's database

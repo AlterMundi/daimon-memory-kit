@@ -1,0 +1,28 @@
+{
+ "runtime": "/home/USER/.local/share/daimon-memory-kit/runtime/current/scripts",
+ "profile": "/home/USER/.config/daimon-memory-kit/harvest-canary.json",
+ "gateway_db": "/home/USER/.local/state/GATEWAY/telegram.sqlite3",
+ "flag_store": "/home/USER/.local/state/daimon-engine-flag/flag-TOPIC.sqlite",
+ "flag_cli": "/path/to/daimon-core/RELEASE/bin/daimon-engine-flag",
+ "outbox": "/home/USER/.local/state/dmk-sueno/outbox",
+ "carry_hours": 6,
+ "max_requests_per_sleep": 1,
+ "flag_timeout_seconds": 30,
+ "watch": {
+  "human_id": 0,
+  "silence_hours": 2.5,
+  "canary_once": true,
+  "fallback": {
+   "enabled": false,
+   "after_hours": 24,
+   "latest_hours": 36,
+   "histogram_days": 14,
+   "guard_minutes": 30
+  },
+  "entries": [
+   "/home/USER/.local/state/daimon-TOPIC/entry.json"
+  ],
+  "state_dir": "/home/USER/.local/state/dmk-sueno/watch",
+  "pipeline_unit": "dmk-harvest-sueno.service"
+ }
+}

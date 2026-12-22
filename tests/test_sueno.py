@@ -1,0 +1,698 @@
+"""Sueño's first half (scripts/sueno_watch.py, scripts/harvest_sueno.py) through the installed order.
+
+Silence, one wake, one request, one admission; the owner collects and consolidates by hand. The
+core, the Gateway store and the engine-flag CLI are synthetic (the CLI journals a (conversation,
+dedup) once, as the real journal's UNIQUE does); the planner and the writer are the real ones.
+A crash is a BaseException raised at one point, as if the process had died there."""
+import copy
+import datetime as dt
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import harvest_sueno
+import session_harvest as harvest
+import sueno_watch
+from tests.test_session_harvest import (  # noqa: F401 - fixtures
+    NOW, ONE_PRACTICE, add_codex_turn, answering_turn, core_profile, core_store, flag_path, harvest_original,
+    harvest_rows, profile, put_docs, real_pool, save_profile)
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+HUMAN = 4242
+HOUR = dt.timedelta(hours=1)
+
+FLAG_STUB = r'''#!{python}
+import json, sqlite3, sys
+from pathlib import Path
+here = Path(__file__).parent
+control = json.loads((here / 'flag-control.json').read_text())
+store, cmd, *rest = sys.argv[1:]
+with open(here / 'flag-calls.jsonl', 'a') as calls:
+    calls.write(json.dumps([cmd] + rest) + '\n')
+journal = here / 'flag-journal.json'
+entries = json.loads(journal.read_text()) if journal.exists() else []
+if cmd == 'owner':
+    if control.get('on_owner') == 'stop':
+        Path(control['outbox']).mkdir(parents=True, exist_ok=True)
+        (Path(control['outbox']) / 'STOP').write_text('{{"reason": "placed by hand"}}')
+    elif control.get('on_owner') == 'human':
+        with sqlite3.connect(control['gateway']) as con:
+            con.execute('INSERT INTO incoming_updates VALUES (?,?,?,?)', (999, control['human_at'], 'done',
+                        json.dumps(dict(message={{'message_thread_id': 1, 'from': dict(id={human}, is_bot=False)}}))))
+    print(json.dumps(dict(conversation=rest[0], engine='new')))
+elif cmd == 'admit':
+    duplicate = any(e['conversation'] == rest[0] and e['dedup'] == rest[4] for e in entries)
+    if not duplicate:  # UNIQUE(conversation, dedup), as the real journal
+        entries.append(dict(conversation=rest[0], dedup=rest[4], payload=json.loads(rest[5])))
+        journal.write_text(json.dumps(entries))
+    print(json.dumps(dict(admission='journaled', owner='new', duplicate=duplicate)))
+'''
+
+
+class Crash(BaseException):
+    """The process dies here: nothing after this point runs, no handler sees it."""
+
+
+def make_gateway(path):
+    with closing(sqlite3.connect(path)) as con:
+        con.executescript('CREATE TABLE incoming_updates(update_id INTEGER, updated_at TEXT, status TEXT, '
+                          'payload_json TEXT); CREATE TABLE original_ingress_order(channel TEXT, event_id TEXT, '
+                          'captured_at TEXT); CREATE TABLE turns(status TEXT, from_user_id INTEGER);')
+    return path
+
+
+def human_turn(gateway, at):
+    with closing(sqlite3.connect(gateway)) as con:
+        update = con.execute('SELECT COALESCE(MAX(update_id), 0) + 1 FROM incoming_updates').fetchone()[0]
+        con.execute('INSERT INTO incoming_updates VALUES (?,?,?,?)', (update, at.isoformat(), 'done', json.dumps(
+            dict(message={'message_thread_id': 1, 'from': dict(id=HUMAN, is_bot=False)}))))
+        con.commit()
+
+
+@pytest.fixture
+def sueno(core_profile, tmp_path, monkeypatch):
+    return build(core_profile, tmp_path, monkeypatch)
+
+
+def build(core_profile, tmp_path, monkeypatch, *, canary_once=True):
+    monkeypatch.setenv('SUENO_NOW', NOW.isoformat())
+    core_profile['budget']['max_sessions_per_night'] = 1
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk']['memoryctl'] = memoryctl
+    gateway = make_gateway(tmp_path / 'gateway.sqlite')
+    human_turn(gateway, NOW - 3 * HOUR)  # the silence began three hours ago
+    stub_dir = tmp_path / 'flagcli'
+    stub_dir.mkdir()
+    stub = stub_dir / 'daimon-engine-flag'
+    stub.write_text(FLAG_STUB.format(python=sys.executable, human=HUMAN))
+    stub.chmod(0o755)
+    outbox = tmp_path / 'outbox'
+    states = tmp_path / 'state'
+    config = tmp_path / 'sueno.json'
+    config.write_text(json.dumps(dict(
+        runtime=str(SCRIPTS), profile=save_profile(core_profile, tmp_path), gateway_db=str(gateway),
+        flag_store=str(flag_path(tmp_path)), flag_cli=str(stub), outbox=str(outbox), max_requests_per_sleep=1,
+        flag_timeout_seconds=5,
+        watch=dict(human_id=HUMAN, silence_hours=2.5, canary_once=canary_once, state_dir=str(tmp_path / 'watch'),
+                   entries=[str(states / 'daimon-corecodex' / 'entry.json')],
+                   pipeline_unit='dmk-harvest-sueno.service'))))
+    starts = []
+    monkeypatch.setattr(sueno_watch, 'start_pipeline',
+                        lambda cfg, dry_run, what, wake: (starts.append(what), sueno_watch.report(what))[1])
+
+    def control(**values):
+        (stub_dir / 'flag-control.json').write_text(json.dumps(dict(
+            outbox=str(outbox), gateway=str(gateway), human_at=(NOW - dt.timedelta(minutes=1)).isoformat(),
+            **values)))
+    control()
+
+    def calls(cmd='admit'):
+        path = stub_dir / 'flag-calls.jsonl'
+        return [c for c in map(json.loads, path.read_text().splitlines()) if c[0] == cmd] if path.exists() else []
+
+    def journal():
+        path = stub_dir / 'flag-journal.json'
+        return json.loads(path.read_text()) if path.exists() else []
+
+    def sh(action):
+        monkeypatch.setattr(sys, 'argv', ['harvest_sueno.py', action, '--config', str(config)])
+        assert harvest_sueno.main() == 0
+
+    def wake():
+        return sueno_watch.check(sueno_watch.load(str(config)), dry_run=False)
+
+    def current_wake():
+        state = json.loads((tmp_path / 'watch' / 'watch.json').read_text())
+        return json.loads(Path(state['active']).read_text()) if state.get('active') else None
+
+    def owner_collects(raw=None, text='the practice'):
+        """The owner's half, by hand: the core answers; collect and consolidate --apply."""
+        for rid in harvest.pending_requests(core_profile):
+            put_docs(core_store(core_profile), harvest_original(rid),
+                     *answering_turn(f'o-{rid[:12]}', raw if raw is not None else ONE_PRACTICE.format(text)))
+            assert harvest.collect_answer(core_profile, rid, now=NOW)['state'] == 'answered'
+        harvest.consolidate(core_profile, apply=True, runner=run)
+
+    return SimpleNamespace(cfg=str(config), profile=core_profile, db=db, tmp=tmp_path, outbox=outbox, gateway=gateway,
+                           control=control, calls=calls, journal=journal, sh=sh, wake=wake, starts=starts,
+                           current_wake=current_wake, owner_collects=owner_collects, run=run,
+                           stop=outbox / 'STOP', rows=lambda: harvest_rows(db),
+                           pending=lambda: harvest.pending_requests(core_profile))
+
+
+def next_silence(s, monkeypatch, hours=3):
+    monkeypatch.setenv('SUENO_NOW', (NOW + hours * HOUR).isoformat())
+    assert s.wake() == 'woke (silence)'
+
+
+# The gate: silence, one wake, one request, one admission; the owner's half by hand.
+
+def test_one_silence_one_wake_one_request_one_admission_then_the_owner_collects(sueno):
+    s = sueno
+    assert s.wake() == 'woke (silence)'
+    s.sh('night')
+    [(rid, (_, record))] = s.pending().items()
+    wake = s.current_wake()
+    assert record['wake'] == wake['id'] and record['wakes'] == [wake['id']]
+    assert wake['state'] == 'done' and wake['requests'] == [rid]
+    assert [e['dedup'] for e in s.journal()] == [f'harvest:{rid}'] and len(s.calls()) == 1
+    assert s.wake() == 'sleep ended' and s.wake().startswith('canary already woken')
+    s.owner_collects()
+    s.owner_collects()  # replay by hand: nothing more
+    [row] = s.rows()
+    assert json.loads(row[4])['source_instance'] == 'fixture.codex@host'
+    answer = json.loads((harvest.state_paths(s.profile)[2] / f'{rid}.json').read_text())
+    assert answer['wakes'] == [wake['id']]  # the request's one record carries its wake to the answer
+
+
+def test_sueno_keeps_no_per_request_state(sueno):
+    s = sueno
+    s.wake()
+    s.sh('night')
+    assert not s.outbox.exists() or list(s.outbox.iterdir()) == []
+    source = (SCRIPTS / 'harvest_sueno.py').read_text()
+    assert 'def reconcile' not in source and 'adopt' not in source and 'phase' not in source
+
+
+def test_running_night_twice_or_after_a_crash_admits_one_question(sueno, monkeypatch):
+    s = sueno
+    s.wake()
+    real = harvest_sueno.end_wake
+    armed = [True]
+
+    def crash_once(cfg, outcome, reason, **fields):
+        if armed[0] and outcome == 'done':
+            armed[0] = False
+            raise Crash('after the admission, before the wake ends')
+        return real(cfg, outcome, reason, **fields)
+    monkeypatch.setattr(harvest_sueno, 'end_wake', crash_once)
+    with pytest.raises(Crash):
+        s.sh('night')
+    s.sh('night')  # the same request, admitted again: the journal and the core keep one
+    s.sh('night')
+    assert len(s.pending()) == 1 and len(s.journal()) == 1 and len(s.calls()) == 2
+    assert s.current_wake()['state'] == 'done'
+
+
+def test_a_crash_between_the_plan_and_the_admission_resumes_with_the_same_request(sueno, monkeypatch):
+    s = sueno
+    s.wake()
+    real = harvest_sueno.admit
+    armed = [True]
+
+    def crash_once(*args):
+        if armed[0]:
+            armed[0] = False
+            raise Crash('before the admission')
+        return real(*args)
+    monkeypatch.setattr(harvest_sueno, 'admit', crash_once)
+    with pytest.raises(Crash):
+        s.sh('night')
+    [rid] = s.pending()
+    s.sh('night')
+    assert list(s.pending()) == [rid] and [e['dedup'] for e in s.journal()] == [f'harvest:{rid}']
+
+
+# STOP and the human's return before any effect: zero effects, the request resumable.
+
+@pytest.mark.parametrize('arrives', ['stop', 'human'])
+def test_stop_or_a_human_before_the_plan_leaves_nothing(sueno, monkeypatch, arrives):
+    s = sueno
+    s.wake()
+    if arrives == 'stop':
+        s.outbox.mkdir()
+        s.stop.write_text('{}')
+    else:
+        human_turn(s.gateway, NOW - dt.timedelta(minutes=1))
+    s.sh('night')
+    assert s.pending() == {} and s.calls() == []
+
+
+@pytest.mark.parametrize('arrives', ['stop', 'human'])
+def test_stop_or_a_human_before_the_admission_keeps_the_request_resumable(sueno, monkeypatch, arrives):
+    s = sueno
+    s.control(on_owner=arrives)
+    s.wake()
+    s.sh('night')
+    [(rid, (_, record))] = s.pending().items()
+    assert s.calls() == [] and s.journal() == []
+    s.control()
+    if arrives == 'stop':
+        s.stop.unlink()
+    else:
+        assert s.current_wake()['state'] == 'interrupted' and s.wake() == 'sleep ended'
+        next_silence(s, monkeypatch)
+    s.sh('night')
+    assert list(s.pending()) == [rid] and [e['dedup'] for e in s.journal()] == [f'harvest:{rid}']
+    if arrives == 'human':  # the next wake resumed it: written on the request before it was touched
+        assert s.pending()[rid][1]['wakes'] == [record['wake'], s.current_wake()['id']]
+
+
+def test_stop_holds_the_watcher_before_any_wake_is_spent(sueno):
+    s = sueno
+    s.outbox.mkdir()
+    s.stop.write_text('{}')
+    assert s.wake().startswith('hold: STOP')
+    assert not (s.tmp / 'watch').exists() and s.starts == []
+
+
+# SabioAstra's r3 cases (sabioastra-dmk-143-r3-145-144.md), as written.
+
+def test_r3_an_inherited_request_answered_empty_counts_in_the_wake_that_resumes_it(core_profile, tmp_path,
+                                                                                   monkeypatch):
+    s = build(core_profile, tmp_path, monkeypatch, canary_once=False)
+    s.wake()
+    s.sh('night')
+    [rid] = s.pending()
+    first = s.current_wake()['id']
+    assert s.wake() == 'sleep ended'
+    add_codex_turn(s.tmp, 9001, int((NOW - HOUR).timestamp() * 1000))  # two more completed turns
+    add_codex_turn(s.tmp, 9002, int((NOW - HOUR / 2).timestamp() * 1000))
+    human_turn(s.gateway, NOW)
+    next_silence(s, monkeypatch)
+    s.sh('night')  # resumes the unanswered request; no second question to the Topic
+    second = s.current_wake()['id']
+    assert list(harvest.wake_requests(s.profile, second)) == [rid] and s.current_wake()['state'] == 'done'
+    assert [e['dedup'] for e in s.journal()] == [f'harvest:{rid}']
+    s.owner_collects(raw='<harvest>{"items":[]}</harvest>')
+    answer = json.loads((harvest.state_paths(s.profile)[2] / f'{rid}.json').read_text())
+    assert answer['items'] == [] and answer['wakes'] == [first, second] and s.rows() == []
+
+
+def test_r3_a_plan_made_outside_the_wake_is_never_admitted(sueno):
+    s = sueno
+    s.wake()
+    hand = harvest.plan(s.profile, now=NOW + HOUR)  # independent, later, with no wake
+    [rid] = [r['request_id'] for r in hand['requests'] if r['title'] == 'CoreCodex']
+    s.sh('night')  # the wake may carry its own request for another Topic; never the hand-made one
+    assert f'harvest:{rid}' not in [e['dedup'] for e in s.journal()]
+    assert rid in s.pending() and 'wake' not in s.pending()[rid][1]
+    assert rid not in harvest.wake_requests(s.profile, s.current_wake()['id'])
+
+
+# The owner's half: every effect is create-only by <request>#<item>; a cut between an effect and its
+# checkpoint, or running twice, leaves exactly one effect in each destination (r3's experiment case).
+
+EVERY_DESTINATION = ('<harvest>{"items":['
+                     '{"kind":"practice","text":"one row","destination":"dmk"},'
+                     '{"kind":"people","text":"one log line,\\nwritten on two","destination":"experiment",'
+                     '"target":"integradora-replicability"},'
+                     '{"kind":"practice","text":"one skill proposal","destination":"skill_change","target":"s"},'
+                     '{"kind":"practice","text":"one context proposal","destination":"context"}]}</harvest>')
+
+
+@pytest.mark.parametrize('cut', ['none', 'dmk', 'experiment', 'skill_change', 'context'])
+def test_each_effect_is_created_once_per_request_and_item(sueno, monkeypatch, cut):
+    s = sueno
+    s.wake()
+    s.sh('night')
+    [rid] = s.pending()
+    real = harvest.perform
+    armed = [cut != 'none']
+
+    def perform(effect, runner):
+        real(effect, runner)
+        if armed[0] and effect['destination'] == cut:
+            armed[0] = False
+            raise Crash('between the effect and its checkpoint')
+    monkeypatch.setattr(harvest, 'perform', perform)
+    with pytest.raises(Crash) if cut != 'none' else pytest.MonkeyPatch.context():
+        s.owner_collects(raw=EVERY_DESTINATION)
+    harvest.consolidate(s.profile, apply=True, runner=s.run)
+    harvest.consolidate(s.profile, apply=True, runner=s.run)
+    routing = s.profile['routing']
+    log = Path(routing['experiments'][0]['log']).read_text()
+    assert len(s.rows()) == 1 and log.count(f'[harvest {rid}#2]') == 1
+    [entry] = [line for line in log.splitlines() if 'one log line' in line]  # one line, reversibly
+    assert entry.endswith(f'one log line,\\nwritten on two [harvest {rid}#2]')
+    answer = json.loads((harvest.state_paths(s.profile)[2] / f'{rid}.json').read_text())
+    assert sorted(answer['consolidated']) == [0, 1, 2, 3]  # a replay is acknowledged, never held as divergent
+    assert len(list(Path(routing['skills']['outbox']).iterdir())) == 1
+    assert len(list(Path(routing['context']['outbox']).iterdir())) == 1
+
+
+# SabioAstra's r2 cases stay closed (now in the one record and the owner's half).
+
+def test_r2_an_acceptance_cut_before_its_cursor_move_is_completed_from_the_answer(sueno, monkeypatch):
+    s = sueno
+    s.wake()
+    s.sh('night')
+    [rid] = s.pending()
+    real = harvest.checkpoint
+    armed = [True]
+
+    def checkpoint(path, value):
+        real(path, value)
+        if armed[0] and path.parent.name == 'answers':
+            armed[0] = False
+            raise Crash('between the answer and the cursor')
+    monkeypatch.setattr(harvest, 'checkpoint', checkpoint)
+    with pytest.raises(Crash):
+        s.owner_collects()
+    harvest.plan(s.profile, now=NOW + HOUR)  # any later plan completes it, never waits for it again
+    state = harvest.load_cursors(harvest.state_paths(s.profile)[1])
+    assert harvest.find_request(state, rid) is None
+
+
+@pytest.mark.parametrize('arrives', ['stop', 'human'])
+def test_r2_a_halt_between_two_writes_keeps_the_first_and_holds_the_second(sueno, arrives):
+    s = sueno
+    s.wake()
+    s.sh('night')
+    two = ('<harvest>{"items":[{"kind":"practice","text":"the first","destination":"dmk"},'
+           '{"kind":"practice","text":"the second","destination":"dmk"}]}</harvest>')
+    for rid in s.pending():
+        put_docs(core_store(s.profile), harvest_original(rid), *answering_turn(f'o-{rid[:12]}', two))
+        harvest.collect_answer(s.profile, rid, now=NOW)
+    seen = []
+    effects = harvest.consolidate(s.profile, apply=True, runner=s.run,
+                                  before_effect=lambda e: (seen.append(e), arrives if len(seen) > 1 else None)[1])
+    assert len(s.rows()) == 1 and effects[-1]['halted']
+    harvest.consolidate(s.profile, apply=True, runner=s.run)
+    assert len(s.rows()) == 2
+
+
+def answered_by_hand(s):
+    """Night, then the core answers and the owner collects; nothing is applied yet."""
+    s.wake()
+    s.sh('night')
+    for rid in s.pending():
+        put_docs(core_store(s.profile), harvest_original(rid), *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format('x')))
+        assert harvest.collect_answer(s.profile, rid, now=NOW)['state'] == 'answered'
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    return lambda *more: harvest.main(['consolidate', '--profile', profile, '--apply', *more])
+
+
+def test_the_hand_run_apply_writes_nothing_while_stop_is_present(sueno, capsys):
+    s = sueno
+    apply = answered_by_hand(s)
+    s.stop.parent.mkdir(parents=True, exist_ok=True)
+    s.stop.touch()
+    assert apply('--sueno-config', s.cfg) == 4 and s.rows() == []
+    assert 'STOP is present' in capsys.readouterr().out
+    s.stop.unlink()
+    assert apply('--sueno-config', s.cfg) == 0 and len(s.rows()) == 1
+    assert apply('--sueno-config', s.cfg) == 0 and len(s.rows()) == 1
+
+
+def test_the_hand_run_apply_checks_a_named_stop_file(sueno, tmp_path):
+    s = sueno
+    apply = answered_by_hand(s)
+    stop = tmp_path / 'my-STOP'
+    stop.touch()
+    assert apply('--sueno-config', s.cfg, '--stop-file', str(stop)) == 4 and s.rows() == []
+    stop.unlink()
+    assert apply('--sueno-config', s.cfg, '--stop-file', str(stop)) == 0 and len(s.rows()) == 1
+
+
+def test_the_hand_run_apply_stops_when_the_human_returns(sueno, monkeypatch):
+    s = sueno
+    apply = answered_by_hand(s)
+    real = sueno_watch.human_since
+    monkeypatch.setattr(sueno_watch, 'human_since', lambda cfg, after: (human_turn(s.gateway, after + HOUR),
+                                                                         real(cfg, after))[1])
+    assert apply('--sueno-config', s.cfg) == 4 and s.rows() == []
+
+
+def test_the_hand_run_apply_on_a_live_profile_needs_the_guard(sueno):
+    apply = answered_by_hand(sueno)
+    assert apply() == 2 and sueno.rows() == []
+
+
+# Fourth review: STOP is the last check before an effect, after every read; the window of the
+# human's return opens on command entry; an accepted answer never holds a wake's budget.
+
+class Killed(BaseException):
+    """The process dies here."""
+
+
+def stop_during_the_human_read(s, monkeypatch, *, after_owner=False):
+    real = sueno_watch.human_since
+
+    def slow_read(cfg, after):
+        if not after_owner or s.calls('owner'):  # the read inside the admission's last check
+            s.stop.parent.mkdir(parents=True, exist_ok=True)
+            s.stop.touch()  # STOP arrives while the slow source is being read
+        return real(cfg, after)
+    monkeypatch.setattr(sueno_watch, 'human_since', slow_read)
+
+
+def test_r4_stop_arriving_during_the_last_read_holds_the_admission(sueno, monkeypatch):
+    s = sueno
+    s.wake()
+    stop_during_the_human_read(s, monkeypatch, after_owner=True)
+    s.sh('night')
+    assert s.calls('owner') and s.journal() == [] and s.calls() == []
+    [rid] = s.pending()  # resumable: the request stays pending with its wake
+    assert s.pending()[rid][1]['wake'] == s.current_wake()['id']
+
+
+def test_r4_stop_arriving_during_the_last_read_holds_the_hand_run_apply(sueno, monkeypatch):
+    s = sueno
+    apply = answered_by_hand(s)
+    stop_during_the_human_read(s, monkeypatch)
+    assert apply('--sueno-config', s.cfg) == 4 and s.rows() == []
+
+
+def test_r4_a_named_stop_file_adds_to_the_canonical_stop(sueno, tmp_path):
+    s = sueno
+    apply = answered_by_hand(s)
+    s.stop.parent.mkdir(parents=True, exist_ok=True)
+    s.stop.touch()
+    absent = tmp_path / 'absent-STOP'
+    assert apply('--sueno-config', s.cfg, '--stop-file', str(absent)) == 4 and s.rows() == []
+    s.stop.unlink()
+    assert apply('--sueno-config', s.cfg, '--stop-file', str(absent)) == 0 and len(s.rows()) == 1
+
+
+def test_r4_a_human_turn_during_the_profile_load_holds_the_hand_run_apply(sueno, monkeypatch):
+    s = sueno
+    apply = answered_by_hand(s)
+    real = harvest.load_profile
+
+    def slow_load(path):
+        human_turn(s.gateway, NOW + dt.timedelta(seconds=1))
+        monkeypatch.setenv('SUENO_NOW', (NOW + dt.timedelta(seconds=2)).isoformat())
+        return real(path)
+    monkeypatch.setattr(harvest, 'load_profile', slow_load)
+    assert apply('--sueno-config', s.cfg) == 4 and s.rows() == []
+
+
+def cut_between_answer_and_cursor(monkeypatch):
+    real = harvest.advance_cursor
+    calls = []
+
+    def crash(entry, answer):
+        calls.append(answer['request_id'])
+        if len(calls) == 1:
+            raise Killed('after the answer, before the cursor')
+        return real(entry, answer)
+    monkeypatch.setattr(harvest, 'advance_cursor', crash)
+
+
+@pytest.mark.parametrize('retry', [True, False])
+def test_r4_an_accepted_answer_never_holds_the_next_wake(core_profile, tmp_path, monkeypatch, retry):
+    s = build(core_profile, tmp_path, monkeypatch, canary_once=False)
+    s.wake()
+    s.sh('night')
+    [rid] = s.pending()
+    put_docs(core_store(s.profile), harvest_original(rid), *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format('x')))
+    cut_between_answer_and_cursor(monkeypatch)
+    with pytest.raises(Killed):
+        harvest.collect_answer(s.profile, rid, now=NOW)
+    path = harvest.state_paths(s.profile)[2] / f'{rid}.json'
+    saved = path.read_text()
+    if retry:  # the ordinary retry recognizes its own saved acceptance and settles the cursor
+        again = harvest.collect_answer(s.profile, rid, now=NOW + HOUR)
+        assert again['state'] == 'answered' and rid not in s.pending()
+        assert path.read_text() == saved  # the original evidence is kept
+    assert s.wake() == 'sleep ended'
+    add_codex_turn(s.tmp, 9001, int((NOW - HOUR).timestamp() * 1000))
+    add_codex_turn(s.tmp, 9002, int((NOW - HOUR / 2).timestamp() * 1000))
+    human_turn(s.gateway, NOW)
+    next_silence(s, monkeypatch)
+    s.sh('night')  # no plan between them: settlement comes first, before any budget
+    assert rid not in s.pending() and path.read_text() == saved
+    assert [c for c in s.calls() if f'harvest:{rid}' in c] == [s.calls()[0]]  # never admitted again
+    second = s.current_wake()['id']
+    assert rid not in harvest.wake_requests(s.profile, second)
+    [new] = harvest.wake_requests(s.profile, second)
+    assert f'harvest:{new}' in [e['dedup'] for e in s.journal()]
+
+
+def test_r4_the_documented_collect_command_runs_under_isolated_python(tmp_path):
+    for script in ('session_harvest.py', 'harvest_sueno.py', 'sueno_watch.py'):
+        done = subprocess.run([sys.executable, '-B', '-I', str(SCRIPTS / script), '--help'],
+                              capture_output=True, text=True, cwd=tmp_path)
+        assert done.returncode == 0, (script, done.stderr)
+
+
+def test_r2_a_top_level_list_is_an_invalid_answer_not_a_crash():
+    with pytest.raises(ValueError, match='JSON object'):
+        harvest.parse_answer('<harvest>[]</harvest>')
+
+
+def test_a_stop_made_with_touch_is_reported(sueno, capsys):
+    s = sueno
+    s.outbox.mkdir()
+    s.stop.touch()
+    s.sh('status')
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith('{')]
+    assert json.loads(lines[-1])['stopped'] == {'present': True, 'reason': None}
+
+
+def test_a_dry_check_writes_nothing_even_when_it_would_wake(sueno):
+    s = sueno
+    assert sueno_watch.check(sueno_watch.load(s.cfg), dry_run=True) == 'would wake (silence)'
+    assert not (s.tmp / 'watch').exists() and s.starts == []
+
+
+# The rehearsals that lived beside the scratch copy, run here by CI.
+
+BAD_PATHS = ('relative/x', '~/x', '~someone/x', '.', '')
+
+
+def test_every_path_input_refuses_a_value_that_is_not_absolute(tmp_path):
+    core = tmp_path / 'core'
+    core.mkdir()
+    entry = tmp_path / 'entry.json'
+    profile = tmp_path / 'profile.json'
+    profile.write_text(json.dumps(dict(schema='dmk.session-harvest-profile/v1', being='x', mode='live',
+                                       state_dir=str(tmp_path / 'state'), budget=dict(max_sessions_per_night=1),
+                                       inventory=[dict(kind='core-entries', owner='x',
+                                                       entries=[dict(entry=str(entry), conversation='1:1')])])))
+    base = dict(runtime=str(SCRIPTS), profile=str(profile), gateway_db=str(tmp_path / 'gw.sqlite'),
+                flag_store=str(tmp_path / 'flag.sqlite'), flag_cli='/bin/true', outbox=str(tmp_path / 'outbox'),
+                watch=dict(human_id=1, silence_hours=2.5, entries=[str(entry)], state_dir=str(tmp_path / 'watch')))
+
+    def setter(name):
+        def apply(cfg, bad):
+            key = name.split(' ', 1)[1]
+            if key.startswith('watch.'):
+                sub = key.split('.', 1)[1]
+                cfg['watch'][sub.rstrip('[]')] = [bad] if sub.endswith('[]') else bad
+            else:
+                cfg[key] = bad
+            return 'config'
+        return apply
+
+    def active(cfg, bad):
+        (tmp_path / 'watch').mkdir(exist_ok=True)
+        (tmp_path / 'watch' / 'watch.json').write_text(json.dumps(dict(active=bad)))
+        return 'active'
+    mutators = {name: setter(name) for name in sueno_watch.PATH_INPUTS if name.startswith('config ')}
+    mutators['cli --config'] = lambda cfg, bad: 'cli'
+    mutators['entry.json dir'] = lambda cfg, bad: (entry.write_text(json.dumps(dict(dir=bad))), 'entry')[1]
+    mutators['state watch.json active'] = active
+    assert set(mutators) == set(sueno_watch.PATH_INPUTS)
+    failures = []
+    for bad in BAD_PATHS:
+        for name in sueno_watch.PATH_INPUTS:
+            cfg = copy.deepcopy(base)
+            entry.write_text(json.dumps(dict(dir=str(core))))
+            (tmp_path / 'watch' / 'watch.json').unlink(missing_ok=True)
+            kind = mutators[name](cfg, bad)
+            path = tmp_path / 'sueno.json'
+            path.write_text(json.dumps(cfg))
+            config = bad if kind == 'cli' else str(path)
+            runs = [('harvest_sueno.py', 'status'), ('sueno_watch.py', 'status')]
+            if name in ('config runtime', 'config profile', 'config flag_store', 'config flag_cli'):
+                runs = runs[:1]  # pipeline-only keys
+            if name == 'entry.json dir':
+                runs = runs[1:]  # read by the watcher
+            for script, action in runs:
+                done = subprocess.run([sys.executable, '-B', '-I', str(SCRIPTS / script), action, '--config', config],
+                                      capture_output=True, text=True, env=dict(os.environ, HOME=str(tmp_path)))
+                if not (done.returncode == 2 and 'must be an absolute path' in done.stderr):
+                    failures.append((bad, name, script, done.returncode, done.stderr[-200:]))
+    assert failures == []
+
+
+LITERAL_NAMES = ['a%20b', 'a?b', 'a#b', 'a[1]b']
+
+
+def misreadings(name):
+    from urllib.parse import unquote
+    import re
+    found = {unquote(name), re.split(r'[?#]', name)[0], name.replace('?', 'X'), re.sub(r'\[(.)\]', r'\1', name)}
+    found.discard(name)
+    return sorted(found)
+
+
+def literal_store(path, marker):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as con:
+        con.execute('CREATE TABLE docs(kind TEXT, id TEXT, body TEXT)')
+        con.execute('INSERT INTO docs VALUES (?,?,?)', ('original', marker, json.dumps(dict(
+            conversation='1:1', author=dict(kind='human', id=1), receipts=dict(reception=2_000_000_000_000)))))
+        con.commit()
+
+
+@pytest.mark.parametrize('name', LITERAL_NAMES)
+def test_the_watcher_and_the_pipeline_open_the_file_they_are_named(tmp_path, name):
+    literal_store(tmp_path / 'stores' / name, 'literal')
+    for decoy in misreadings(name):
+        literal_store(tmp_path / 'stores' / decoy, 'decoy')
+    with closing(sueno_watch.open_ro(tmp_path / 'stores' / name)) as con:
+        assert con.execute('SELECT id FROM docs').fetchone()[0] == 'literal'
+    literal_store(tmp_path / 'cores' / name / 'core.sqlite', 'literal')
+    (tmp_path / 'entries' / name).mkdir(parents=True)
+    (tmp_path / 'entries' / name / 'entry.json').write_text(json.dumps(dict(dir=str(tmp_path / 'cores' / name))))
+    for decoy in misreadings(name):
+        literal_store(tmp_path / 'cores' / decoy / 'core.sqlite', 'decoy')
+        if not (tmp_path / 'entries' / decoy).exists():
+            (tmp_path / 'entries' / decoy).mkdir()
+            (tmp_path / 'entries' / decoy / 'entry.json').write_text(
+                json.dumps(dict(dir=str(tmp_path / 'cores' / decoy))))
+    events, _ = sueno_watch.core_events(str(tmp_path / 'entries' / name / 'entry.json'), 1, 0)
+    assert [e['id'] for e in events] == ['literal']
+    profile = tmp_path / 'profile.json'
+    profile.write_text(json.dumps(dict(schema='dmk.session-harvest-profile/v1', being='x', mode='live',
+                                       state_dir=str(tmp_path / 'state'), budget=dict(max_sessions_per_night=1),
+                                       inventory=[dict(kind='core-entries', owner='x', entries=[dict(
+                                           entry=str(tmp_path / 'entries' / name), name='e', conversation='1:1')])])))
+    cfg = dict(runtime=str(SCRIPTS), profile=str(profile), gateway_db=str(tmp_path / 'stores' / name),
+               flag_store=str(tmp_path / 'flag.sqlite'), flag_cli='/bin/true', outbox=str(tmp_path / 'outbox'),
+               watch=dict(human_id=1, silence_hours=2.5, entries=[str(tmp_path / 'entries' / name / 'entry.json')],
+                          state_dir=str(tmp_path / 'watch')))
+    (tmp_path / 'configs' / name).mkdir(parents=True)
+    (tmp_path / 'configs' / name / 'sueno.json').write_text(json.dumps(cfg))
+    for decoy in misreadings(name):
+        (tmp_path / 'configs' / decoy).mkdir(parents=True, exist_ok=True)
+        (tmp_path / 'configs' / decoy / 'sueno.json').write_text(json.dumps(dict(cfg, runtime='/nonexistent')))
+    _, _, planner = harvest_sueno.load(str(tmp_path / 'configs' / name / 'sueno.json'))
+    assert Path(planner.__file__).resolve().parent == SCRIPTS
+
+
+def test_a_planner_imported_from_anywhere_but_the_runtime_is_refused(tmp_path):
+    stale = tmp_path / 'stale'
+    stale.mkdir()
+    (stale / 'session_harvest.py').write_text('def load_profile(p):\n    return {}\n')
+    (tmp_path / 'entry.json').write_text(json.dumps(dict(dir=str(tmp_path))))
+    cfg = dict(runtime=str(SCRIPTS), profile=str(tmp_path / 'p.json'), gateway_db=str(tmp_path / 'g'),
+               flag_store=str(tmp_path / 'f'), flag_cli='/bin/true', outbox=str(tmp_path / 'o'),
+               watch=dict(human_id=1, silence_hours=2.5, entries=[str(tmp_path / 'entry.json')],
+                          state_dir=str(tmp_path / 'w')))
+    (tmp_path / 's.json').write_text(json.dumps(cfg))
+    code = (f'import sys; sys.path.insert(0, {str(stale)!r}); import session_harvest; '
+            f'sys.path.insert(0, {str(SCRIPTS)!r}); import harvest_sueno; harvest_sueno.load({str(tmp_path / "s.json")!r})')
+    done = subprocess.run([sys.executable, '-B', '-I', '-c', code], capture_output=True, text=True)
+    assert done.returncode != 0 and 'not from the selected runtime' in done.stderr
+
+
+def test_the_unit_templates_run_the_selected_release_and_never_a_separate_copy():
+    units = Path(__file__).resolve().parents[1] / 'templates' / 'systemd'
+    for name in ('dmk-sueno-watch.service', 'dmk-harvest-sueno.service'):
+        text = (units / name).read_text()
+        starts = [line for line in text.splitlines() if line.startswith('ExecStart=')]
+        assert starts and all('%h/.local/share/daimon-memory-kit/runtime/current/scripts/' in line for line in starts)
+        assert '.local/share/dmk-harvest-sueno' not in text
+        assert not any('--apply' in line for line in starts)  # the apply is a reviewed, manual step
+    assert '[Install]' not in (units / 'dmk-harvest-sueno.service').read_text()  # only the watcher starts it

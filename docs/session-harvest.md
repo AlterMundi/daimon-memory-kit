@@ -157,7 +157,10 @@ and never overwritten.
    ingesting removes the matching expired record.
 4. **Consolidate** (`session_harvest.py consolidate [--apply]`). Without
    `--apply`, or in `dry-run` mode, it only prints the effects. With `--apply`
-   in `live` mode each item is performed once:
+   in `live` mode, it needs `--sueno-config <sueno.json>` (optionally
+   `--stop-file`). It checks STOP and the human's return before every effect,
+   as [sueno.md](sueno.md) describes; a halt exits 4 and leaves the item for
+   the next run. Each item is performed once:
 
 | Destination | Effect |
 |---|---|
