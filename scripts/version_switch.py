@@ -72,30 +72,25 @@ def _listing(directory):
 
 
 def _query(path, what, read):
-    """Run read(connection) on a SQLite file without creating or changing any file.
+    """Run read(connection) on a SQLite file in one read transaction, changing no content.
 
-    Callers hold the writers' locks (select, worker start). The URI is built from the path (as
-    scripts/memoryctl.py does), so '#', '?' and '%' stay part of the name. The file is opened
-    immutable, which creates no journal files and is valid only while none exists: even a
-    read-only open of a WAL database creates -wal and -shm. A -wal or -journal means another
-    process has the file open, so the check refuses rather than read through it.
+    Callers hold the writers' locks (select, worker start); writers outside them are the
+    operator's to stop. The URI is built from the path (as scripts/memoryctl.py does), so '#',
+    '?' and '%' stay part of the name. It is an ordinary read-only open (mode=ro, query_only),
+    reading through the WAL, so content committed there is seen. SQLite's own -wal and -shm may
+    appear or be updated, as with any reader; the database's content is never changed.
     """
-    path = Path(path).resolve()
-    journals = [f'{path}{side}' for side in ('-wal', '-journal')]
-    if any(_present(j, what) for j in journals):
-        raise Unreadable(f'the {what} is open in another process; stop it and check again')
     try:
-        con = sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)
+        con = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
         try:
             con.row_factory = sqlite3.Row
-            result = read(con)
+            con.execute('PRAGMA query_only=ON')
+            con.execute('BEGIN')
+            return read(con)
         finally:
             con.close()
     except sqlite3.Error:
         raise Unreadable(f'the {what} could not be read') from None
-    if any(_present(j, what) for j in journals):
-        raise Unreadable(f'the {what} was opened in another process during the check; stop it and check again')
-    return result
 
 
 def _table(con, name):
@@ -163,9 +158,9 @@ def _pending(value):
         return items, ['the state directory has work but the inbox names no producer'] if work else []
     if not isinstance(owner, dict) or owner.get('database') != str(database) or owner.get('state_dir') != str(state_dir):
         return items, ['the inbox belongs to another pool or state directory than this profile names']
-    for path, index_name, counter, stream in (
-            ('capture', 'index.json', 'sequence', 'portable:'),
-            ('organization', 'organization-index.json', 'after', 'organization:')):
+    afters = {}
+    for path, index_name, counter in (('capture', 'index.json', 'sequence'),
+                                      ('organization', 'organization-index.json', 'after')):
         index = _read(state_dir / index_name, f'{path} cursor')
         if index is not ABSENT:  # present: valid by the writer's own reader, or refused
             try:
@@ -175,11 +170,15 @@ def _pending(value):
                 continue
         else:
             index = {'owner': owner, counter: 0}
-        after = index[counter]
         if index['owner'] != owner:
             problems.append(f'the {path} cursor belongs to another pool or state directory')
             continue
-        cursor, events, committed = _query(database, 'pool', lambda con: _ledger(con, stream + digest(owner), after))
+        afters[path] = index[counter]
+    streams = {'capture': 'portable:' + digest(owner), 'organization': 'organization:' + digest(owner)}
+    ledgers = _query(database, 'pool', lambda con: {path: _ledger(con, streams[path], after)
+                                                     for path, after in afters.items()})
+    for path, after in afters.items():
+        cursor, events, committed = ledgers[path]
         if cursor < after:
             problems.append(f'the pool lacks {path} events that the state directory recorded')
             continue

@@ -290,7 +290,8 @@ def test_completed_history_and_retained_evidence_are_not_pending(body):
 
 @pytest.mark.parametrize('writers_open', [False, True])
 def test_the_check_never_writes_even_with_odd_paths(tmp_path, monkeypatch, writers_open):
-    """'#', '?', '%' and spaces stay part of each name, and nothing is created or changed."""
+    """'#', '?', '%' and spaces stay part of each name. No database content, job or cursor
+    changes; SQLite's own -wal and -shm may appear, as with any reader."""
     import gc
     import importlib.util
     import sqlite3
@@ -321,17 +322,15 @@ def test_the_check_never_writes_even_with_odd_paths(tmp_path, monkeypatch, write
     for con in held:  # a writer holding each file open keeps its -wal and -shm
         con.execute('SELECT count(*) FROM sqlite_master').fetchone()
 
-    def files():  # every name, and every file's bytes
+    def files():  # every name and every file's bytes, SQLite's -wal and -shm aside
         return {str(p.relative_to(tmp_path)): None if p.is_dir() else
-                hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(tmp_path.rglob('*'))}
+                hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(tmp_path.rglob('*'))
+                if not p.name.endswith(('-wal', '-shm'))}
     before = files()
-    assert any(name.endswith('-wal') for name in before) is writers_open, [n for n in before if 'wal' in n or 'shm' in n]
+    assert any(p.name.endswith('-wal') for p in tmp_path.rglob('*')) is writers_open
     items, problems = version_switch.pending(value)
     assert files() == before
-    if writers_open:  # it does not read through another process's journal files: it refuses
-        assert items == [] and problems == ['the pool is open in another process; stop it and check again']
-    else:
-        assert (items, problems) == ([dict(path='capture', sequence=1, state='unfinished', version='this')], [])
+    assert (items, problems) == ([dict(path='capture', sequence=1, state='unfinished', version='this')], [])
     for con in held:
         con.close()
 
@@ -395,32 +394,50 @@ def test_a_running_writer_refuses_and_the_locks_cover_the_whole_switch(body, mon
     assert seen and seen[0] != 0 and not (b['state'] / 'batch-1.json').exists()  # the producer could not start
 
 
-def test_the_check_refuses_rather_than_read_through_another_process(tmp_path):
-    """SabioAstra's WAL cases. Opened immutable, the check creates no journal file; a -wal present
-    at the start, or appearing during the read, refuses instead of reading through it."""
-    import sqlite3
-    import version_switch
-    db = tmp_path / 'pool #?%.db'
-    con = sqlite3.connect(db)
-    con.execute('PRAGMA journal_mode=WAL')
-    con.execute('CREATE TABLE t(x)')
-    con.commit()
-    con.close()
-    count = lambda c: c.execute('SELECT count(*) FROM t').fetchone()[0]  # noqa: E731
-    assert version_switch._query(db, 'pool', count) == 0 and sorted(os.listdir(tmp_path)) == [db.name]
-    writer = sqlite3.connect(db)
-    writer.execute('INSERT INTO t VALUES (1)')
-    writer.commit()  # open from the start, with its -wal
-    with pytest.raises(version_switch.Unreadable, match='open in another process'):
-        version_switch._query(db, 'pool', count)
-    writer.close()
-    late = []
+def start(b):
+    """This version's worker, started as its unit starts it."""
+    return command([sys.executable, str(b['runtime'] / NEW / 'scripts' / 'memory_runtime.py'), 'run',
+                    '--profile', str(b['profile'])], b['home'])
 
-    def opened_during(c):
-        late.append(sqlite3.connect(db))
-        late[0].execute('INSERT INTO t VALUES (2)')
-        late[0].commit()
-        return count(c)
-    with pytest.raises(version_switch.Unreadable, match='opened in another process during the check'):
-        version_switch._query(db, 'pool', opened_during)
-    late[0].close()
+
+@pytest.mark.parametrize('reader', ['closed', 'open'])
+def test_an_ordinary_reader_never_blocks_the_switch_or_the_worker(body, reader):
+    """SabioAstra's regression: a read_scope (as deep recall reads) leaves an empty -wal after it
+    closes, or holds the pool open during the check. Neither is a writer: the switch passes both
+    ways and the worker starts."""
+    b = body
+    assert portable_producer.process_once(b['memory'], b['inbox'], b['state'], b['propose'], b['context'])['state'] == 'complete'
+    gc.collect()
+    scope = b['memory'].read_scope(b['memory'].DB_PATH)
+    scope.__enter__()
+    assert b['memory'].connect().execute('SELECT count(*) FROM chapters').fetchone()[0] == 1
+    if reader == 'closed':
+        scope.__exit__(None, None, None)
+    gc.collect()
+    assert Path(str(b['memory'].DB_PATH) + '-wal').exists()
+    point(b['runtime'], NEW)
+    assert select(b, 'v3.18.1', check_only=True)['state'] == 'switch_allowed'
+    assert select(b, 'v3.18.1')['state'] == 'selected'
+    assert select(b, NEW)['state'] == 'selected'
+    started = start(b)
+    assert started.returncode != 3 and 'only at rest' not in started.stderr, started.stderr
+    if reader == 'open':
+        scope.__exit__(None, None, None)
+
+
+def test_pending_work_committed_in_the_wal_is_seen(body):
+    """A staged event still in the WAL (not checkpointed) refuses: the check reads through it."""
+    b = body
+    keep = b['memory'].connect()  # a connection held open keeps the commit in the WAL
+    keep.execute('SELECT count(*) FROM chapters').fetchone()
+
+    def staged(at):
+        if at == 'after_stage':
+            raise RuntimeError('interrupted')
+    with pytest.raises(RuntimeError):
+        portable_producer.process_once(b['memory'], b['inbox'], b['state'], b['propose'], b['context'], _fault=staged)
+    assert Path(str(b['memory'].DB_PATH) + '-wal').stat().st_size > 0
+    point(b['runtime'], NEW)
+    assert '1 capture item(s) staged, begun by this version' in refused(b, 'v3.18.1')
+    assert start(b).returncode != 3  # its own work: the worker of this version resumes it
+    keep.close()

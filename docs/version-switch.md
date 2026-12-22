@@ -25,15 +25,17 @@ held, select refuses: a writer is running, stop it first, with the unit to stop.
 may create its empty lock file; databases, jobs and cursors are never written. Writers that do
 not take these locks (the session harvest and its Sueño watch, a person's own writes, the capture
 hooks) are not excluded: stopping them is the operator's step before select (install order,
-step 1). The check does not promise to detect their changes.
+step 1). The check does not promise to detect their changes. Nor do the locks stop a worker
+already launched between its own start check and its run.
 
-**It only reads, and only a proven absence counts as nothing.** Database and inbox are opened
-by URI built from the path, so `#`, `?`, `%` and spaces stay part of the name, and opened
-immutable, which creates no journal files (even a read-only open of a WAL database creates `-wal`
-and `-shm`). Immutable is valid only while no `-wal` or `-journal` exists, so the check refuses
-when one exists, before or after the read: the file is open in another process, or one that
-stopped left it. A file that is present but cannot be read refuses as unreadable. Cursors are
-validated by the writers' own cursor readers (`portable_producer.capture_cursor`,
+**It changes no database content, job or cursor, and only a proven absence counts as nothing.**
+Database and inbox are opened by URI built from the path, so `#`, `?`, `%` and spaces stay part
+of the name, as ordinary read-only connections (`mode=ro`, `query_only`), with both streams read
+in one read transaction. They read through the WAL, so content committed there and not yet
+checkpointed is seen. SQLite's own `-wal` and `-shm` may appear or be updated, as with any reader;
+an empty `-wal` left by a reader, or a reader holding the pool open, is not a writer and does not
+refuse. A file that is present but cannot be read refuses as unreadable. Cursors are validated by
+the writers' own cursor readers (`portable_producer.capture_cursor`,
 `account_reconciliation.organization_cursor`), so the check and the writers cannot drift; a
 present but invalid cursor is never replaced by a default. Recall keeps working.
 

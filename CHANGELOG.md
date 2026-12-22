@@ -23,8 +23,9 @@
   if a writer is running; writers outside those locks are the operator's to stop. Only a proven
   absence counts as nothing: it refuses while work is pending, when a job, cursor or file is
   present but unreadable, malformed or unexplained (cursors by the writers' own readers), and
-  when pool and state directory do not match. Database and inbox are opened immutable by escaped
-  URI, refusing if journal files exist; nothing is created. The refusal names a compatible finisher and its ordinary run, and claims
+  when pool and state directory do not match. Database and inbox are opened read-only by escaped
+  URI, reading through the WAL; no database content, job or cursor changes (SQLite's own -wal
+  and -shm may appear). The refusal names a compatible finisher and its ordinary run, and claims
   no origin it cannot know. The worker refuses,
   with the same check, to start on work another version began. Repair of work no version can
   finish is deferred (#150).
