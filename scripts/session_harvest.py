@@ -106,8 +106,72 @@ def parse_time(value):
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
+class PathRejected(ValueError):
+    """A path input that is not absolute. It is refused, never interpreted (exit 2)."""
+
+
+def absolute_path(value, what):
+    """The one path rule of the harvest (as the #142 launcher): a path input is used only when it
+    is a string that starts with `/`. A relative path, `.`, a literal `~` or `~user` and an empty
+    value are refused before anything is read with them; nothing is expanded, resolved against a
+    working directory or taken from the environment."""
+    if isinstance(value, os.PathLike):
+        value = os.fspath(value)
+    if not isinstance(value, str) or not value.startswith('/') or '\0' in value:
+        raise PathRejected(f'{what} must be an absolute path; {value!r} is refused, not interpreted')
+    return value
+
+
+# Every path-typed input of the harvest, each checked by absolute_path before its first use.
+PATH_INPUTS = (
+    'cli --profile', 'cli --answer-file',
+    'profile state_dir', 'profile inventory[].database', 'profile inventory[].flag_store',
+    'profile inventory[].transcript_roots[]', 'profile inventory[].entries[].entry',
+    'profile inventory[].entries[].transcript_roots[]', 'profile destinations.database',
+    'profile quota.status_file', 'profile routing.dmk.binding', 'profile routing.dmk.labels',
+    'profile routing.dmk.memoryctl', 'profile routing.skills.outbox', 'profile routing.context.outbox',
+    'profile routing.experiments[].log',
+    'entry.json dir', 'entry.json flag_store', 'entry.json adapter --state-dir',
+    'binding pools[].database', 'state destinations.json flag_stores[]', 'state answer pool.database',
+)
+
+
+def profile_path_inputs(profile):
+    """(input name, value) for every path the profile names."""
+    def roots(value):
+        return [r for paths in (value or {}).values() for r in (paths if isinstance(paths, list) else [paths])]
+    yield 'profile state_dir', profile.get('state_dir')
+    for source in inventory_sources(profile):
+        if not isinstance(source, dict):
+            continue
+        for key in ('database', 'flag_store'):
+            if key in source:
+                yield f'profile inventory[].{key}', source[key]
+        for root in roots(source.get('transcript_roots')):
+            yield 'profile inventory[].transcript_roots[]', root
+        for spec in source.get('entries') or []:
+            if isinstance(spec, dict):
+                yield 'profile inventory[].entries[].entry', spec.get('entry')
+                for root in roots(spec.get('transcript_roots')):
+                    yield 'profile inventory[].entries[].transcript_roots[]', root
+    if 'database' in (profile.get('destinations') or {}):
+        yield 'profile destinations.database', profile['destinations']['database']
+    if (profile.get('quota') or {}).get('status_file') is not None:
+        yield 'profile quota.status_file', profile['quota']['status_file']
+    routing = profile.get('routing') or {}
+    for key in ('binding', 'labels', 'memoryctl'):
+        if key in (routing.get('dmk') or {}):
+            yield f'profile routing.dmk.{key}', routing['dmk'][key]
+    for section in ('skills', 'context'):
+        if 'outbox' in (routing.get(section) or {}):
+            yield f'profile routing.{section}.outbox', routing[section]['outbox']
+    for experiment in routing.get('experiments') or []:
+        if isinstance(experiment, dict) and 'log' in experiment:
+            yield 'profile routing.experiments[].log', experiment['log']
+
+
 def load_profile(path):
-    profile = json.loads(Path(path).read_text())
+    profile = json.loads(Path(absolute_path(path, 'cli --profile')).read_text())
     if profile.get('schema') != PROFILE_SCHEMA:
         raise ValueError('unsupported harvest profile schema')
     for key in ('being', 'state_dir', 'inventory', 'budget', 'mode'):
@@ -115,6 +179,8 @@ def load_profile(path):
             raise ValueError(f'harvest profile requires {key}')
     if profile['mode'] not in {'dry-run', 'live'}:
         raise ValueError('mode must be dry-run or live')
+    for what, value in profile_path_inputs(profile):  # before any source, state or pool is read
+        absolute_path(value, what)
     sources = inventory_sources(profile)
     if not sources:
         raise ValueError('harvest profile needs at least one inventory source')
@@ -151,13 +217,13 @@ def inventory_sources(profile):
 def entry_name(spec):
     if spec.get('name'):
         return spec['name']
-    path = Path(spec['entry']).expanduser()
+    path = Path(absolute_path(spec['entry'], 'profile inventory[].entries[].entry'))
     directory = path.parent if path.name == 'entry.json' else path
     return directory.name.removeprefix('daimon-')
 
 
 def state_paths(profile):
-    root = Path(profile['state_dir'])
+    root = Path(absolute_path(profile['state_dir'], 'profile state_dir'))
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root, root / 'cursors.json', root / 'answers', root / 'nights'
 
@@ -228,6 +294,24 @@ class IncompleteSidecars(ValueError):
     """A WAL store with only one of its -wal/-shm files cannot be read consistently without writing."""
 
 
+def entry_file(spec):
+    path = Path(absolute_path(spec['entry'], 'profile inventory[].entries[].entry'))
+    return path if path.name == 'entry.json' else path / 'entry.json'
+
+
+def checked_entry(entry):
+    """An entry.json's own paths, refused unless absolute, before the entry is used."""
+    require(entry, dict, 'entry.json')
+    absolute_path(require(entry.get('dir'), str, 'entry dir'), 'entry.json dir')
+    if isinstance(entry.get('flag_store'), str):
+        absolute_path(entry['flag_store'], 'entry.json flag_store')
+    args = (entry.get('adapter') or {}).get('args') or [] if isinstance(entry.get('adapter'), dict) else []
+    for i, arg in enumerate(args[:-1]):
+        if arg == '--state-dir' and isinstance(args[i + 1], str):
+            absolute_path(args[i + 1], 'entry.json adapter --state-dir')
+    return entry
+
+
 def open_core_readonly(path):
     """Open a live core store (or engine flag store) without ever writing beside it.
 
@@ -239,7 +323,7 @@ def open_core_readonly(path):
     immutable open would silently ignore committed WAL pages and a read-only
     open could create the missing file, so the store is refused.
     """
-    path = Path(path).resolve()
+    path = Path(absolute_path(str(path), 'core or flag store')).resolve()
     present = [path.with_name(path.name + suffix).exists() for suffix in ('-wal', '-shm')]
     if any(present) and not all(present):
         missing = '-shm' if present[0] else '-wal'
@@ -262,6 +346,8 @@ def core_entries_inventory(cfg, being, notes):
         name = entry_name(spec)
         try:
             sessions += core_entry_sessions(cfg, spec, name, being, notes)
+        except PathRejected:
+            raise  # a path that is not absolute stops the run; it is never read around
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, sqlite3.Error) as error:
             # One unreadable entry never blocks the rest of the night; its conversation stays held.
             notes.append(f'{name}: unreadable ({type(error).__name__}: {error}); skipped')
@@ -271,14 +357,15 @@ def core_entries_inventory(cfg, being, notes):
 
 def unreadable_entry_placeholder(spec, name):
     """Hold the conversation an unreadable entry names, if its entry.json still says which."""
-    path = Path(spec['entry']).expanduser()
-    path = path if path.name == 'entry.json' else path / 'entry.json'
+    path = entry_file(spec)
     try:
-        entry = json.loads(path.read_text())
+        entry = checked_entry(json.loads(path.read_text()))
         conversation = entry['conversation']
         key, title = conversation['id'], conversation.get('name') or conversation['id']
         if not isinstance(key, str) or not isinstance(title, str):
             return []
+    except PathRejected:
+        raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     return [dict(id=f'unread:{key}', title=spec.get('title') or title, source=name,
@@ -303,14 +390,11 @@ def require(value, kind, what):
 
 def core_entry_sessions(cfg, spec, name, being, notes):
     sessions = []
-    path = Path(spec['entry']).expanduser()
-    if path.name != 'entry.json':
-        path = path / 'entry.json'
+    path = entry_file(spec)
     if not path.exists():
         notes.append(f'{name}: no entry at {path}; skipped (not created yet or retired)')
         return sessions
-    entry = require(json.loads(path.read_text()), dict, 'entry.json')
-    require(entry.get('dir'), str, 'entry dir')
+    entry = checked_entry(json.loads(path.read_text()))
     require(entry.get('conversation') or {}, dict, 'entry conversation')
     require(entry.get('adapter') or {}, dict, 'entry adapter')
     owner = str(entry.get('being', ''))
@@ -590,6 +674,8 @@ def load_known(profile):
     value = json.loads(path.read_text())
     if value.get('schema') != KNOWN_SCHEMA:
         raise ValueError('unsupported destinations schema')
+    for store in value.get('flag_stores', []):
+        absolute_path(store, 'state destinations.json flag_stores[]')
     value.setdefault('pending', {})
     return value
 
@@ -824,19 +910,18 @@ def planned_range(profile, request):
 
 
 def transcript_roots(cfg, spec, entry, harness):
-    """Directories (glob patterns allowed) where the adapter keeps native transcripts."""
+    """Directories (glob patterns allowed) where the adapter keeps native transcripts: only the
+    absolute roots the profile names, or the entry's own absolute `--state-dir` for Antigravity.
+    Nothing is taken from the environment or a home directory; without roots the transcript is
+    simply not located (a note, never a hold)."""
     configured = (spec.get('transcript_roots') or cfg.get('transcript_roots') or {}).get(harness)
     if configured:
-        return [os.path.expanduser(root) for root in configured]
-    if harness == 'claude':
-        roots = [os.path.join(os.environ['CLAUDE_CONFIG_DIR'], 'projects')] if os.environ.get('CLAUDE_CONFIG_DIR') else []
-        return roots + [os.path.expanduser('~/.claude/projects')]
-    if harness == 'codex':
-        return [os.path.join(os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'), 'sessions')]
+        return [absolute_path(root, 'profile transcript_roots[]') for root in configured]
     if harness == 'antigravity':
         args = (entry.get('adapter') or {}).get('args') or []
         state_dir = next((args[i + 1] for i, arg in enumerate(args[:-1]) if arg == '--state-dir'), None)
-        return [os.path.join(state_dir, 'agy-sdk', 'app', 'brain')] if state_dir else []
+        return [os.path.join(absolute_path(state_dir, 'entry.json adapter --state-dir'), 'agy-sdk', 'app', 'brain')] \
+            if state_dir else []
     return []
 
 
@@ -872,7 +957,7 @@ def quota_state(profile):
     if not path:
         return dict(state='unchecked', reason='no account-pool status configured; the Gateway capacity hold applies')
     try:
-        snapshot = json.loads(Path(path).read_text())
+        snapshot = json.loads(Path(absolute_path(path, 'profile quota.status_file')).read_text())
     except (OSError, ValueError):
         return dict(state='unknown', reason='account-pool status unreadable')
     remaining = snapshot.get('remaining_fraction')
@@ -962,12 +1047,16 @@ def pool_owner(profile):
     """
     from hmk_mcp import load_binding  # the reader's binding validation, imported only here
     dmk = profile.get('routing', {}).get('dmk', {})
+    if 'binding' not in dmk or 'labels' not in dmk:
+        raise Unattributable('routing.dmk needs a binding and a labels registry')
+    paths = [Path(absolute_path(dmk[key], f'profile routing.dmk.{key}')) for key in ('binding', 'labels')]
     try:
-        paths = [Path(dmk[key]).expanduser() for key in ('binding', 'labels')]
-    except (KeyError, TypeError) as error:
-        raise Unattributable(f'routing.dmk needs a binding and a labels registry ({type(error).__name__})') from None
-    if not all(path.is_absolute() for path in paths):
-        raise Unattributable('routing.dmk binding and labels must be absolute paths')
+        raw = json.loads(paths[0].read_text())
+    except (OSError, ValueError) as error:
+        raise Unattributable(f'the binding is unreadable ({type(error).__name__})') from None
+    for entry in raw.get('pools') if isinstance(raw, dict) and isinstance(raw.get('pools'), list) else []:
+        if isinstance(entry, dict) and 'database' in entry:
+            absolute_path(entry['database'], 'binding pools[].database')  # refused before the answer is taken
     try:
         binding = load_binding(paths[0])
     except (OSError, ValueError) as error:
@@ -993,6 +1082,7 @@ def pool_owner(profile):
     databases = [p.get('database') for p in binding.get('pools') or [] if isinstance(p, dict) and p.get('name') == pool]
     if len(databases) != 1:
         raise Unattributable(f'the binding owns no single pool named {pool!r}')
+    absolute_path(databases[0], 'binding pools[].database')
     return dict(being=name, being_ref=binding['being_ref'], host=parts[1], pool=pool, database=databases[0])
 
 
@@ -1352,12 +1442,10 @@ def core_store_of(profile, key):
              for spec in source['entries'] if entry_name(spec) == name]
     if len(specs) != 1:
         raise ValueError(f'the profile names no single core entry {name!r}')
-    path = Path(specs[0]['entry']).expanduser()
-    path = path if path.name == 'entry.json' else path / 'entry.json'
-    entry = require(json.loads(path.read_text()), dict, 'entry.json')
+    entry = checked_entry(json.loads(entry_file(specs[0]).read_text()))
     if str(entry.get('being', '')).casefold() != profile['being'].casefold():
         raise ValueError(f'core entry {name} is not {profile["being"]}\'s own')
-    return name, Path(require(entry.get('dir'), str, 'entry dir')) / 'core.sqlite'
+    return name, Path(entry['dir']) / 'core.sqlite'
 
 
 def ingress_item(profile, request):
@@ -1409,8 +1497,11 @@ def read_core_answer(profile, request):
         author = original.get('author') or {}
         if not isinstance(author, dict) or (author.get('kind'), author.get('name')) != ('module', HARVEST_MODULE):
             return dict(state='held', reason='the original is not authored by module harvest')
-        if original.get('wake') != 'routine' or (original.get('return_address') or {}).get('surface') != 'internal':
-            return dict(state='held', reason='the original is not the harvest routine with an internal return')
+        address = original.get('return_address') or {}
+        if original.get('wake') != 'routine' or address != dict(surface='internal', conversation=conversation,
+                                                                 message=None):
+            return dict(state='held', reason='the original is not the harvest routine returning internally to '
+                                             'the requested conversation')
         turns = []
         for tid, tbody in con.execute("SELECT id, body FROM docs WHERE kind='turn'"):
             turn = require(json.loads(tbody), dict, 'core turn')
@@ -1450,7 +1541,7 @@ def read_core_answer(profile, request):
     harness = session.get('harness')
     if not isinstance(harness, str) or not HARNESS_NAME.fullmatch(harness):
         return dict(state='held', linked_turns=len(turns), reason='the answering session records no harness')
-    text, why = answer_text(parts, oid, original.get('return_address') or {})
+    text, why = answer_text(parts, oid, address)
     if elsewhere:
         why = 'another turn has a delivery covering the question'
     if why:
@@ -1471,14 +1562,13 @@ def answer_text(deliveries, oid, address):
     of the same `parts` n. A `notice` (the harness's status, which may share an answer's part
     index) is not text; progress, files and late texts hold the answer.
     """
-    want = (address.get('surface'), address.get('conversation'))
     answer = []
     for d in deliveries:
         to = d.get('destination') or {}
         if to.get('surface') != 'internal':
             return None, 'a delivery of the answering turn left the core'
-        if (to.get('surface'), to.get('conversation')) != want:
-            return None, 'a delivery of the answering turn went to another internal conversation'
+        if to != address:  # the whole internal address: surface, conversation and message
+            return None, 'a delivery of the answering turn went to another internal address'
         if (d.get('covers') or []) != [oid]:
             return None, ('a delivery of the answering turn covers nothing (interim or draft text)'
                           if not d.get('covers') else 'a delivery of the answering turn covers another original')
@@ -1567,7 +1657,11 @@ def route(profile, answer, item, index):
                     reason='attribution: ' + (answer.get('attribution_hold') or
                                               'the answer was accepted without a destination pool owner'))
     database = (answer.get('pool') or {}).get('database')
-    if destination == 'dmk' and (not isinstance(database, str) or not os.path.isabs(database)):
+    try:
+        absolute_path(database, 'state answer pool.database')
+    except PathRejected:
+        database = None
+    if destination == 'dmk' and database is None:
         # An answer accepted by an earlier reader may keep a relative pool; it is never resolved
         # against the consolidating process's working directory, for a write or a retry lookup.
         return dict(destination='dmk', action='hold',
@@ -1632,6 +1726,10 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
     if not answers.exists():
         return effects
     live = apply and profile['mode'] == 'live'
+    retained = [(path, json.loads(path.read_text())) for path in sorted(answers.glob('*.json'))]
+    for path, answer in retained:  # before any effect: a kept pool that is not absolute stops the run
+        if (answer.get('pool') or {}).get('database') is not None:
+            absolute_path(answer['pool']['database'], 'state answer pool.database')
     for path in sorted(answers.glob('*.json')):
         answer = json.loads(path.read_text())
         done = set(answer.get('consolidated', []))
@@ -1669,7 +1767,7 @@ def writer_command(dmk):
         return None, ('routing.dmk.command is not accepted: the harvest calls the bound runtime directly; '
                       'remove it and set routing.dmk.memoryctl')
     path = dmk.get('memoryctl')
-    if not isinstance(path, str) or not Path(path).is_absolute() or Path(path).name != 'memoryctl.py':
+    if not isinstance(path, str) or not path.startswith('/') or Path(path).name != 'memoryctl.py':
         return None, 'routing.dmk.memoryctl must be the absolute path of the bound runtime\'s memoryctl.py'
     if not Path(path).is_file():
         return None, f'routing.dmk.memoryctl {path} does not exist'
@@ -1685,9 +1783,7 @@ def pool_env(effect):
     whatever the inherited environment names: as the workspace wrapper does for a caller that
     names a pool (#142), every pool variable is set to that one pool and no inherited vault
     stays. The database was resolved to an absolute path at acceptance."""
-    database = effect['database']
-    if not isinstance(database, str) or not os.path.isabs(database):
-        raise ValueError('the pool database must be absolute')
+    database = absolute_path(effect['database'], 'state answer pool.database')
     env = {k: v for k, v in os.environ.items() if k != 'HMK_VAULT_DIR'}
     env.update({k: database for k in POOL_DB_VARS})
     env.update({k: os.path.dirname(database) for k in POOL_BASE_VARS})
@@ -1800,9 +1896,14 @@ def main(argv=None):
         if name == 'consolidate':
             p.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
-    profile = load_profile(args.profile)
     try:
+        if getattr(args, 'answer_file', None) is not None:
+            absolute_path(args.answer_file, 'cli --answer-file')
+        profile = load_profile(args.profile)
         return command(args, profile)
+    except PathRejected as refused:
+        print(f'session_harvest: {refused}', file=sys.stderr)
+        return 2
     except HarvestDisabled as refused:
         print(f'session_harvest: {refused}', file=sys.stderr)
         return 3

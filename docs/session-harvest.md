@@ -60,6 +60,29 @@ none), valid refs and names, no shared name, well-formed overrides. A binding
 names a body, not an embodiment, so a registry with overrides derives no
 label. Either case holds the item (`attribution_hold`).
 
+**Paths are refused, never interpreted.** Every path input of the harvest
+must be absolute (start with `/`) before it is used. This is the same rule as
+the #142 launcher. A relative path, `.`, a literal `~` or `~user` and an empty
+value are refused with the input's name, and the command exits 2. Nothing is
+expanded, resolved against a working directory or taken from the environment.
+The inputs (`PATH_INPUTS` in `scripts/session_harvest.py`) are:
+
+- the CLI `--profile` and `--answer-file`;
+- from the profile: `state_dir`, the Gateway `database`, `flag_store`,
+  `transcript_roots`, each core `entries[].entry` and its `transcript_roots`,
+  `destinations.database`, `quota.status_file`, `routing.dmk.binding` /
+  `labels` / `memoryctl`, the skills and context outboxes, and experiment logs;
+- from an `entry.json`: `dir`, `flag_store` and the adapter's `--state-dir`;
+- from the binding: `pools[].database`;
+- from harvest state: `destinations.json` `flag_stores[]` and a kept answer's
+  `pool.database`.
+
+Profile paths are checked when the profile loads, before any source is read.
+File-read paths are checked right after their file is read and before they
+are used, so a pending question is never consumed with them. Native
+transcript roots come only from the profile, or from an Antigravity entry's
+`--state-dir`; there is no home-directory or environment default.
+
 **The pool is resolved once, at acceptance.** The binding is checked by the
 reader's own validation (`hmk_mcp.load_binding`). It must be an owner-local
 regular file that is not writable by others, and its pools must have unique

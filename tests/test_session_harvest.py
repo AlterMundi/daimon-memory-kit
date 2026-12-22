@@ -1,6 +1,7 @@
 """Sleep-window session harvest: planning, idempotent deltas, ingestion and routing."""
 import datetime as dt
 import json
+import re
 import os
 import sqlite3
 from contextlib import closing
@@ -1630,12 +1631,12 @@ def test_a_relative_binding_is_held_at_acceptance_and_writes_nowhere(core_profil
     relative_binding(core_profile, tmp_path)
     asked = codex_request(core_profile)
     monkeypatch.chdir(roots['A'])
-    record = answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('whose pool?'), 'codex')
-    assert record['pool'] is None and record['source_instance'] is None
-    assert 'not valid for the reader' in record['attribution_hold']
+    with pytest.raises(harvest.PathRejected, match='binding pools'):
+        answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('whose pool?'), 'codex')
+    cursors = json.loads((Path(core_profile['state_dir']) / 'cursors.json').read_text())['sessions']
+    assert cursors[asked['session_id']]['pending_request']['request_id'] == asked['request_id']  # not consumed
     monkeypatch.chdir(roots['B'])
-    effects = harvest.consolidate(core_profile, apply=True, runner=subprocess.run)
-    assert [e['action'] for e in effects] == ['hold'] and not any(e.get('performed') for e in effects)
+    assert harvest.consolidate(core_profile, apply=True, runner=subprocess.run) == []
     assert harvest_rows(roots['A'] / 'pool' / 'library.db') == harvest_rows(roots['B'] / 'pool' / 'library.db') == []
 
 
@@ -1651,6 +1652,10 @@ def test_a_binding_the_reader_refuses_writes_and_acknowledges_nothing(core_profi
     path.chmod(0o620 if flaw == 'group-writable' else 0o600)
     core_profile['routing']['dmk']['binding'] = str(path)
     asked = codex_request(core_profile)
+    if flaw == 'tilde':
+        with pytest.raises(harvest.PathRejected):
+            answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('x'), 'codex')
+        return
     record = answer_in_core(core_profile, asked['request_id'], ONE_PRACTICE.format('x'), 'codex')
     assert record['pool'] is None and record['attribution_hold']
     calls = []
@@ -1672,9 +1677,9 @@ def test_a_retained_relative_pool_is_never_resolved_for_a_write_or_a_retry(core_
     monkeypatch.chdir(roots['B'])
     for _ in range(2):
         calls = []
-        effects = harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append((argv, kw)))
-        assert [e['action'] for e in effects] == ['hold'] and calls == []
-        assert 'not an absolute path' in effects[0]['reason']
+        with pytest.raises(harvest.PathRejected, match='state answer pool.database'):
+            harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append((argv, kw)))
+        assert calls == []
         lose_checkpoint(answer_file)
     assert harvest_rows(roots['B'] / 'pool' / 'library.db') == []
 
@@ -1749,3 +1754,248 @@ def test_a_notice_sharing_the_part_index_is_not_answer_text_and_parts_join_in_or
     assert found['text'] == f'{head}\n\n{block}' and 'stopped early' not in found['text']
     harvest.consolidate(core_profile, apply=True, runner=run)
     assert [r[3] for r in harvest_rows(db)] == ['in part two']
+
+
+# --- SabioAstra #140 r2: every path input is refused unless absolute (never expanded or resolved) ---
+
+def save_profile(profile, tmp_path, name='profile.json'):
+    path = tmp_path / name
+    path.write_text(json.dumps(profile))
+    return str(path)
+
+
+def pending_of(profile, asked):
+    cursors = json.loads((Path(profile['state_dir']) / 'cursors.json').read_text())['sessions']
+    return cursors[asked['session_id']].get('pending_request', {}).get('request_id')
+
+
+@pytest.mark.parametrize('selector', ['binding', 'labels'])
+def test_a_home_relative_binding_or_registry_is_refused_not_expanded(core_profile, tmp_path, monkeypatch, capsys,
+                                                                     selector):
+    """SabioAstra r2: `~/binding.json` wrote to another home's pool; `~/labels.json` changed the label.
+    Decoys sit exactly where the expansion would land: another home with its own valid binding (pool B)
+    and registry (name `beta`)."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk']['memoryctl'] = memoryctl
+    asked = codex_request(core_profile)
+    rid = asked['request_id']
+    oid = f'o-{rid[:12]}'
+    put_docs(core_store(core_profile), harvest_original(rid), *answering_turn(oid, ONE_PRACTICE.format('mine')))
+    decoy = tmp_path / 'decoy-home'
+    decoy_db = decoy / 'pool' / 'library.db'
+    decoy_db.parent.mkdir(parents=True)
+    files = attribution_files(decoy, name='beta')
+    binding = json.loads(Path(files['binding']).read_text())
+    binding['pools'][0]['database'] = str(decoy_db)
+    Path(files['binding']).write_text(json.dumps(binding))
+    os.replace(files['binding'], decoy / 'binding.json')
+    os.replace(files['labels'], decoy / 'labels.json')
+    monkeypatch.setenv('HOME', str(decoy))
+    core_profile['routing']['dmk'][selector] = f'~/{selector}.json'
+    profile_path = save_profile(core_profile, tmp_path)
+    for command in (['collect', '--request-id', rid], ['consolidate', '--apply']):
+        assert harvest.main([command[0], '--profile', profile_path, *command[1:]]) == 2
+        assert f'routing.dmk.{selector} must be an absolute path' in capsys.readouterr().err
+    assert pending_of(core_profile, asked) == rid  # the question is not consumed
+    assert not (Path(core_profile['state_dir']) / 'answers').exists()
+    assert harvest_rows(db) == [] and not decoy_db.exists()
+    for variant in ('~', '~compaii/x.json', f'~{os.environ.get("USER", "u")}/{selector}.json'):
+        core_profile['routing']['dmk'][selector] = variant
+        with pytest.raises(harvest.PathRejected):
+            harvest.load_profile(save_profile(core_profile, tmp_path))
+
+
+@pytest.mark.parametrize('where', ['entry', 'entry-dir'])
+def test_a_relative_core_entry_or_store_is_refused_before_another_copy_is_read(core_profile, tmp_path,
+                                                                               monkeypatch, capsys, where):
+    """SabioAstra r2: a relative inventory entry, or a relative `dir` in an absolute entry.json, read
+    another copy of the Topic (same Topic, session and request; a different answer). The decoy copy sits
+    where the relative path would resolve from the collecting process's working directory."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk']['memoryctl'] = memoryctl
+    asked = codex_request(core_profile)
+    rid = asked['request_id']
+    oid = f'o-{rid[:12]}'
+    real_store = core_store(core_profile)
+    put_docs(real_store, harvest_original(rid), *answering_turn(oid, ONE_PRACTICE.format('the real Topic')))
+    cwd = tmp_path / 'elsewhere'
+    entry_dir = Path(core_profile['inventory'][1]['entries'][1]['entry'])  # states/daimon-corecodex
+    import shutil
+    shutil.copytree(entry_dir, cwd / 'daimon-corecodex')
+    decoy_store = cwd / 'daimon-corecodex' / 'core' / 'core.sqlite'
+    with closing(sqlite3.connect(decoy_store)) as con:
+        con.execute("UPDATE docs SET body=replace(body, 'the real Topic', 'another copy') WHERE kind='delivery'")
+        con.commit()
+    entry_json = cwd / 'daimon-corecodex' / 'entry.json'
+    decoy_entry = json.loads(entry_json.read_text())
+    decoy_entry['dir'] = str(decoy_store.parent)
+    entry_json.write_text(json.dumps(decoy_entry))
+    monkeypatch.chdir(cwd)
+    if where == 'entry':
+        core_profile['inventory'][1]['entries'][1]['entry'] = 'daimon-corecodex'
+        reason = 'entries[].entry must be an absolute path'
+    else:
+        real_entry = entry_dir / 'entry.json'
+        value = json.loads(real_entry.read_text())
+        value['dir'] = 'daimon-corecodex/core'
+        real_entry.write_text(json.dumps(value))
+        reason = 'entry.json dir must be an absolute path'
+    profile_path = save_profile(core_profile, tmp_path)
+    for command in (['collect', '--request-id', rid], ['ingress', '--request-id', rid], ['plan']):
+        assert harvest.main([command[0], '--profile', profile_path, *command[1:]]) == 2, command
+        assert reason in capsys.readouterr().err
+    assert pending_of(core_profile, asked) == rid
+    assert not (Path(core_profile['state_dir']) / 'answers').exists()
+    harvest.consolidate(core_profile, apply=True, runner=run) if where == 'entry-dir' else None
+    assert harvest_rows(db) == []
+
+
+BAD_PATHS = ('relative/x', '~/x', '~someone/x', '.', '')
+
+
+def path_input_mutators(core_profile, tmp_path):
+    """One way to give each path input of the harvest a bad value, and how the harvest is run."""
+    profile = core_profile
+    core = profile['inventory'][1]
+    codex_entry = Path(core['entries'][1]['entry']) / 'entry.json'
+    agy_entry = Path(core['entries'][2]['entry']) / 'entry.json'
+
+    def set_profile(update):
+        def apply(bad):
+            update(profile, bad)
+            return ['plan', '--profile', save_profile(profile, tmp_path)]
+        return apply
+
+    def set_entry(path, update):
+        def apply(bad):
+            value = json.loads(path.read_text())
+            update(value, bad)
+            path.write_text(json.dumps(value))
+            return ['plan', '--profile', save_profile(profile, tmp_path)]
+        return apply
+
+    def set_binding(bad):
+        value = json.loads(Path(profile['routing']['dmk']['binding']).read_text())
+        value['pools'][0]['database'] = bad
+        binding = tmp_path / 'bad-binding.json'  # this case's own copy
+        binding.write_text(json.dumps(value))
+        binding.chmod(0o600)
+        profile['routing']['dmk']['binding'] = str(binding)
+        return 'collect'
+
+    def set_known(bad):
+        path = Path(profile['state_dir']) / 'destinations.json'
+        value = json.loads(path.read_text())
+        value['flag_stores'] = [bad]
+        path.write_text(json.dumps(value))
+        return ['plan', '--profile', save_profile(profile, tmp_path)]
+
+    def set_answer(bad):
+        return 'answer'
+
+    def answer_file(bad):
+        return ['ingest', '--profile', save_profile(profile, tmp_path), '--request-id', 'x', '--answer-file', bad]
+
+    def entry(i):
+        return core['entries'][i]
+
+    return {
+        'cli --profile': lambda bad: ['plan', '--profile', bad],
+        'cli --answer-file': answer_file,
+        'profile state_dir': set_profile(lambda p, bad: p.update(state_dir=bad)),
+        'profile inventory[].database': set_profile(lambda p, bad: p['inventory'][0].update(database=bad)),
+        'profile inventory[].flag_store': set_profile(lambda p, bad: p['inventory'][1].update(flag_store=bad)),
+        'profile inventory[].transcript_roots[]':
+            set_profile(lambda p, bad: p['inventory'][1]['transcript_roots'].update(claude=[bad])),
+        'profile inventory[].entries[].entry': set_profile(lambda p, bad: entry(0).update(entry=bad)),
+        'profile inventory[].entries[].transcript_roots[]':
+            set_profile(lambda p, bad: entry(0).update(transcript_roots=dict(claude=[bad]))),
+        'profile destinations.database': set_profile(lambda p, bad: p['destinations'].update(database=bad)),
+        'profile quota.status_file': set_profile(lambda p, bad: p.update(quota=dict(status_file=bad))),
+        'profile routing.dmk.binding': set_profile(lambda p, bad: p['routing']['dmk'].update(binding=bad)),
+        'profile routing.dmk.labels': set_profile(lambda p, bad: p['routing']['dmk'].update(labels=bad)),
+        'profile routing.dmk.memoryctl': set_profile(lambda p, bad: p['routing']['dmk'].update(memoryctl=bad)),
+        'profile routing.skills.outbox': set_profile(lambda p, bad: p['routing']['skills'].update(outbox=bad)),
+        'profile routing.context.outbox': set_profile(lambda p, bad: p['routing']['context'].update(outbox=bad)),
+        'profile routing.experiments[].log': set_profile(lambda p, bad: p['routing']['experiments'][0].update(log=bad)),
+        'entry.json dir': set_entry(codex_entry, lambda v, bad: v.update(dir=bad)),
+        'entry.json flag_store': set_entry(codex_entry, lambda v, bad: v.update(flag_store=bad)),
+        'entry.json adapter --state-dir':
+            set_entry(agy_entry, lambda v, bad: v['adapter'].update(args=['--state-dir', bad])),
+        'binding pools[].database': set_binding,
+        'state destinations.json flag_stores[]': set_known,
+        'state answer pool.database': set_answer,
+    }
+
+
+@pytest.mark.parametrize('bad', BAD_PATHS)
+def test_every_path_input_refuses_a_value_that_is_not_absolute(core_profile, tmp_path, monkeypatch, capsys, bad):
+    """The full list (session_harvest.PATH_INPUTS): each input, given a relative, `~`, `~user`, `.` or
+    empty value, is refused with its name and exit 2 (or PathRejected) before it is used."""
+    import copy
+    monkeypatch.chdir(tmp_path)
+    pristine = copy.deepcopy(core_profile)
+    assert set(path_input_mutators(core_profile, tmp_path)) == set(harvest.PATH_INPUTS)
+    for name in harvest.PATH_INPUTS:
+        profile = copy.deepcopy(pristine)
+        root = tmp_path / f'case-{harvest.PATH_INPUTS.index(name)}'
+        root.mkdir()
+        # A fresh copy of the entries and state for every input.
+        import shutil
+        shutil.copytree(tmp_path / 'state', root / 'state')
+        for copied in (root / 'state').glob('*/entry.json'):  # each copy names its own store
+            copied.write_text(copied.read_text().replace(str(tmp_path / 'state'), str(root / 'state')))
+        text = json.dumps(profile).replace(str(tmp_path / 'state'), str(root / 'state'))
+        text = text.replace(str(tmp_path / 'harvest'), str(root / 'harvest'))
+        profile = json.loads(text)
+        asked = codex_request(profile)
+        mutate = path_input_mutators(profile, root)[name]
+        run = mutate(bad)
+        if run == 'collect':
+            oid = f"o-{asked['request_id'][:12]}"
+            put_docs(core_store(profile), harvest_original(asked['request_id']),
+                     *answering_turn(oid, ONE_PRACTICE.format('x')))
+            try:
+                found = harvest.collect_answer(profile, asked['request_id'])
+            except harvest.PathRejected as refused:
+                assert name.split(' ', 1)[1] in str(refused), (name, refused)
+            else:
+                raise AssertionError((name, bad, found))
+            assert pending_of(profile, asked) == asked['request_id'], name
+        elif run == 'answer':
+            oid = f"o-{asked['request_id'][:12]}"
+            put_docs(core_store(profile), harvest_original(asked['request_id']),
+                     *answering_turn(oid, ONE_PRACTICE.format('x')))
+            found = harvest.collect_answer(profile, asked['request_id'])
+            assert found['state'] == 'answered', found
+            answer = Path(profile['state_dir']) / 'answers' / f"{asked['request_id']}.json"
+            value = json.loads(answer.read_text())
+            value['pool']['database'] = bad
+            answer.write_text(json.dumps(value))
+            calls = []
+            with pytest.raises(harvest.PathRejected, match='state answer pool.database'):
+                harvest.consolidate(profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
+            assert calls == [], name
+        else:
+            assert harvest.main(run) == 2, (name, bad)
+            assert 'must be an absolute path' in capsys.readouterr().err, name
+
+
+@pytest.mark.parametrize('case', ['delivery-message', 'both-other-conversation'])
+def test_the_whole_internal_address_must_be_the_requested_conversation(core_profile, case):
+    """SabioAstra r2 follow-up: a delivery differing only in `message`, or an original and delivery agreeing
+    on another return conversation than the pending one, are held."""
+    asked = codex_request(core_profile)
+    rid = asked['request_id']
+    oid = f'o-{rid[:12]}'
+    original = harvest_original(rid, conversation='100:9' if case == 'both-other-conversation' else '100:2')
+    original[1]['conversation'] = '100:2'
+    turn_docs = answering_turn(oid, 'unused')[:1]
+    tid = turn_docs[0][1]['id']
+    delivery = core_delivery(tid, ONE_PRACTICE.format('x'), covers=[oid],
+                             conversation='100:9' if case == 'both-other-conversation' else '100:2')
+    if case == 'delivery-message':
+        delivery['destination']['message'] = 'm-1'
+    put_docs(core_store(core_profile), original, *turn_docs, ('delivery', delivery))
+    found = harvest.collect_answer(core_profile, rid)
+    assert found['state'] == 'held', found

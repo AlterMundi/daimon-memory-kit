@@ -65,6 +65,13 @@
   - The pool is resolved once, at acceptance, by the reader's binding
     validation (absolute, unique databases). A relative retained pool is held
     before any write or retry lookup (#140 review).
+  - Every path input (`PATH_INPUTS`: CLI, profile, entry.json, binding and
+    harvest state) is refused unless absolute, by one rule (`absolute_path`,
+    as in #142). Relative, `.`, `~`, `~user` and empty values are refused,
+    with exit 2, before use; nothing is expanded or resolved. Transcript roots
+    no longer default to the home directory or the environment. The whole
+    internal return address (surface, requested conversation, no message)
+    must match (#140 review r2).
 - The dmk writer is the bound runtime's `memoryctl.py`, called directly
   (`routing.dmk.memoryctl`), with the binding's pool in `HMK_DB_PATH` and
   `HMK_AGENT_MEMORY_BASE`. `routing.dmk.command` (a workspace wrapper that
