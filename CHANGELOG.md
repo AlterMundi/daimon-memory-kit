@@ -1,57 +1,28 @@
 ## [Unreleased]
 
-- DMK's scope governs every path that writes DMK by itself (`scripts/dmk_scope.py`):
-  one scope text and one admission check, shared by the harvest and the capture
-  ledger. The worker wrote project detail (indexing, repair procedure) because
-  the scope had reached only the harvest.
-  - The worker's capture proposer, its organization, the sleep triage and the
-    harvest questionnaire state the same `SCOPE`. Capture records and accounts
-    declare `kind` and `why_durable` (plus `context`, `corrects`, `already_in`).
-  - `CaptureLedger.assess` admits each record with `dmk_scope.admit_record`. A
-    record outside the scope, or with no declaration, is reported in the receipt
-    (`held`) and never written. Links to it are not made, and a batch with
-    nothing admitted is `omitted`. The worker's status shows `held_from_dmk`.
-  - An update is judged as the record it leaves and must say what it corrects.
-  - A held decision is recorded against the exact input it judged and the
-    scope text. A held organization account is not offered to the model again
-    until its evidence or the scope text changes. A held capture batch moves
-    its cursor on, and a repeated hold of the same target is reported once
-    (`reported_before`).
-  - **Behaviour change:** a caller of the ledger that declares no scope (dream
-    consolidation, Codex projection, sleep review, retained worker proposals
-    made before this release) has its records reported, not written.
-  - Each written field is checked on its own: the title an update leaves (its
-    own or the current one), the summary, and the raw text. The only
-    exemption is a raw text the worker's capture built itself by quoting
-    source blocks (`raw_origin`). The ledger refuses that claim from any other
-    writer.
-  - Key uniqueness is checked over the original selection. An ambiguous batch
-    fails explicitly and stays pending. Validation is pure: only an admitted
-    update retires its support edges. Links to a held record are dropped,
-    whether by key or by chapter ID.
-  - A restart after the canonical commit restores an organization hold from the
-    retained job and receipt, so the next unchanged run calls no model.
-  - Retries read the retained record. Requests, the organization's
-    application, and the capture's decision are persisted before the first
-    dispatch or commit, and every retry uses them. Table tests cover every
-    interruption point of both writers.
-  - Capture merges records that cover the same source only among records the
-    scope admits, independent of order.
-  - **Version switch** (`scripts/version_switch.py`, docs/version-switch.md).
-    Capture and organization work begun by another version is not resumed;
-    the earlier v3.18.1 compatibility code is removed.
-    `memory_runtime.py run` refuses to start (exit 3) and prints the way out:
-    finish it with the version that began it, or `memory_runtime.py settle`.
-    Settle closes uncommitted work as abandoned, with a receipt, and the source
-    stays eligible for a new evaluation. For committed work it only finishes
-    the local bookkeeping. It never writes memory twice, and it says when a
-    new paid request is possible. `memory_runtime.py pending` runs the check
-    alone. `dmk_release.py select --worker-profile` runs it before a switch,
-    including a switch back to v3.18.1.
-  - The worker's run status keeps `held_from_dmk` (a count and each ledger
-    receipt) across idle steps, with no double count on replay.
-  - Tests remove their own session's temporary tree when the session ends,
-    including read-only release installs, and nothing else.
+- DMK's scope governs every automatic writer (`scripts/dmk_scope.py`, docs/session-harvest.md).
+  The worker wrote project detail because the scope had reached only the harvest.
+  - One `SCOPE` text, used by the harvest, the worker's capture and organization, and sleep
+    triage. One admission check, `CaptureLedger.assess` via `dmk_scope.admit_record`. Records
+    declare `kind` and `why_durable`.
+  - A record outside the scope, or with no declaration, is reported (`held`, `held_from_dmk`)
+    and never written. **Behaviour change:** ledger callers that declare no scope have their
+    records reported, not written.
+  - Holds are recorded against the exact input they judged and reported once, including after a
+    restart.
+  - Each written field is checked on its own (an update's effective title, the summary, the raw
+    text). Only a raw text the capture quoted from sources is exempt.
+  - Keys are checked before filtering. Validation is pure. Capture merges records only among
+    admitted ones.
+  - Retries reuse the saved requests, organization application and capture decision.
+- **Versions change only at rest** (docs/version-switch.md). Work is finished by the version
+  that began it. `dmk_release.py select` (`--check` to only check) runs a read-only check in
+  both directions for every worker profile found in the user's units. It refuses while work is
+  pending, when work has an unknown shape, and when pool and state directory do not match, and
+  names the version that finishes the work and that version's ordinary run. The worker refuses,
+  with the same check, to start on work another version began. Repair of work no version can
+  finish is deferred (#150).
+- Tests remove only their own session's temporary tree.
 
 - Harvest follow-up (SabioAstra's non-blocking notes on #145):
   - Keyed log lines (experiment log, project notes) escape every line

@@ -113,25 +113,6 @@ def _refresh_changed_context(memory, job, job_path):
     checkpoint(job_path,job)
 
 
-def advance_index(index, inputs, sequence, paging):
-    """The local cursor after a committed batch (also version_switch.settle's bookkeeping)."""
-    window = inputs.get('source_window')
-    if window is None or window['complete']:
-        index['after'] = max(r['id'] for r in inputs['observations'])
-        index['source_revisions'].update({s:r['revision'] for s,r in inputs['revisions'].items()})
-        index.pop('window_group',None)
-        index.pop('window_progress',None)
-        index.pop('window_paging',None)
-    else:
-        index['window_group'] = window['group_hash']
-        index['window_progress'] = window['progress']
-        if paging is not None:
-            index['window_paging'] = paging
-    index['sequence'] = sequence
-    index.pop('superseded_event', None)
-    return window
-
-
 def bounded_window(groups, progress, target, ceiling):
     window = source_windows.select(groups, progress, target)
     required = window['minimum_required_bytes']
@@ -299,10 +280,6 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                               used_bytes=window['used_bytes']))
             if group.get('compact_tool_media'):
                 inputs['source_window']['compact_tool_media'] = True
-            if index.get('superseded_event'):
-                # The same source after a staged event was settled at a version switch: a new
-                # ledger identity, never the closed event's.
-                inputs['supersedes'] = index['superseded_event']
             if paging is not None:
                 inputs['source_window']['paging'] = paging
             request = dict(messages=selection.block_messages(sources,[],context),
@@ -448,7 +425,19 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         artifact_id = bundle['artifact_id'] if decision['outcome'] == 'applied' else None
         job.update(state='complete',decision=decision,receipt=receipt,artifact_id=artifact_id)
         checkpoint(job_path,job)
-        window = advance_index(index, inputs, sequence, paging)
+        window = inputs.get('source_window')
+        if window is None or window['complete']:
+            index['after'] = max(r['id'] for r in inputs['observations'])
+            index['source_revisions'].update({s:r['revision'] for s,r in inputs['revisions'].items()})
+            index.pop('window_group',None)
+            index.pop('window_progress',None)
+            index.pop('window_paging',None)
+        else:
+            index['window_group'] = window['group_hash']
+            index['window_progress'] = window['progress']
+            if paging is not None:
+                index['window_paging'] = paging
+        index['sequence'] = sequence
         Alerts(inbox).resolve(job['input_hash'])
         checkpoint(index_path,index)
         return {'state':'complete','processed_through':index['after'],'receipt':receipt,

@@ -194,68 +194,39 @@ any other guard failure is not written. It is reported in the receipt (`held`,
 with its reason), links to it are not made, and a batch with nothing admitted is
 `omitted`. The worker's status counts these as `held_from_dmk`.
 
-**A held decision is not repeated.** Each hold is recorded against the exact
-input it judged, under the current scope text:
-- **Organization:** an account held outside the scope is recorded with its
-  revision, its supports' revisions and the scope text
-  (`account_reconciliation.held_fingerprint`). It is not offered to the model
-  again until one of those changes.
-- **Capture:** a batch whose records are all held ends `omitted` and its cursor
-  moves on, so the same input is never proposed again. A later batch that
-  proposes to change the same record again, at the same revision and under the
-  same scope text, is held again. The record is not rewritten, and the hold
-  carries `reported_before` instead of being counted a second time (ledger
-  table `dmk_scope_holds`).
-- **Restart:** if the organization stops after the ledger committed its
-  decision, the next run restores the hold from the retained job and the
-  committed receipt and reports it then. The next unchanged run makes no model
-  call.
+**A held decision is not repeated.** Each hold is recorded against the exact input it judged,
+under the current scope text:
+- **Organization:** an account's revision, its supports' revisions and the scope text
+  (`account_reconciliation.held_fingerprint`). It is not offered to the model again until one of
+  them changes. After a restart following the commit, the hold is restored from the retained job
+  and receipt.
+- **Capture:** a batch whose records are all held ends `omitted`, and its cursor moves on. A
+  repeated hold of the same record, at the same revision and under the same scope text, carries
+  `reported_before` (ledger table `dmk_scope_holds`).
 
-Each hold appears once in the worker's status, on the run that decided it. The
-run's status keeps `held_from_dmk`, a count and the ledger receipt (event key)
-of each hold, after later idle steps replace each phase's status. A replayed
-report of the same receipt is not counted twice.
+The worker's run status keeps `held_from_dmk` (a count and each ledger event key) across idle
+steps, with no double count on replay.
 
-**Work begun by another version.** A version resumes only the capture and
-organization work it began itself. Work that v3.18.1 began is not carried
-forward. The worker refuses to start and prints the way out; see
-[version-switch.md](version-switch.md).
+**Retries reuse the saved record.** Each model request, the organization's application and the
+capture's decision (bound to its proposal) are saved before the first dispatch or commit. A retry
+uses them and never rebuilds them from today's code. Work begun by another version is not
+resumed; versions change only at rest ([version-switch.md](version-switch.md)).
 
-**The retained record is the authority.** Every retry reads what the job
-persisted before its first dispatch or commit. That covers each model request,
-the organization's application (proposal, supports, event id, selection
-version) and the capture's decision, which is bound to the proposal it came
-from. A retry never rebuilds any of these from today's code. A retry of an
-unresolved dispatch sends the identical request, so the adapter reconciles it
-instead of making a second dispatch.
+**How an update is judged.** As the record it leaves: the same guards as a new record, and it
+must say what it `corrects`. The title it leaves (its own, or the current one) is checked. An
+existing record changes only to correct it or to add a genuinely new interpretation of the same
+thing.
 
-**Separate decisions stay separate until admission.** The worker's capture
-merges records that cover the same source blocks (the covered record's title
-becomes a tag of the covering one). It does this only among records that DMK's
-scope admits. A held record is never absorbed into an admitted one and never
-absorbs one, in any order.
+**Each written field is checked on its own:** the title, the summary and the raw text. A summary
+not given is derived from the raw text. Exempt: a raw text that the worker's capture built itself
+by quoting source blocks (`raw_origin: source_excerpt`, set only by
+`source_selection.source_decision`). It is evidence, and is judged through the declared kind. The
+ledger refuses `raw_origin` from any other writer.
 
-**How an update is judged.** An update is judged as the record it leaves: the
-same guards as a new record on its declaration and written text, and it must say
-what it corrects (`corrects`). The title it leaves is checked: its own title, or
-the current one if it gives none. An existing record changes only to correct it or
-to add a genuinely new interpretation of the same thing. Anything else is a new
-record or nothing.
-
-The technical guard checks each written field on its own: the title, the
-summary and the raw text. A record with no summary gets one derived from its
-raw text, so checking the raw text covers it. One exemption: a raw text that
-the writer itself built by quoting source blocks (`raw_origin:
-source_excerpt`, set only by `source_selection.source_decision`, the worker's
-capture). Such a text is evidence, and it can contain commands without being
-about commands. Whether it is project detail is judged through the declared
-kind. The ledger refuses `raw_origin` from any other writer.
-
-The ledger checks record keys over the whole selection, before the scope filters
-it. A duplicate or missing key is an explicit error, and the batch stays pending
-for a retry. Validation is pure. Only an admitted update changes its support
-edges, and links to a held record are dropped whether they name it by key or by
-chapter ID.
+The ledger checks record keys over the whole selection, before filtering. A duplicate is an
+explicit error, and the batch stays pending. Validation is pure: only an admitted update changes
+its support edges, and links to a held record are dropped, by key or by chapter ID. Capture merges
+records that cover the same sources only among admitted records, in any order.
 
 Writers that are not automatic keep their own authority: the being's deliberate
 curation (`memoryctl add-text`/`revise` and the curation tool), operator imports

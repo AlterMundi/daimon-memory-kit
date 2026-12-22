@@ -125,8 +125,8 @@ def test_the_worker_proposer_declaration_reaches_the_ledger_as_scope():
 
 
 def test_a_held_capture_input_is_never_proposed_again(tmp_path, monkeypatch):
-    """The worker's batch whose only record is held completes: its cursor moves on, so the same
-    input is never offered to the proposer again, and the hold is reported once."""
+    """The worker's batch whose only record is held completes: its cursor moves on, so the same input is
+    never offered to the proposer again, and the hold is reported once."""
     from tests.test_portable_producer import setup as producer_setup
     from portable_producer import process_once
     memory, inbox, state, _, binding, _, _ = producer_setup.__wrapped__(tmp_path, monkeypatch)
@@ -147,9 +147,7 @@ def test_a_held_capture_input_is_never_proposed_again(tmp_path, monkeypatch):
 
 
 def test_a_target_held_again_is_not_rewritten_and_is_reported_once(mc, monkeypatch):
-    """Batch 138-140 shape: later batches keep proposing to retitle the same record. Each is held,
-    the record keeps its revision and title, and the hold is reported once per target revision and
-    scope text."""
+    """Batch 138-140 shape: later batches keep proposing to retitle the same record."""
     cid = mc.add_text('episodes', 'CompAII ya terminó la indexación', 'Indexing finished.')
     receipts = []
 
@@ -177,8 +175,7 @@ def graph(mc):
 
 
 def test_a_held_update_leaves_the_support_graph_identical(mc):
-    """SabioAstra #147 finding 1: validation is pure. A held organization update must not retire
-    its target's support edges; only an admitted update replaces them."""
+    """Finding 1: a held update leaves its support edges; validation is pure."""
     from consolidationctl import preview, apply
     a = mc.add_text('episodes', 'April proposal', 'Mara proposed replay on April 12.')
     b = mc.add_text('episodes', 'Workshop encounter', 'Jo taught a beat-listening method.')
@@ -213,8 +210,7 @@ def test_no_link_reaches_a_held_update_by_its_chapter_id(mc):
 
 
 def test_an_ambiguous_batch_fails_explicitly_and_stays_retryable(mc):
-    """Finding 2: key uniqueness is checked over the original selection, before the scope filters
-    it. A duplicate key is an explicit error, nothing is written and the input stays pending."""
+    """Finding 2: key uniqueness is checked over the original selection, before the scope filters it."""
     ledger, key = ledger_for(mc, 'scope_duplicate_key')
     decision = dict(outcome='applied', reason='Batch', selection_version='fixture:v1', records=[
         dict(key='one', operation='add', shelf='episodes', title='First meeting', raw='We met Ada.', scope=IN),
@@ -254,9 +250,8 @@ def test_an_update_is_judged_by_the_title_it_leaves(mc):
 
 
 def test_a_quoted_source_dialogue_with_commands_does_not_drop_a_real_lesson(mc):
-    """Finding 5: only the writer that quotes source blocks establishes the verbatim origin; its
-    lesson is kept although the dialogue contains commands. A summary is still checked, and no
-    other writer can claim the origin."""
+    """Finding 5: only the writer that quotes source blocks establishes the verbatim origin; its lesson
+    is kept although the dialogue contains commands."""
     sources = [dict(id='s1', status='new', channel='human_conversation', received_at='2026-12-01',
                     originating_body='fixture:body',
                     content=f'we lost a night of work: {COMMANDS} --all /var/x/y --yes /etc/z/w.conf run.sh #142 3f9a2c1 PR#7')]
@@ -285,9 +280,8 @@ CLAMP = dict(key='clamp', operation='add', shelf='library', title='clamp techniq
 
 @pytest.mark.parametrize('order', ['experience_first', 'project_first'])
 def test_a_held_record_on_the_same_source_neither_absorbs_nor_is_absorbed(tmp_path, monkeypatch, order):
-    """SabioAstra #147 round 2, finding 3: two adds with distinct keys on one source, one in the
-    scope and one not. In either order the eligible record is written on its own (the held
-    title is not folded into its tags) and the held one is reported."""
+    """SabioAstra #147 round 2, finding 3: two adds with distinct keys on one source, one in the scope
+    and one not."""
     from tests.test_portable_producer import setup as producer_setup
     from portable_producer import process_once
     memory, inbox, state, _, binding, _, _ = producer_setup.__wrapped__(tmp_path, monkeypatch)

@@ -1,14 +1,9 @@
-"""Every interruption point of the two automatic writers, for work begun on this version.
+"""Every interruption point of both automatic writers, for work begun on this version.
 
-SabioAstra #147 round 2: a retry must not recompute from today's code what the retained record
-already decided. Each row interrupts one point, then resumes until the writer advances, and
-asserts: the same request identity (no request rebuilt differently), no second dispatch of an
-answered request, no duplicate memory, and a final state that advances.
-
-The model fixture stands in for the dispatch adapter (memory_models.Models): an "unresolved"
-request raises the adapter's dispatch_unresolved problem once; sending the same request again is
-the adapter's reconciliation of its retained receipt, not a new dispatch. Work begun on v3.18.1
-is not resumed by this version: tests/test_version_switch.py covers its refusal and way out.
+Each row interrupts one point, then resumes until the writer advances. It asserts the same
+request identity, no second dispatch of an answered request, no duplicate memory, and an
+advancing end state. The fixture adapter raises dispatch_unresolved once; re-sending the same
+request is the real adapter's reconciliation of its retained receipt, not a new dispatch.
 """
 import json
 

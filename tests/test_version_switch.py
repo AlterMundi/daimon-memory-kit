@@ -1,24 +1,24 @@
-"""Switching DMK versions with unfinished worker work: refusal, printed way out, no loss.
+"""Versions change only at rest: `dmk_release.py select` checks every configured worker.
 
-The v3.18.1 release code (git a8533d6, the version installed before this one) leaves each
-interrupted state through its own process_once (version_switch_support/old_driver.py). Then:
+The v3.18.1 release code (git a8533d6, the installed version before this one) leaves work
+through its own process_once (version_switch_support/old_driver.py). select then refuses the
+switch in both directions and touches nothing. It names the version that finishes the work and
+that version's ordinary run. That command, run as printed, finishes a finishable item.
 
-1. The new version's worker refuses to start, printing the way out.
-2. That command is run exactly as printed, in a subprocess.
-3. The check passes, and the new version works with no loss and no duplicate memory.
-
-The rollback direction is covered too. In every worker subprocess the provider transport is a
-fixture (version_switch_support/sitecustomize.py), so no network request is possible. HOME is a
-temporary directory.
+Worker subprocesses get a fixture provider transport (version_switch_support/sitecustomize.py),
+so no network request is possible. HOME is a temporary directory. The worker profile is found
+from a user unit file, not passed in.
 """
+import hashlib
+import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
-import io
 from pathlib import Path
 
 import pytest
@@ -33,24 +33,27 @@ from tests.test_portable_producer import setup  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
 SUPPORT = Path(__file__).with_name('version_switch_support')
-V3_18_1 = 'a8533d6936fa41c9793a7670149f7f6b616a3aa8'  # the release this version replaces
+V3_18_1 = 'a8533d6936fa41c9793a7670149f7f6b616a3aa8'
 NEW = 'v9.9.9'
 
 
 @pytest.fixture(scope='session')
 def runtime(tmp_path_factory):
-    """runtime/{v3.18.1,v9.9.9}: current is the new version, previous is v3.18.1."""
     root = tmp_path_factory.mktemp('dmk-root') / 'runtime'
-    old = root / 'v3.18.1'
-    old.mkdir(parents=True)
+    (root / 'v3.18.1').mkdir(parents=True)
     archive = subprocess.run(['git', 'archive', '--format=tar', V3_18_1, 'scripts'], cwd=REPO,
                              check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(old, filter='data')
+        tar.extractall(root / 'v3.18.1', filter='data')
     shutil.copytree(REPO / 'scripts', root / NEW / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
-    os.symlink(NEW, root / 'current')
-    os.symlink('v3.18.1', root / 'previous')
     return root
+
+
+def point(runtime, current):
+    for name in ('current', 'previous'):
+        if (runtime / name).is_symlink():
+            (runtime / name).unlink()
+    os.symlink(current, runtime / 'current')
 
 
 def environment(home):
@@ -62,23 +65,38 @@ def command(argv, home):
     return subprocess.run(argv, env=environment(home), capture_output=True, text=True, timeout=300)
 
 
-def body(tmp_path, setup, path):  # noqa: F811
-    memory, inbox, state, propose, context, calls, _ = setup
-    target = None
-    if path == 'organization':
-        memory, inbox, state, context, original, target = prepare(setup)
+@pytest.fixture
+def body(setup, tmp_path, monkeypatch, runtime):  # noqa: F811
+    """A worker whose profile a user unit names, as on a real install."""
+    memory, inbox, state, propose, context, _, _ = setup
     profile = tmp_path / 'worker.json'
-    checkpoint(profile, configuration(tmp_path, memory, inbox, state, context))
     home = tmp_path / 'home'
-    home.mkdir()
-    return dict(memory=memory, inbox=inbox, state=state, context=context, propose=propose,
-                profile=profile, home=home, target=target)
+    units = home / '.config' / 'systemd' / 'user'
+    units.mkdir(parents=True)
+    (units / 'hmk-memory-worker.service').write_text(
+        '[Service]\nExecStart="%s" "%s" "run" "--profile" "%s"\n'
+        % (sys.executable, runtime / 'current' / 'scripts' / 'memory_runtime.py', profile))
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(home / '.config'))
+    monkeypatch.setattr(dmk_release, 'verify_tree', lambda dest, tag: {'tag': tag})
+    b = dict(setup=setup, memory=memory, inbox=inbox, state=state, context=context, propose=propose,
+             profile=profile, home=home, runtime=runtime, target=None)
+
+    def write_profile():
+        checkpoint(profile, configuration(tmp_path, b['memory'], b['inbox'], b['state'], b['context']))
+    write_profile()
+    b['write_profile'] = write_profile
+    return b
 
 
-def leave(runtime, b, path, point, tag='v3.18.1'):
-    result = command([sys.executable, str(SUPPORT / 'old_driver.py'), str(runtime / tag / 'scripts'),
-                      str(b['profile']), path, point], b['home'])
-    assert result.returncode == 0, result.stderr
+def select(b, tag, **kwargs):
+    return dmk_release.select(tag, b['runtime'].parent, **kwargs)
+
+
+def snapshot(b):
+    files = [p for p in sorted(Path(b['state']).rglob('*')) if p.is_file()]
+    files += [Path(b['memory'].DB_PATH), Path(b['inbox'].path)]
+    return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
 
 
 def chapters(memory):
@@ -86,131 +104,93 @@ def chapters(memory):
         return sorted(r[0] for r in con.execute('SELECT title FROM chapters'))
 
 
-def new_version_works(b, path):
-    """The new version's own writers finish and stay idle; the result is the source once."""
-    memory = b['memory']
-    for _ in range(3):
-        portable_producer.process_once(memory, b['inbox'], b['state'], b['propose'], b['context'])
-    assert portable_producer.process_once(memory, b['inbox'], b['state'], b['propose'], b['context'])['state'] == 'idle'
+def leave(b, path, point_):
+    if path == 'organization' and b['target'] is None:
+        b['memory'], b['inbox'], b['state'], b['context'], _, b['target'] = prepare(b['setup'])
+    result = command([sys.executable, str(SUPPORT / 'old_driver.py'), str(b['runtime'] / 'v3.18.1' / 'scripts'),
+                      str(b['profile']), path, point_], b['home'])
+    assert result.returncode == 0, result.stderr
+
+
+def refused(b, tag):
+    with pytest.raises(dmk_release.ReleaseError) as error:
+        select(b, tag)
+    return str(error.value)
+
+
+@pytest.mark.parametrize('path,point_,finishable', [('capture', 'answered', True),
+                                                     ('organization', 'answered', True),
+                                                     ('organization', 'staged', False)])
+def test_pending_v3_18_1_work_refuses_the_switch_both_ways(body, path, point_, finishable):
+    b = body
+    leave(b, path, point_)
+    before = snapshot(b)
+    point(b['runtime'], 'v3.18.1')
+    forward = refused(b, NEW)
+    point(b['runtime'], NEW)
+    back = refused(b, 'v3.18.1')
+    assert snapshot(b) == before and os.readlink(b['runtime'] / 'current') == NEW  # nothing touched
+    finish = shlex.join([sys.executable, str(b['runtime'] / 'v3.18.1' / 'scripts' / 'memory_runtime.py'),
+                         'run', '--profile', str(b['profile'])])
+    for message in (forward, back):
+        assert f'1 {path} item(s)' in message and 'begun by v3.18.0/v3.18.1' in message and finish in message
+        assert 'keeps working and stays selected' in message and 'Jo' not in message  # counts, no content
+    # The worker of this version refuses the same work with the same check, and recall works.
+    start = command([sys.executable, str(b['runtime'] / NEW / 'scripts' / 'memory_runtime.py'), 'run',
+                     '--profile', str(b['profile'])], b['home'])
+    assert start.returncode == 3 and finish in start.stderr and snapshot(b) == before
+    assert b['memory'].search('delivery Jo') is not None
+    ran = command(shlex.split(re.search(r'ordinary run: (.+?) — then select again', back).group(1)), b['home'])
+    assert ran.returncode in {0, 2}, ran.stderr
+    if not finishable:  # v3.18.1 cannot retry its failed organization event: the switch stays refused
+        assert 'staged' in refused(b, 'v3.18.1') and os.readlink(b['runtime'] / 'current') == NEW
+        return
+    assert select(b, 'v3.18.1', check_only=True)['state'] == 'switch_allowed'
+    assert os.readlink(b['runtime'] / 'current') == NEW
+    point(b['runtime'], 'v3.18.1')
+    assert select(b, NEW)['state'] == 'selected'
     if path == 'capture':
-        assert chapters(memory) == ['Jo']
+        assert chapters(b['memory']) == ['Jo']  # finished once by v3.18.1, not repeated
     else:
-        for _ in range(3):
-            account_reconciliation.process_once(memory, b['inbox'], b['state'], client([]), b['context'],
-                                                model_policy='fixture')
-        assert account_reconciliation.process_once(memory, b['inbox'], b['state'], client([]), b['context'],
-                                                   model_policy='fixture')['state'] == 'idle'
-        row = memory._read_chapter(b['target'])
-        assert row['revision'] == 2 and row['support_status'] == 'current'  # reconciled once
-        assert chapters(memory).count('Delivery account') == 1
+        assert b['memory']._read_chapter(b['target'])['revision'] == 2
 
 
-FORWARD = [(path, point, action)
-           for path, points in (('capture', ['prepared', 'dispatch_unresolved', 'answered', 'staged',
-                                             'committed_not_advanced']),
-                                ('organization', ['prepared', 'dispatch_unresolved', 'answered', 'staged',
-                                                  'committed_not_advanced']))
-           for point in points
-           for action in ('finish', 'settle')
-           if action == 'settle' or (path, point) in {
-               ('capture', 'prepared'), ('capture', 'answered'), ('capture', 'staged'),
-               ('capture', 'committed_not_advanced'), ('organization', 'prepared'),
-               ('organization', 'answered'), ('organization', 'committed_not_advanced')}]
-
-
-@pytest.mark.parametrize('path,point,action', FORWARD)
-def test_work_begun_on_v3_18_1_is_refused_with_a_way_out_that_works(runtime, setup, tmp_path, path, point, action):  # noqa: F811
-    b = body(tmp_path, setup, path)
-    leave(runtime, b, path, point)
-    new = runtime / NEW / 'scripts' / 'memory_runtime.py'
-    before = chapters(b['memory'])
-    refused = command([sys.executable, str(new), 'run', '--profile', str(b['profile'])], b['home'])
-    assert refused.returncode == 3, refused.stderr
-    report = json.loads(refused.stdout)
-    [item] = report['items']
-    assert (report['state'], item['path'], item['state'], item['begun_here']) == ('refused', path, point, False)
-    assert report['message'] in refused.stderr and 'outcome=refused_unfinished_work_of_another_version' in refused.stderr
-    # The refusal changed nothing, and canonical memory stays readable (recall is untouched).
-    assert chapters(b['memory']) == before and b['memory'].search('delivery Jo') is not None
-    offered = {e['action']: e for e in item['exits']}
-    assert set(offered) == ({'finish', 'settle'} if action == 'finish' or (path, point) in {
-        ('capture', 'prepared'), ('capture', 'answered'), ('capture', 'staged'), ('capture', 'committed_not_advanced'),
-        ('organization', 'prepared'), ('organization', 'answered'), ('organization', 'committed_not_advanced')}
-        else {'settle'})
-    if point == 'dispatch_unresolved':
-        assert 'may have been billed' in offered['settle']['note']
-    way_out = command(shlex.split(offered[action]['command']), b['home'])
-    assert way_out.returncode in {0, 2}, way_out.stderr  # the old worker's run may end pending (index)
-    if action == 'settle':
-        receipt = json.loads(way_out.stdout)
-        assert receipt['state'] == 'settled' and receipt['settled'][0]['state'] == point
-        assert receipt['settled'][0]['memory_written'] is False
-        if point == 'dispatch_unresolved':
-            assert receipt['settled'][0]['second_paid_request_possible'] and receipt['settled'][0]['unresolved_requests']
-    clear = command([sys.executable, str(new), 'pending', '--profile', str(b['profile'])], b['home'])
-    assert clear.returncode == 0 and json.loads(clear.stdout)['state'] == 'clear', clear.stdout
-    new_version_works(b, path)
-
-
-def test_the_install_check_refuses_the_switch_with_the_same_way_out(runtime, setup, tmp_path, monkeypatch):  # noqa: F811
-    """dmk_release select --worker-profile runs the check before switching to this version."""
-    b = body(tmp_path, setup, 'organization')
-    leave(runtime, b, 'organization', 'staged')
-    monkeypatch.setenv('HOME', str(b['home']))
-    (runtime / 'current').unlink()
-    os.symlink('v3.18.1', runtime / 'current')  # before the switch: v3.18.1 is selected
-    try:
-        with pytest.raises(dmk_release.ReleaseError, match='organization work at sequence 1 is staged') as refused:
-            dmk_release.switch_check(runtime.parent, NEW, [b['profile']])
-        settle = next(part for part in str(refused.value).split('Way out: ')[1].split(' OR ') if ' settle ' in part)
-        assert command(shlex.split(settle), b['home']).returncode == 0
-        dmk_release.switch_check(runtime.parent, NEW, [b['profile']])  # clear: the switch may proceed
-    finally:
-        (runtime / 'current').unlink()
-        os.symlink(NEW, runtime / 'current')
-    new_version_works(b, 'organization')
-
-
-@pytest.mark.parametrize('path', ['capture', 'organization'])
-@pytest.mark.parametrize('action', ['finish', 'settle'])
-def test_rolling_back_to_v3_18_1_with_work_begun_on_this_version(runtime, setup, tmp_path, monkeypatch, path, action):  # noqa: F811
-    """Work this version began is not resumed by v3.18.1. Run directly, v3.18.1 refuses it in
-    its own binding check: nothing is written, and the job is kept. The switch back is refused
-    with this version's way out. After that, v3.18.1 works with no loss and no duplicate."""
-    b = body(tmp_path, setup, path)
-    if path == 'capture':
+def test_unknown_pending_work_refuses(body):
+    b = body
+    with pytest.raises(RuntimeError):
         def stop(at):
             if at == 'before_stage':
                 raise RuntimeError('interrupted')
-        with pytest.raises(RuntimeError):
-            portable_producer.process_once(b['memory'], b['inbox'], b['state'], b['propose'], b['context'], _fault=stop)
-        job = b['state'] / 'batch-1.json'
-    else:
-        from memory_models import Models
-        value = json.loads(b['profile'].read_text())  # the worker's own model policy
-        policy = Models(value['generation'], value['review'], value['source_scope']).policy
-        assert account_reconciliation.process_once(b['memory'], b['inbox'], b['state'], client([]), b['context'],
-            model_policy=policy, source_budget_bytes=1)['reason_code'] == 'source_context_budget_exceeded'
-        job = b['state'] / 'organization-1.json'
-    retained, before = job.read_text(), chapters(b['memory'])
-    old = runtime / 'v3.18.1' / 'scripts' / 'memory_runtime.py'
-    direct = command([sys.executable, str(old), 'run', '--profile', str(b['profile'])], b['home'])
-    assert json.loads(direct.stdout)['phases'][path]['reason_code'] == 'phase_failed', direct.stdout
-    assert chapters(b['memory']) == before and job.read_text() == retained
-    if path == 'organization':
-        assert b['memory']._read_chapter(b['target'])['revision'] == 1
-    monkeypatch.setenv('HOME', str(b['home']))
-    with pytest.raises(dmk_release.ReleaseError, match='will not switch away') as refused:
-        dmk_release.switch_check(runtime.parent, 'v3.18.1', [b['profile']])
-    way_out = next(part for part in str(refused.value).split('Way out: ')[1].split(' OR ')
-                   if (' run ' in part) == (action == 'finish'))
-    assert command(shlex.split(way_out), b['home']).returncode in {0, 2}
-    dmk_release.switch_check(runtime.parent, 'v3.18.1', [b['profile']])
-    after = command([sys.executable, str(old), 'run', '--profile', str(b['profile'])], b['home'])
-    phases = json.loads(after.stdout)['phases']
-    assert phases['capture']['state'] in {'idle', 'complete'} and phases['organization']['state'] in {'idle', 'complete'}, after.stdout
-    if path == 'capture':
-        assert chapters(b['memory']) == ['Jo']
-    else:
-        assert b['memory']._read_chapter(b['target'])['revision'] == 2
-        assert chapters(b['memory']).count('Delivery account') == 1
+        portable_producer.process_once(b['memory'], b['inbox'], b['state'], b['propose'], b['context'], _fault=stop)
+    job = json.loads((b['state'] / 'batch-1.json').read_text())
+    checkpoint(b['state'] / 'batch-1.json', dict(job, code_hash='f' * 64))  # a producer this check does not know
+    point(b['runtime'], NEW)
+    message = refused(b, 'v3.18.1')
+    assert 'begun by an unknown version' in message and 'Nothing installed here can finish the unknown work' in message
+
+
+def test_a_state_directory_of_another_pool_refuses(body, tmp_path):
+    b = body
+    assert portable_producer.process_once(b['memory'], b['inbox'], b['state'], b['propose'], b['context'])['state'] == 'complete'
+    other = tmp_path / 'other.db'
+    shutil.copy(b['memory'].DB_PATH, other)
+    value = json.loads(b['profile'].read_text())
+    checkpoint(b['profile'], dict(value, database=str(other)))
+    point(b['runtime'], NEW)
+    assert 'another pool' in refused(b, 'v3.18.1')
+
+
+def test_at_rest_the_switch_and_the_way_back_pass_before_and_after_a_complete_write(body):
+    b = body
+    point(b['runtime'], 'v3.18.1')
+    assert select(b, NEW)['state'] == 'selected'
+    assert select(b, 'v3.18.1')['state'] == 'selected'
+    assert select(b, NEW)['state'] == 'selected'
+    result = portable_producer.process_once(b['memory'], b['inbox'], b['state'], b['propose'], b['context'])
+    assert result['state'] == 'complete' and chapters(b['memory']) == ['Jo']
+    b['memory'], b['inbox'], b['state'], b['context'], _, b['target'] = prepare(b['setup'])
+    assert account_reconciliation.process_once(b['memory'], b['inbox'], b['state'], client([]), b['context'],
+                                               model_policy='fixture')['state'] == 'complete'
+    assert select(b, 'v3.18.1', check_only=True)['state'] == 'switch_allowed'
+    assert select(b, 'v3.18.1')['state'] == 'selected'
+    assert select(b, NEW)['state'] == 'selected'

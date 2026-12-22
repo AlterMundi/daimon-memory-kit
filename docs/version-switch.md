@@ -1,87 +1,67 @@
-# Switching DMK versions with unfinished worker work
+# Changing DMK versions only at rest
 
-A DMK version resumes only the capture and organization work that it began itself. A capture
-job carries its producer code hash, and an organization job carries its writer. Work that
-another version began is not carried forward. The worker does not start, and it prints the way
-out. Every refused state has a way out that the daimon can run alone.
+Work is finished by the version that began it, and versions change only at rest.
 
 ## The check
 
-```
-python3 runtime/<tag>/scripts/memory_runtime.py pending --profile <worker profile>
-```
+`dmk_release.py select <tag>` checks every configured worker before it points `runtime/current`
+at the tag, in both directions. `--check` checks without switching.
 
-It prints a JSON report and exits 0 when clear, or 3 when refused. The refusal message also goes
-to stderr. The check only reads: the database is opened read-only, and canonical memory and
-recall are not touched.
+Worker profiles are found in the user's systemd units: any `ExecStart` that runs this root's
+`memory_runtime.py run --profile <path>`. `--worker-profile` adds more. The check is the newer
+side's `memory_runtime.py pending --profile <path>` (scripts/version_switch.py), so a switch back
+to a version without the check is checked too.
 
-The same check runs in three places:
+It only reads. Database and inbox are opened read-only, nothing is changed, and recall keeps
+working.
 
-- **Worker start.** `memory_runtime.py run` refuses with exit 3, the report and the message.
-  The journal line says `outcome=refused_unfinished_work_of_another_version`. Nothing else runs,
-  and recall keeps working.
-- **Switching.** `dmk_release.py select <tag> --worker-profile <profile>` runs the check before
-  it points `runtime/current` at the tag. It uses the target's check, or the outgoing version's
-  check with `--leaving` when the target predates the check (a switch back to v3.18.1). The
-  option is repeatable, for each worker on the install.
-- **By hand**, with `pending`. Add `--leaving` before switching away from this version.
+Select refuses when:
 
-## States and their way out
+- a capture batch or organization job is unfinished (begun, staged, or committed with its local
+  cursor not moved);
+- pending work has an unknown shape;
+- the inbox, the cursors and the pool do not match each other;
+- a configured profile is missing.
 
-The check looks at the next capture batch and the next organization job of the worker's state
-directory, and at their ledger events:
+The refusal gives counts and states, never content. It names the version that began the work and
+that version's ordinary run, `<python> runtime/<tag>/scripts/memory_runtime.py run --profile
+<profile>`. Run it, then select again. If nothing installed can finish the work, or that run
+cannot, the current version keeps working and stays selected.
 
-| State | Meaning | Finish with the beginning version | Settle with this version |
-|---|---|---|---|
-| prepared | job saved, nothing answered | capture, organization | closed as abandoned |
-| dispatch_unresolved | a request's outcome is unknown | none: that version stops for a human | closed as abandoned; it may have been billed |
-| answered | the model answered, nothing staged | capture, organization | closed as abandoned; the answer is not reused |
-| staged | ledger event staged or failed | capture only (v3.18.1 cannot retry a failed organization event) | event closed as omitted; nothing written |
-| committed_not_advanced | the ledger committed, the local cursor did not move | capture, organization | local bookkeeping only; nothing written again |
+An unfinished source window is cursor state that both versions read, not pending work.
 
-**Finish** runs the beginning version's ordinary worker once:
-`runtime/previous/scripts/memory_runtime.py run --profile …` after a switch, or this version's own
-`run` when leaving it. Run the check again afterwards. A worker run may begin new work, which the
-check then reports again.
+At start, the worker runs the same check. It refuses, with exit 3 and the same message, work that
+another version began.
 
-**Settle** runs `runtime/<this tag>/scripts/memory_runtime.py settle --profile … --reason …`
-(`--leaving` before a switch back):
+## Recognized versions
 
-- Uncommitted work is closed as abandoned. The job and its dispatch records are moved under
-  `<state dir>/settled/<time>/`, with `receipt.json`.
-- A staged event is closed as omitted. The capture source keeps its cursor, so it is evaluated
-  again by this version under a new ledger identity (`supersedes`). An organization account
-  stays in the reconciliation plan.
-- Settle never writes a chapter. Its receipt says `second_paid_request_possible` when the closed
-  work had sent requests: a new evaluation sends new ones. It lists any request whose outcome is
-  unknown, which may already have been billed.
+The check recognizes:
 
-The printed commands are complete and quoted. A daimon runs one of them as printed, then the
-check again.
+- this version's jobs, by producer code hash and organization writer;
+- v3.18.0 and v3.18.1 jobs, which share the producer code hash and the organization job shape.
 
-## Switching back
+**Anything else is refused as unknown**, including capture work of versions before v3.18.0.
+Earlier organization jobs have v3.18's shape and are attributed to it. If v3.18.1's run cannot
+finish them, it refuses them itself and changes nothing.
 
-Work begun on this version is not resumed by v3.18.1. Run directly, v3.18.1 refuses it in its
-own binding check (producer code hash, organization policy). The phase reports `phase_failed`,
-nothing is written, and the job is kept. `dmk_release.py select v3.18.1 --worker-profile …`
-refuses the switch with this version's way out:
+Work no version can finish has no repair yet (#150): the switch stays refused.
 
-- finish: this version's `run`;
-- settle: this version's `settle --leaving`.
+## Install order
 
-A staged capture batch can only be finished this way. Settling it would close a ledger identity
-that v3.18.1 would rebuild and stop on.
+1. Stop the automatic writers, and confirm zero pending at that moment
+   (`select <new> --check`, using the new release's `dmk_release.py`; an older one has no check).
+2. Switch: `select <new>`.
+3. Make one complete test write: one worker run on the new version, with its capture phase
+   `complete`, then `memory_runtime.py pending` clear.
+4. Check that the way back still passes: `select <previous> --check`.
+5. Resume the writers.
 
-## What the tests cover
+Steps 3 and 4 catch a defective new version that would leave its own work half done and block the
+way back, while the writers are still stopped.
 
-tests/test_version_switch.py covers each refused state of both writers end to end:
+If step 2 refuses, run the printed command and select again, or stay on the previous version. If
+step 3 or 4 fails, keep the writers stopped.
 
-1. v3.18.1 release code leaves the state.
-2. This version refuses it.
-3. The printed command is run as printed.
-4. The check passes.
-5. This version works, with one copy of the memory and no loss.
-
-It also covers the install check and the switch back in both directions. Provider transports are
-a fixture, so no network request is possible. tests/test_interruption_points.py covers every
-interruption point for work begun on this version.
+Daimons that update by themselves get steps 1 and 2 from `select`. Each body counts its own
+pending work. If its provider is unavailable, the switch is refused and the daimon stays on its
+working version.

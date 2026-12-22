@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -350,44 +351,64 @@ def _point(runtime: Path, name: str, tag: str) -> None:
     os.replace(staged, runtime / name)
 
 
-def switch_check(root: Path, tag: str, profiles: list[Path]) -> None:
-    """Refuse a switch while a worker has unfinished work the other version cannot resume.
+def worker_profiles(root: Path) -> list[Path]:
+    """The worker profiles configured for this install: every user unit whose ExecStart runs
+    this root's `memory_runtime.py run --profile <path>`."""
+    units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+    found = []
+    for unit in sorted(units.glob("*.service")) if units.is_dir() else []:
+        for line in unit.read_text(errors="replace").splitlines():
+            if not line.strip().startswith("ExecStart"):
+                continue
+            words = shlex.split(line.split("=", 1)[1].lstrip("-@:+!"))
+            runtime = next((w for w in words if w.endswith("memory_runtime.py")), None)
+            if (runtime and Path(runtime).is_relative_to(root) and "run" in words
+                    and "--profile" in words[:-1]):
+                found.append(Path(words[words.index("--profile") + 1]))
+    return list(dict.fromkeys(found))
 
-    The check is the newer side's `memory_runtime.py pending` (scripts/version_switch.py): the
-    target's when it has one, otherwise the outgoing version's with --leaving (a switch back to
-    a version that predates the check). It only reads. Its refusal names the exact way out.
+
+def switch_check(root: Path, tag: str, profiles: list[Path]) -> None:
+    """Versions change only at rest: refuse while a worker has unfinished writer work.
+
+    The check is the newer side's read-only `memory_runtime.py pending`
+    (scripts/version_switch.py): the target's when it has one, else the outgoing version's,
+    so a switch back to a version without the check is checked too. The refusal says what is
+    pending, which version finishes it, and that version's ordinary run.
     """
     runtime = root / "runtime"
     before = selected(root)
-    target = runtime / tag / "scripts"
-    if (target / "version_switch.py").is_file():
-        scripts, extra = target, []
-    elif before and (runtime / before / "scripts" / "version_switch.py").is_file():
-        scripts, extra = runtime / before / "scripts", ["--leaving"]
-    else:
-        return
+    sides = [runtime / tag / "scripts", *([runtime / before / "scripts"] if before else [])]
+    scripts = next((s for s in sides if (s / "version_switch.py").is_file()), None)
+    if scripts is None:
+        return  # neither version has the check (both predate it)
     for profile in profiles:
+        if not Path(profile).is_file():
+            raise ReleaseError(f"not switching to {tag}: configured worker profile {profile} is missing")
         result = subprocess.run([sys.executable, str(scripts / "memory_runtime.py"), "pending",
-                                 "--profile", str(Path(profile).resolve()), *extra],
+                                 "--profile", str(Path(profile).resolve())],
                                 capture_output=True, text=True)
         if result.returncode != 0:
             report = result.stderr.strip() or result.stdout.strip()
             raise ReleaseError(f"not switching to {tag}: {report}")
 
 
-def select(tag: str, root: Path, worker_profiles: list[Path] | None = None) -> dict:
+def select(tag: str, root: Path, worker_profiles_: list[Path] | None = None, check_only: bool = False) -> dict:
     """Point runtime/current at a verified installed tag.
 
     The tag it replaces stays reachable as runtime/previous, so going back is
-    one more select. Nothing else is written, and no unit is touched. With
-    worker profiles, a switch with unfinished worker work is refused first.
+    one more select. Nothing else is written, and no unit is touched. Every
+    configured worker (worker_profiles, plus any given) must be at rest first.
     """
     check_tag(tag)
     runtime = root / "runtime"
     verified = verify_tree(runtime / tag, tag)
     before = selected(root)
-    if before != tag and worker_profiles:
-        switch_check(root, tag, worker_profiles)
+    profiles = list(dict.fromkeys([*worker_profiles(root), *(worker_profiles_ or [])]))
+    if before != tag:
+        switch_check(root, tag, profiles)
+    if check_only:
+        return {**verified, "state": "switch_allowed", "current": before, "worker_profiles": [str(p) for p in profiles]}
     if before == tag:
         return {**verified, "state": "already_selected", "previous": selected(root, PREVIOUS)}
     if before is not None:
@@ -429,8 +450,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("tag")
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     p.add_argument("--worker-profile", type=Path, action="append", default=[],
-                   help="refuse while this worker has work the other version cannot resume "
-                        "(repeatable)")
+                   help="also check this worker profile (configured units are found automatically)")
+    p.add_argument("--check", action="store_true", help="only run the at-rest check; do not switch")
 
     args = parser.parse_args(argv)
     try:
@@ -446,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify":
             result = verify_tree(args.root.expanduser() / "runtime" / args.tag, args.tag)
         else:
-            result = select(args.tag, args.root.expanduser(), args.worker_profile)
+            result = select(args.tag, args.root.expanduser(), args.worker_profile, args.check)
     except (ReleaseError, OSError, subprocess.CalledProcessError, tarfile.TarError,
             json.JSONDecodeError) as exc:
         print(f"dmk_release: {exc}", file=sys.stderr)

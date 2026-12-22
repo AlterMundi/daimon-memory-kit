@@ -2,13 +2,11 @@
 
 Loaded through PYTHONPATH only by those subprocesses. It replaces the two provider transports
 (text_memory_provider.dispatch, codex_memory_provider.dispatch) when DMK imports them, so no
-network request is possible. DMK_TEST_UNRESOLVED names a request phase whose dispatch stays
-unresolved: a started receipt is retained and the transport fails, as a lost connection would.
+network request is possible.
 """
 import importlib.abc
 import importlib.machinery
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -37,12 +35,8 @@ def _dispatch(request_path, root, *args, **kwargs):
     request = json.loads(request_path.read_text())
     receipts = root / 'dispatches'
     receipts.mkdir(exist_ok=True)
-    receipt = dict(request_sha256=request_path.stem, state='started')
-    if request.get('phase', 'capture') == os.environ.get('DMK_TEST_UNRESOLVED'):
-        (receipts / request_path.name).write_text(json.dumps(receipt))
-        raise ConnectionError('fixture: connection lost after the request was sent')
-    receipt.update(state='completed', content=json.dumps(_answer(request)), finish_reason='stop',
-                   tool_calls_observed=[])
+    receipt = dict(request_sha256=request_path.stem, state='completed', content=json.dumps(_answer(request)),
+                   finish_reason='stop', tool_calls_observed=[])
     (receipts / request_path.name).write_text(json.dumps(receipt))
 
 
