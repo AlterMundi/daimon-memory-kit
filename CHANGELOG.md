@@ -7,7 +7,9 @@
   reassigns the workspace root), a base alone means that base's
   `library.db`, and every pool variable is set to that one pool so every
   script uses it. A database or vault without a base, two bases or two
-  databases are refused before anything runs. A caller that names no pool
+  databases are refused before anything runs. The workspace root itself is
+  made absolute on entry and again after the `.env` is read, so a relative
+  root is applied once, not at every step. A caller that names no pool
   gets the workspace pool as before. Before this, a write handed pool A's
   database could land in pool B. `embed_clear.py` and `embed_verify.py` now
   resolve the canonical base like the writer does. Covered with real pools

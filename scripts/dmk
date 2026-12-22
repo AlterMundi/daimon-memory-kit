@@ -10,6 +10,17 @@ if [ -z "${HMK_WORKSPACE_ROOT:-}" ]; then
     SCRIPT_REAL="$(readlink -f "${BASH_SOURCE[0]}")"
     HMK_WORKSPACE_ROOT="$(cd "$(dirname "$SCRIPT_REAL")/.." && pwd)"
 fi
+
+# Every path below is anchored to the workspace root, and the scripts run from
+# it, so the root itself must be absolute before anything is joined to it: a
+# relative root would be applied again at each step.
+absolute_dir() {
+    (CDPATH='' cd -- "$1" 2>/dev/null && pwd -P)
+}
+if ! HMK_WORKSPACE_ROOT="$(absolute_dir "$HMK_WORKSPACE_ROOT")"; then
+    echo "dmk: the workspace root is not a directory" >&2
+    exit 2
+fi
 export HMK_WORKSPACE_ROOT
 
 # The pool is chosen once, on entry. A caller that names one (a database or a
@@ -27,6 +38,8 @@ anchored() {
     local val="${1%/}"
     case "$val" in
         /*) printf '%s' "$val" ;;
+        "~") printf '%s' "$HOME" ;;
+        "~/"*) printf '%s' "$HOME/${val#"~/"}" ;;
         *) printf '%s' "$ENTRY_ROOT/${val#./}" ;;
     esac
 }
@@ -72,6 +85,13 @@ if [ -f "$HMK_WORKSPACE_ROOT/.env" ]; then
     set +a
 fi
 
+# A root the .env assigned is anchored like any other path, to the workspace
+# the .env was read from.
+if ! HMK_WORKSPACE_ROOT="$(absolute_dir "$(anchored "$HMK_WORKSPACE_ROOT")")"; then
+    refuse "the workspace root named in .env is not a directory"
+fi
+export HMK_WORKSPACE_ROOT
+
 if [ -n "$CALLER_BASE" ]; then
     export HMK_WORKSPACE_ROOT="$ENTRY_ROOT"
     CALLER_DB="${CALLER_DB:-$CALLER_BASE/library.db}"
@@ -88,14 +108,17 @@ if [ -n "$CALLER_BASE" ]; then
     fi
 fi
 
-# Absolutize any relative HMK_* paths against workspace root.
-# Skip empty and already-absolute values.
+# Absolutize every relative path against the (absolute) workspace root, so no
+# script resolves one against its own working directory.
 for var in HMK_BASE_DIR HMK_DB_PATH HMK_VAULT_DIR HMK_ENV_FILE \
            HMK_HERMES_HOME HMK_AGENT_MEMORY_BASE HMK_SESSIONS_DIR \
-           HMK_DIALOGUE_HANDOFF_PATH; do
+           HMK_DIALOGUE_HANDOFF_PATH HERMES_DB_PATH AGENT_MEMORY_BASE \
+           HERMES_AGENT_MEMORY_BASE; do
     val="${!var:-}"
     case "$val" in
         ""|/*) ;;
+        "~") export "$var=$HOME" ;;
+        "~/"*) export "$var=$HOME/${val#"~/"}" ;;
         *) export "$var=$HMK_WORKSPACE_ROOT/${val#./}" ;;
     esac
 done

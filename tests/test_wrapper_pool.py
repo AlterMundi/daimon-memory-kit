@@ -199,3 +199,85 @@ exec '{sys.executable}' -B "$target" "$@"
     done = write([str(wrapper), "memoryctl.py"], clean_env(), "bound")
     assert done.returncode == 0, done.stderr
     assert rows(a) == ["bound"] and rows(b) == []
+
+
+def embedding_rows(pool: Path) -> int:
+    with sqlite3.connect(pool / "library.db") as db:
+        return db.execute("select count(*) from chapter_embeddings").fetchone()[0]
+
+
+def seed_embedding(pool: Path) -> None:
+    subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "memoryctl.py"), "add-text", "--shelf",
+         "episodes", "--title", "embedded", "--raw", "x", "--create-only"],
+        env=clean_env(**pool_env(pool)), check=True, capture_output=True)
+    with sqlite3.connect(pool / "library.db") as db:
+        (chapter,) = db.execute("select id from chapters where title='embedded'").fetchone()
+        db.execute(
+            "insert into chapter_embeddings(chapter_id, provider, model, input_text_hash,"
+            " dims, embedding_json, created_at, updated_at) values(?,?,?,?,?,?,?,?)",
+            (chapter, "fixture", "m", "h", 1, "[0.0]", 0, 0))
+
+
+@pytest.mark.parametrize("entry", ["dmk", "hmk"])
+@pytest.mark.parametrize("chosen", [
+    {"AGENT_MEMORY_BASE": "agent-memory"},
+    {"HMK_AGENT_MEMORY_BASE": "agent-memory"},
+    {"HMK_AGENT_MEMORY_BASE": "agent-memory", "HMK_DB_PATH": "agent-memory/library.db"},
+    {},
+])
+def test_a_relative_workspace_root_is_applied_once(tmp_path, entry, chosen):
+    """`HMK_WORKSPACE_ROOT=ws` from the launch directory means `<launch>/ws`.
+
+    A relative root that is joined again at each step ends in
+    `ws/ws/ws/agent-memory`: three real pools sit at those depths, and only
+    the first may be written, verified or cleared.
+    """
+    launch = tmp_path / "launch"
+    pools = [launch / "ws" / "agent-memory",
+             launch / "ws" / "ws" / "agent-memory",
+             launch / "ws" / "ws" / "ws" / "agent-memory"]
+    for pool in pools:
+        pool.mkdir(parents=True)
+        subprocess.run([sys.executable, "-B", str(SCRIPTS / "memoryctl.py"), "init"],
+                       env=clean_env(**pool_env(pool)), check=True, capture_output=True)
+        seed_embedding(pool)
+    if not chosen:
+        # No pool named by the caller: the workspace .env names it, relatively.
+        (launch / "ws" / ".env").write_text(
+            "HMK_WORKSPACE_ROOT=.\nHMK_AGENT_MEMORY_BASE=agent-memory\n"
+            "HMK_DB_PATH=./agent-memory/library.db\n")
+    env = clean_env(HMK_WORKSPACE_ROOT="ws", **chosen)
+    wrapper = str(SCRIPTS / entry)
+
+    def run(*words: str) -> subprocess.CompletedProcess:
+        return subprocess.run([wrapper, *words], env=env, cwd=launch,
+                              capture_output=True, text=True)
+
+    done = run("memoryctl.py", "add-text", "--shelf", "episodes", "--title", "once",
+               "--raw", "relative root", "--create-only")
+    assert done.returncode == 0, done.stderr
+    assert [sorted(rows(pool)) for pool in pools] == [
+        ["embedded", "once"], ["embedded"], ["embedded"]]
+
+    # Seed a second, distinguishable set only where it must not be looked for.
+    for pool in pools[1:]:
+        with sqlite3.connect(pool / "library.db") as db:
+            db.execute("update chapter_embeddings set model='elsewhere'")
+    seen = run("embed_verify.py", "--json")
+    assert seen.returncode == 0, seen.stderr
+    assert '"m"' in seen.stdout and "elsewhere" not in seen.stdout
+    for pool in pools[1:]:
+        with sqlite3.connect(pool / "library.db") as db:
+            db.execute("update chapter_embeddings set model='m'")
+
+    cleared = run("embed_clear.py", "--provider", "fixture", "--model", "m", "--confirm")
+    assert cleared.returncode == 0, cleared.stderr
+    assert [embedding_rows(pool) for pool in pools] == [0, 1, 1]
+
+
+def test_a_workspace_root_that_is_not_a_directory_is_refused(tmp_path):
+    done = write([str(SCRIPTS / "dmk"), "memoryctl.py"],
+                 clean_env(HMK_WORKSPACE_ROOT="nowhere", HMK_AGENT_MEMORY_BASE="agent-memory"),
+                 "lost")
+    assert done.returncode == 2 and "workspace root" in done.stderr
