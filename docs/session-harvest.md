@@ -297,12 +297,17 @@ declarations:
 Any contradiction holds the pair:
 - the entry is missing, unreadable or another being's;
 - the declared home differs from the pair;
-- two named entries declare the same home;
-- the conversation record is missing;
+- two named entries declare the same home (a declared home counts even if its
+  store cannot be read; an entry whose home cannot be read counts as its
+  pair's home);
+- the conversation record is missing, or its document `id` is not the home;
 - `arbiter` is true or not stated;
 - a flag does not say `new`, cannot be read, or the stores disagree.
 
-Only after the decision are the pair's sessions read. An open session
+Only after the decision are the pair's sessions read, and only the pair's
+conversation is ever decoded: `plan` and `collect` filter in the query, so
+another Topic's turns and deliveries in the same store never reach the
+decoder. An open session
 answers. Archived or opening sessions, none at all ("no session to answer
 yet") or two open ones mean nothing is asked tonight; the decision itself is
 unchanged. One question per conversation is outstanding at a time.

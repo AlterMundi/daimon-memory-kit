@@ -338,14 +338,16 @@ def entry_declaration(spec, name, being):
     try:
         entry = checked_entry(json.loads(path.read_text()))
         conversation = require(entry.get('conversation') or {}, dict, 'entry conversation')
+        # What the entry.json declares counts before anything else is read, so a store that
+        # cannot be read later never takes a declaration (and a contradiction) away.
+        declared['home'] = conversation.get('id') if isinstance(conversation.get('id'), str) else None
+        declared['flag_store'] = entry['flag_store'] if isinstance(entry.get('flag_store'), str) else None
+        if not spec.get('title') and isinstance(conversation.get('name'), str):
+            declared['title'] = conversation['name']
         owner = str(entry.get('being', ''))
         if owner.casefold() != being.casefold():
             declared['unreadable'] = f'entry belongs to {owner or "an unnamed being"}, not {being}'
             return declared
-        declared['home'] = conversation.get('id') if isinstance(conversation.get('id'), str) else None
-        if not spec.get('title') and isinstance(conversation.get('name'), str):
-            declared['title'] = conversation['name']
-        declared['flag_store'] = entry['flag_store'] if isinstance(entry.get('flag_store'), str) else None
         database = Path(entry['dir']) / 'core.sqlite'
         if not database.exists():
             declared['unreadable'] = f'no core store at {database}'
@@ -354,8 +356,8 @@ def entry_declaration(spec, name, being):
             with closing(open_core_readonly(database)) as con:
                 row = con.execute("SELECT body FROM docs WHERE kind='conversation' AND id=?",
                                   (declared['home'],)).fetchone()
-            if row:
-                record = require(json.loads(row[0]), dict, 'core conversation document')
+            record = require(json.loads(row[0]), dict, 'core conversation document') if row else None
+            if record is not None and record.get('id') == declared['home']:  # the core loads by body id
                 declared['record'] = True
                 declared['arbiter'] = record.get('arbiter') if isinstance(record.get('arbiter'), bool) else None
     except PathRejected:
@@ -389,11 +391,15 @@ def decide(profile, declared):
     stores = list(dict.fromkeys(stores + [d['flag_store'] for d in declared if d['flag_store']]))
     homes = {}
     for d in declared:
-        if d['home'] and not d['unreadable']:
-            homes.setdefault(d['home'], []).append(d['name'])
+        # Fail closed: every declared home counts, readable store or not; an entry whose home
+        # cannot be read at all counts as its pair's home, so it holds whatever it could touch.
+        homes.setdefault(d['home'] or d['pair'], []).append(d['name'])
     decisions, cache = {}, {}
     for d in declared:
-        if d['unreadable']:
+        if d['home'] and len(homes[d['home']]) > 1 and d['home'] == d['pair']:
+            reason = f"{len(homes[d['home']])} named entries declare the same home {d['home']} " \
+                     f"({', '.join(homes[d['home']])})"
+        elif d['unreadable']:
             reason = d['unreadable']
         elif d['home'] is None:
             reason = 'its entry.json declares no home conversation'
@@ -458,7 +464,8 @@ def core_entry_sessions(cfg, spec, name, notes):
         # The harvest's own questions (module `harvest` originals) are not work to harvest.
         asked = {oid for (oid,) in con.execute(
             "SELECT id FROM docs WHERE kind='original' AND json_extract(body, '$.author.kind')='module' "
-            "AND json_extract(body, '$.author.name')=?", (HARVEST_MODULE,))}
+            "AND json_extract(body, '$.author.name')=? AND json_extract(body, '$.conversation')=?",
+            (HARVEST_MODULE, pair))}
     turns, running = {}, set()
     for turn in docs.get('turn', []):
         state = require(turn.get('state') or {}, dict, 'core turn state')
@@ -1140,11 +1147,10 @@ def read_core_answer(profile, request):
                                                                  message=None):
             return dict(state='held', reason='the original is not the harvest routine returning internally to '
                                              'the requested conversation')
-        turns = []
-        for tid, tbody in con.execute("SELECT id, body FROM docs WHERE kind='turn'"):
-            turn = require(json.loads(tbody), dict, 'core turn')
-            if oid in (turn.get('originals') or []):
-                turns.append((tid, turn))
+        # Only what is linked to this question is decoded: the filter is in the query.
+        turns = [(tid, require(json.loads(tbody), dict, 'core turn')) for tid, tbody in con.execute(
+            "SELECT id, body FROM docs WHERE kind='turn' AND EXISTS "
+            "(SELECT 1 FROM json_each(body, '$.originals') WHERE value = ?)", (oid,))]
         if not turns:
             return dict(state='pending', reason='no turn has taken the question yet', linked_turns=0)
         states = [(turn.get('state') or {}) for _, turn in turns]
@@ -1166,13 +1172,11 @@ def read_core_answer(profile, request):
                         reason=f'the answering turn carried {len(carried)} originals, not only the harvest question')
         row = con.execute("SELECT body FROM docs WHERE kind='session' AND id=?", (turn.get('session'),)).fetchone()
         session = require(json.loads(row[0]), dict, 'core session') if row else {}
-        parts, elsewhere = [], 0
-        for (dbody,) in con.execute("SELECT body FROM docs WHERE kind='delivery'"):
-            delivery = require(json.loads(dbody), dict, 'core delivery')
-            if delivery.get('turn') == tid:
-                parts.append(delivery)
-            elif oid in (delivery.get('covers') or []):
-                elsewhere += 1
+        parts = [require(json.loads(dbody), dict, 'core delivery') for (dbody,) in con.execute(
+            "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') = ?", (tid,))]
+        (elsewhere,) = con.execute(
+            "SELECT COUNT(*) FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') IS NOT ? "
+            "AND EXISTS (SELECT 1 FROM json_each(body, '$.covers') WHERE value = ?)", (tid, oid)).fetchone()
     if session.get('conversation') != conversation:
         return dict(state='held', linked_turns=len(turns),
                     reason='the answering turn is not in the conversation the request asked')

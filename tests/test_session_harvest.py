@@ -1660,6 +1660,27 @@ def contradiction(core_profile, tmp_path, case):
         set_home(tmp_path, 'coreclaude', '100:2')
         put_conversation(tmp_path, dict(original, revision=0, harness=None, session=None), 'coreclaude')
         return lambda: set_home(tmp_path, 'coreclaude', '100:1')
+    if case.startswith('two-homes-store-'):  # SabioAstra on 8c85ad9: the sibling's store cannot be read
+        set_home(tmp_path, 'coreclaude', '100:2')
+        store = tmp_path / 'state' / 'daimon-coreclaude' / 'core' / 'core.sqlite'
+        saved = store.read_bytes()
+        if case == 'two-homes-store-missing':
+            store.unlink()
+        elif case == 'two-homes-store-empty':
+            store.unlink()
+            sqlite3.connect(store).close()
+        else:
+            store.write_bytes(b'not a database' * 100)
+        def lift():
+            store.write_bytes(saved)
+            set_home(tmp_path, 'coreclaude', '100:1')
+        return lift
+    if case == 'record-id-mismatch':  # stored under 100:2, but the document is 100:7
+        with closing(sqlite3.connect(core_store(core_profile))) as con:
+            con.execute("UPDATE docs SET body=? WHERE kind='conversation' AND id='100:2'",
+                        (json.dumps(dict(original, id='100:7')),))
+            con.commit()
+        return lambda: put_conversation(tmp_path, original)
     if case == 'record-missing':
         drop_conversation_record(tmp_path)
         return lambda: put_conversation(tmp_path, original)
@@ -1685,8 +1706,9 @@ def contradiction(core_profile, tmp_path, case):
     raise AssertionError(case)
 
 
-CONTRADICTIONS = ['unnamed', 'home-differs', 'two-homes', 'record-missing', 'arbiter-true', 'arbiter-unstated',
-                  'flag-old', 'flag-disagrees', 'flag-unreadable']
+CONTRADICTIONS = ['unnamed', 'home-differs', 'two-homes', 'two-homes-store-missing', 'two-homes-store-empty',
+                  'two-homes-store-unreadable', 'record-missing', 'record-id-mismatch', 'arbiter-true',
+                  'arbiter-unstated', 'flag-old', 'flag-disagrees', 'flag-unreadable']
 
 
 @pytest.mark.parametrize('case', CONTRADICTIONS)
@@ -1781,3 +1803,36 @@ def test_ingress_holds_while_another_request_is_outstanding_for_the_conversation
     cursors.write_text(json.dumps(state))
     with pytest.raises(harvest.IneligibleRequest, match='another pending request'):
         harvest.ingress_item(core_profile, asked['request_id'])
+
+
+@pytest.mark.parametrize('store', ['missing', 'empty', 'unreadable'])
+def test_an_unreadable_sibling_store_keeps_its_declared_home_in_the_count(core_profile, tmp_path, store):
+    """SabioAstra on 8c85ad9: unreadable evidence never removes a contradiction; both entries stay held."""
+    contradiction(core_profile, tmp_path, f'two-homes-store-{store}')
+    plan = harvest.plan(dict(core_profile, mode='dry-run'), now=NOW)
+    assert asked_titles(plan) == []
+    held = {s['source']: s['reason'] for s in plan['skipped'] if s['session_id'] is None}
+    held.update({n.split(':', 1)[0]: n for n in plan['notes']})
+    assert 'same home 100:2' in held['corecodex'] and 'coreclaude' in held
+
+
+def test_collect_and_plan_decode_only_the_named_pair(core_profile, tmp_path, monkeypatch):
+    """SabioAstra on 8c85ad9: another Topic's turn and delivery in the same store never reach the decoder."""
+    core_profile['inventory'][0]['entries'] = [e for e in core_profile['inventory'][0]['entries']
+                                               if e['conversation'] == '100:2']
+    marker = 'UNNAMED-TOPIC-MARKER-7f3a'
+    store = core_store(core_profile)
+    put_docs(store, ('conversation', dict(id='100:7', arbiter=False, revision=1)),
+             ('session', dict(id='100:7~1', conversation='100:7', harness='codex', state=dict(state='archived'))),
+             *answering_turn('o-other', marker, session='100:7~1', conversation='100:7'))
+    asked = codex_request(core_profile)
+    put_docs(store, harvest_original(asked['request_id']),
+             *answering_turn(f"o-{asked['request_id'][:12]}", ONE_PRACTICE.format('named only')))
+    decoded = []
+    real = harvest.json.loads
+    monkeypatch.setattr(harvest.json, 'loads', lambda text, *a, **k: (decoded.append(text), real(text, *a, **k))[1])
+    harvest.plan(dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run'), now=NOW)
+    found = harvest.collect_answer(core_profile, asked['request_id'])
+    monkeypatch.undo()
+    assert found['state'] == 'answered'
+    assert decoded and not any(marker in str(text) or '100:7~1' in str(text) for text in decoded)

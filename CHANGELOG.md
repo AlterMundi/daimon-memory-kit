@@ -107,6 +107,10 @@
     record, `arbiter` true or unstated, or a flag that does not say `new`
     holds the pair in `plan`, `ingress`, `collect` and `consolidate`.
   - "No session to answer yet" is a state after the decision.
+  - Unreadable evidence never removes a contradiction: a declared home counts
+    for the duplicate check even when its store cannot be read, and a record
+    counts only when its document `id` is the home. `plan` and `collect`
+    decode only the named pair's conversation, filtered in the query.
   - Consolidation validates one file list, one file at a time.
   - Follow-up (owned by Rewrite): the night report should count the being's
     existing entries that are not named. That needs a registry of a being's
