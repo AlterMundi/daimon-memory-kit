@@ -2,11 +2,14 @@
 
 Run by `dmk_release.py select` in both directions and by the worker at start
 (docs/version-switch.md). It opens database and inbox read-only and reports counts and states,
-no content. It recognizes this version's jobs and v3.18.0/v3.18.1 jobs; anything else is unknown.
+no content. It recognizes this version's jobs, v3.18.0/v3.18.1 capture jobs and legacy organization
+jobs (no recorded writer); anything else is of unknown origin and refused as incompatible.
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 import shlex
 import sqlite3
 import sys
@@ -19,19 +22,90 @@ from capturectl import digest
 
 SCHEMA = 'hmk.version-switch/v2'
 V3_18_CAPTURE = 'e5688c733b18b295ff49ad901b724a95f7ec9f60f3f74f3a4bb62a04e0a4b057'  # v3.18.0 and v3.18.1
-V3_18_ORGANIZATION = frozenset({'owner', 'policy', 'attempt', 'input', 'input_hash', 'state', 'generation',
+# Organization jobs from before this version recorded `writer`: legacy, origin not recorded.
+LEGACY_ORGANIZATION = frozenset({'owner', 'policy', 'attempt', 'input', 'input_hash', 'state', 'generation',
                                 'review', 'revisions', 'receipt', 'review_is_proof'})
 TERMINAL = ('applied', 'omitted')
 
 
-def _read(path):
-    return json.loads(path.read_text()) if path.is_file() else None
+JOB = re.compile(r'(batch|organization)-([0-9]+)\.json')
+ABSENT = object()
 
 
-def _ro(path):
-    con = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
-    con.row_factory = sqlite3.Row
-    return con
+class Unreadable(Exception):
+    """Something present could not be read: never the same as its absence."""
+
+
+def _present(path, what):
+    try:
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        raise Unreadable(f'the {what} could not be read') from None
+
+
+def _read(path, what):
+    """The parsed JSON of a file, or ABSENT only when the file provably does not exist."""
+    try:
+        text = Path(path).read_text()
+    except (FileNotFoundError, NotADirectoryError):
+        return ABSENT
+    except (OSError, UnicodeError):
+        raise Unreadable(f'the {what} could not be read') from None
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise Unreadable(f'the {what} is not valid JSON') from None
+
+
+def _listing(directory):
+    try:
+        return os.listdir(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        raise Unreadable('the state directory could not be listed') from None
+
+
+def _sides(path):
+    return tuple(_present(f'{path}{side}', 'database journal') for side in ('-wal', '-shm', '-journal'))
+
+
+def _query(path, what, read):
+    """Run read(connection) on a SQLite file without creating or changing any file.
+
+    The URI is built from the path (as scripts/memoryctl.py does), so '#', '?' and '%' stay part
+    of the name. At rest (no journal files) the file is opened immutable, since even a read-only
+    open of a WAL database creates its -wal and -shm; while its writers hold it open (-wal and
+    -shm present) it is read through them like any reader. Anything else, or a change during the
+    read, is reported as unreadable, not as absent.
+    """
+    path = Path(path).resolve()
+    try:
+        before = _sides(path)
+        if before == (False, False, False):
+            mode = 'mode=ro&immutable=1'
+        elif before == (True, True, False):
+            mode = 'mode=ro'
+        else:
+            raise Unreadable(f'the {what} is between writes')
+        identity = os.stat(path)
+        con = sqlite3.connect(path.as_uri() + '?' + mode, uri=True)
+        try:
+            con.row_factory = sqlite3.Row
+            con.execute('PRAGMA query_only=ON')
+            result = read(con)
+        finally:
+            con.close()
+        after = os.stat(path)
+        if _sides(path) != before or any(getattr(identity, f) != getattr(after, f)
+                                         for f in ('st_ino', 'st_size', 'st_mtime_ns')):
+            raise Unreadable(f'the {what} changed while it was read')
+        return result
+    except (sqlite3.Error, OSError):
+        raise Unreadable(f'the {what} could not be read') from None
 
 
 def _table(con, name):
@@ -45,63 +119,97 @@ def _version(path, job):
         return 'v3.18' if job.get('code_hash') == V3_18_CAPTURE else 'unknown'
     if job.get('writer') == account_reconciliation.writer():
         return 'this'
-    return 'v3.18' if 'writer' not in job and set(job) <= V3_18_ORGANIZATION else 'unknown'
+    return 'legacy' if 'writer' not in job and set(job) <= LEGACY_ORGANIZATION else 'unknown'
+
+
+def _owner(con):
+    if not _table(con, 'producer_owner'):
+        return None
+    row = con.execute('SELECT value FROM producer_owner').fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _ledger(con, stream, after):
+    if not (_table(con, 'capture_events') and _table(con, 'capture_streams')):
+        return 0, [], set()
+    row = con.execute('SELECT cursor FROM capture_streams WHERE stream_id=?', (stream,)).fetchone()
+    rows = con.execute('SELECT sequence,state FROM capture_events WHERE stream_id=?', (stream,)).fetchall()
+    return ((row[0] if row else 0), [(r[0], r[1]) for r in rows if r[0] > after],
+            {r[0] for r in rows if r[0] <= after and r[1] in TERMINAL})
 
 
 def pending(value):
-    """Unfinished capture and organization work of one worker profile, and mismatches."""
+    """Unfinished capture and organization work of one worker profile, and problems.
+
+    Only a proven absence counts as nothing: a file, cursor or job that is present but unreadable,
+    malformed or unexplained is reported, without its content. Detection only, never repair."""
+    try:
+        return _pending(value)
+    except Unreadable as error:
+        return [], [str(error)]
+
+
+def _pending(value):
     state_dir = Path(value['state_dir']).absolute()
     database = Path(value['database']).resolve()
     items, problems = [], []
-    work = any(state_dir.glob('batch-*.json')) or any(state_dir.glob('organization-*.json'))
-    if not database.is_file():
+    jobs = {'capture': {}, 'organization': {}}
+    for name in _listing(state_dir):
+        match = JOB.fullmatch(name)
+        if match:
+            path = 'capture' if match[1] == 'batch' else 'organization'
+            if match[2] != str(int(match[2])) or int(match[2]) == 0:
+                problems.append(f'a {path} job file is named outside any sequence')
+            jobs[path][int(match[2])] = state_dir / name
+    work = (any(jobs.values()) or problems or _present(state_dir / 'index.json', 'capture cursor')
+            or _present(state_dir / 'organization-index.json', 'organization cursor'))
+    if not _present(database, 'pool'):
         return items, ['the profile names no existing database for its recorded work'] if work else []
-    owner = None
-    if Path(value['inbox']).is_file():
-        inbox = _ro(value['inbox'])
-        try:
-            if _table(inbox, 'producer_owner'):
-                row = inbox.execute('SELECT value FROM producer_owner').fetchone()
-                owner = json.loads(row[0]) if row else None
-        finally:
-            inbox.close()
+    try:
+        owner = _query(value['inbox'], 'inbox', _owner) if _present(value['inbox'], 'inbox') else None
+    except ValueError:
+        raise Unreadable('the inbox producer is malformed') from None
     if owner is None:
         return items, ['the state directory has work but the inbox names no producer'] if work else []
-    if owner.get('database') != str(database) or owner.get('state_dir') != str(state_dir):
+    if not isinstance(owner, dict) or owner.get('database') != str(database) or owner.get('state_dir') != str(state_dir):
         return items, ['the inbox belongs to another pool or state directory than this profile names']
-    con = _ro(database)
-    try:
-        ledger = _table(con, 'capture_events')
-        for path, index_name, counter, stream in (
-                ('capture', 'index.json', 'sequence', 'portable:'),
-                ('organization', 'organization-index.json', 'after', 'organization:')):
-            index = _read(state_dir / index_name) or {'owner': owner, counter: 0}
-            if index.get('owner') != owner:
-                problems.append(f'the {path} cursor belongs to another pool or state directory')
-                continue
-            stream += digest(owner)
-            cursor = 0
-            events = []
-            if ledger:
-                row = con.execute('SELECT cursor FROM capture_streams WHERE stream_id=?', (stream,)).fetchone()
-                cursor = row[0] if row else 0
-                events = con.execute('SELECT sequence,state FROM capture_events WHERE stream_id=? AND sequence>?',
-                                     (stream, index[counter])).fetchall()
-            if cursor < index[counter]:
-                problems.append(f'the pool lacks {path} events that the state directory recorded')
-                continue
-            sequence = index[counter] + 1
-            job = _read(state_dir / (f'batch-{sequence}.json' if path == 'capture' else f'organization-{sequence}.json'))
-            if job is None and not events:
-                continue
-            if job is None or job.get('owner') != owner or any(e['sequence'] != sequence for e in events):
-                items.append(dict(path=path, sequence=sequence, state='unknown', version='unknown'))
-                continue
-            state = ('committed, local cursor not moved' if any(e['state'] in TERMINAL for e in events)
-                     else 'staged' if events else 'unfinished')
-            items.append(dict(path=path, sequence=sequence, state=state, version=_version(path, job)))
-    finally:
-        con.close()
+    for path, index_name, counter, stream in (
+            ('capture', 'index.json', 'sequence', 'portable:'),
+            ('organization', 'organization-index.json', 'after', 'organization:')):
+        index = _read(state_dir / index_name, f'{path} cursor')
+        if index is ABSENT:
+            index = {'owner': owner, counter: 0}
+        after = index.get(counter) if isinstance(index, dict) else None
+        if type(after) is not int or after < 0:
+            problems.append(f'the {path} cursor is malformed')
+            continue
+        if index.get('owner') != owner:
+            problems.append(f'the {path} cursor belongs to another pool or state directory')
+            continue
+        cursor, events, committed = _query(database, 'pool', lambda con: _ledger(con, stream + digest(owner), after))
+        if cursor < after:
+            problems.append(f'the pool lacks {path} events that the state directory recorded')
+            continue
+        sequence = after + 1
+        if any(n > sequence for n in jobs[path]):
+            problems.append(f'the state directory has unexplained {path} work beyond the next sequence')
+        if any(n != sequence for n, _ in events):
+            problems.append(f'the pool has {path} events beyond the next sequence')
+        for n in sorted(n for n in jobs[path] if n < sequence):
+            job = _read(jobs[path][n], f'{path} job')  # completed history: complete, or committed in the pool
+            if not (isinstance(job, dict) and job.get('owner') == owner
+                    and (job.get('state') == 'complete' or n in committed)):
+                problems.append(f'a {path} job at or before the cursor is neither complete nor committed')
+                break
+        job = _read(jobs[path][sequence], f'{path} job') if sequence in jobs[path] else ABSENT
+        if job is ABSENT and not events:
+            continue
+        if not isinstance(job, dict) or job.get('owner') != owner:
+            items.append(dict(path=path, sequence=sequence, state='unknown', version='unknown'))
+            continue
+        state = ('committed, local cursor not moved' if any(s in TERMINAL for _, s in events)
+                 else 'staged' if events else 'unfinished')
+        items.append(dict(path=path, sequence=sequence, state=state, version=_version(path, job)))
     return items, problems
 
 
@@ -119,7 +227,7 @@ def inspect(value, profile_path):
     for item in items:
         if item['version'] == 'this':
             scripts = here
-        elif item['version'] == 'v3.18':
+        elif item['version'] in ('v3.18', 'legacy'):
             scripts = next((runtime / t / 'scripts' for t in ('v3.18.1', 'v3.18.0')
                             if (runtime / t / 'scripts' / 'memory_runtime.py').is_file()), None)
         else:
@@ -129,17 +237,18 @@ def inspect(value, profile_path):
     if not items and not problems:
         return dict(schema=SCHEMA, state='clear', items=[], problems=[], message=None)
     counts = Counter((i['path'], i['state'], i['version']) for i in items)
-    lines = [f'{n} {path} item(s) {state}, begun by '
-             + ('this version' if version == 'this' else 'v3.18.0/v3.18.1' if version == 'v3.18' else 'an unknown version')
-             for (path, state, version), n in sorted(counts.items())]
+    origin = {'this': 'begun by this version', 'v3.18': 'begun by v3.18.0/v3.18.1',
+              'legacy': 'legacy (origin not recorded), finished by v3.18.1/v3.18.0 if its policy matches',
+              'unknown': 'of unknown origin, incompatible with this version'}
+    lines = [f'{n} {path} item(s) {state}, {origin[version]}' for (path, state, version), n in sorted(counts.items())]
     lines += problems
     commands = sorted({f for f in finishers if f})
     message = ('DMK changes version only at rest. Pending: ' + '; '.join(lines) + '.')
     if commands:
-        message += ' The version that began the work finishes it with its ordinary run: ' + ' ; '.join(commands) + \
-            ' — then select again.'
+        message += (' A compatible version finishes it with its ordinary run: ' + ' ; '.join(commands) +
+                    ' — that run may also begin new work from waiting input, so check again before selecting.')
     if problems or None in finishers:
-        message += (' Nothing installed here can finish ' + ('this state' if problems else 'the unknown work') +
+        message += (' Nothing installed here is known to finish ' + ('this state' if problems else 'the unknown work') +
                     '; the current version keeps working and stays selected.')
     elif commands:
         message += ' If that run cannot finish it, the current version keeps working and stays selected.'

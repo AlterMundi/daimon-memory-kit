@@ -17,9 +17,13 @@
   - Retries reuse the saved requests, organization application and capture decision.
 - **Versions change only at rest** (docs/version-switch.md). Work is finished by the version
   that began it. `dmk_release.py select` (`--check` to only check) runs a read-only check in
-  both directions for every worker profile found in the user's units. It refuses while work is
-  pending, when work has an unknown shape, and when pool and state directory do not match, and
-  names the version that finishes the work and that version's ordinary run. The worker refuses,
+  both directions for every worker profile, found from each user service's effective command as
+  the service manager reports it (refusing if that cannot be asked or a worker's profile cannot be
+  resolved). Only a proven absence counts as nothing: it refuses while work is pending, when a
+  job, cursor or file is present but unreadable, malformed or unexplained, and when pool and
+  state directory do not match. Database and inbox are opened read-only by escaped URI and
+  nothing is created. The refusal names a compatible finisher and its ordinary run, and claims
+  no origin it cannot know. The worker refuses,
   with the same check, to start on work another version began. Repair of work no version can
   finish is deferred (#150).
 - Tests remove only their own session's temporary tree.

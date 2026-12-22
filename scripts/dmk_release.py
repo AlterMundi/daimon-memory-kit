@@ -20,7 +20,6 @@ import io
 import json
 import os
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -351,20 +350,81 @@ def _point(runtime: Path, name: str, tag: str) -> None:
     os.replace(staged, runtime / name)
 
 
+# The user's service manager, asked over D-Bus for each unit's effective ExecStart (drop-ins
+# applied, specifiers expanded) as exact argv lists in JSON: no unit file or command line is
+# parsed here. Tests point this at a fixture.
+BUSCTL = ("busctl", "--user", "--json=short")
+SYSTEMD = ("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
+
+
+def _systemd(*call: str):
+    try:
+        result = subprocess.run([*BUSCTL, *call], capture_output=True, text=True, timeout=60)
+        if result.returncode == 0:
+            return json.loads(result.stdout)["data"]
+        reason = f"exit {result.returncode}"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        reason = type(error).__name__
+    raise ReleaseError(f"could not ask the user's service manager which workers are configured ({reason}); "
+                       "a worker that cannot be seen is not proof that none exists")
+
+
+def _unit_path(name: str) -> str:
+    return SYSTEMD[1] + "/unit/" + "".join(c if c.isascii() and c.isalnum() else f"_{ord(c):02x}" for c in name)
+
+
+def _worker_profile(root: Path, argv: list[str]) -> Path | str | None:
+    """The profile of a `<root>/.../memory_runtime.py run` command; a reason when it cannot be
+    resolved; None when the command is not a worker of this install."""
+    roots = {root.absolute(), root.resolve()}
+    for at, word in enumerate(argv):
+        if Path(word).name != "memory_runtime.py" or not any(
+                Path(p).is_relative_to(r) for p in (os.path.abspath(word), os.path.realpath(word)) for r in roots):
+            continue
+        rest = argv[at + 1:]
+        if "run" not in rest:
+            return None
+        values = [rest[i + 1] if w == "--profile" and i + 1 < len(rest) else w[len("--profile="):]
+                  for i, w in enumerate(rest) if w == "--profile" or w.startswith("--profile=")]
+        if len(values) != 1:
+            return "no single --profile"
+        value = values[0]
+        if "$" in value or not Path(value).is_absolute():
+            return "the profile is not an absolute path before the command runs"
+        try:
+            os.stat(value)
+        except FileNotFoundError:
+            return "the profile does not exist"
+        except OSError as error:
+            return f"the profile could not be read ({type(error).__name__})"
+        return Path(value)
+    return None
+
+
 def worker_profiles(root: Path) -> list[Path]:
-    """The worker profiles configured for this install: every user unit whose ExecStart runs
-    this root's `memory_runtime.py run --profile <path>`."""
-    units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+    """The worker profiles configured for this install: every user service whose effective
+    ExecStart runs this root's `memory_runtime.py run`. Refuses if the service manager cannot be
+    asked, or a worker's profile cannot be resolved: only a proven absence counts as none."""
+    if shutil.which(BUSCTL[0]) is None and shutil.which("systemctl") is None:
+        return []  # no systemd on this host, so no unit can run a worker
+    paths = {}
+    for unit in _systemd("call", *SYSTEMD, "org.freedesktop.systemd1.Manager",
+                         "ListUnitsByPatterns", "asas", "0", "1", "*.service")[0]:
+        paths.setdefault(unit[0], unit[6])
+    for unit_file, _ in _systemd("call", *SYSTEMD, "org.freedesktop.systemd1.Manager",
+                                 "ListUnitFilesByPatterns", "asas", "0", "1", "*.service")[0]:
+        name = Path(unit_file).name
+        if not name.endswith("@.service"):  # a template runs only as a loaded instance
+            paths.setdefault(name, _unit_path(name))
     found = []
-    for unit in sorted(units.glob("*.service")) if units.is_dir() else []:
-        for line in unit.read_text(errors="replace").splitlines():
-            if not line.strip().startswith("ExecStart"):
-                continue
-            words = shlex.split(line.split("=", 1)[1].lstrip("-@:+!"))
-            runtime = next((w for w in words if w.endswith("memory_runtime.py")), None)
-            if (runtime and Path(runtime).is_relative_to(root) and "run" in words
-                    and "--profile" in words[:-1]):
-                found.append(Path(words[words.index("--profile") + 1]))
+    for name, path in sorted(paths.items()):
+        for command in _systemd("get-property", SYSTEMD[0], path, "org.freedesktop.systemd1.Service", "ExecStart"):
+            profile = _worker_profile(root, command[1])
+            if isinstance(profile, str):
+                raise ReleaseError(f"worker unit {name} runs this install's memory_runtime.py but its profile "
+                                   f"cannot be resolved: {profile}; not switching")
+            if profile is not None:
+                found.append(profile)
     return list(dict.fromkeys(found))
 
 

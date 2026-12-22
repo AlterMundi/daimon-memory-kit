@@ -7,28 +7,45 @@ Work is finished by the version that began it, and versions change only at rest.
 `dmk_release.py select <tag>` checks every configured worker before it points `runtime/current`
 at the tag, in both directions. `--check` checks without switching.
 
-Worker profiles are found in the user's systemd units: any `ExecStart` that runs this root's
-`memory_runtime.py run --profile <path>`. `--worker-profile` adds more. The check is the newer
+Worker profiles are found by asking the user's service manager (`busctl --user`, systemd's own
+D-Bus interface) for every service's effective `ExecStart`: drop-ins applied, specifiers such as
+`%h` expanded, as exact argument lists. No unit file or command line is parsed. A service whose
+command runs this root's `memory_runtime.py run` is a worker; its profile is the value of
+`--profile <path>` or `--profile=<path>`. If the service manager cannot be asked, or a worker's
+profile cannot be resolved (missing, relative, an environment variable, unreadable), select
+refuses and says so: a worker that cannot be seen is not proof that none exists. Hosts without
+systemd have no units to ask. `--worker-profile` adds profiles; it never replaces discovery. The check is the newer
 side's `memory_runtime.py pending --profile <path>` (scripts/version_switch.py), so a switch back
 to a version without the check is checked too.
 
-It only reads. Database and inbox are opened read-only, nothing is changed, and recall keeps
-working.
+It only reads, and only a proven absence counts as nothing. Database and inbox are opened by URI
+built from the path, so `#`, `?`, `%` and spaces stay part of the name. At rest (no `-wal`) they
+are opened immutable, because even a read-only open of a WAL database creates `-wal` and `-shm`;
+while their writers hold them open they are read through those files like any reader. A file that
+is present but cannot be read, or changes during the read, refuses as unreadable. Nothing is
+created or changed, and recall keeps working.
 
 Select refuses when:
 
 - a capture batch or organization job is unfinished (begun, staged, or committed with its local
   cursor not moved);
-- pending work has an unknown shape;
+- pending work has an unknown shape: a job file holding anything but a recognized job (including
+  JSON `null`), or that cannot be read;
+- a cursor is malformed, a job lies beyond the next sequence (for example `batch-2.json` with no
+  cursor), or a job at or before the cursor is neither complete nor committed in the pool;
 - the inbox, the cursors and the pool do not match each other;
 - a configured profile is missing.
 
-The refusal gives counts and states, never content. It names the version that began the work and
-that version's ordinary run, `<python> runtime/<tag>/scripts/memory_runtime.py run --profile
-<profile>`. Run it, then select again. If nothing installed can finish the work, or that run
-cannot, the current version keeps working and stays selected.
+The refusal gives counts and states, never content. It says where the work comes from, when that
+is known, and the ordinary run of a compatible installed version, `<python>
+runtime/<tag>/scripts/memory_runtime.py run --profile <profile>`. Run it, then check again before
+selecting: that run may also begin new work from waiting input, and its whole-worker exit can be 2
+even when the job finished. If nothing installed is known to finish the work, or that run cannot,
+the current version keeps working and stays selected.
 
-An unfinished source window is cursor state that both versions read, not pending work.
+Completed history (jobs at or before the cursor, complete or committed), retained evidence
+(`-superseded-`, `-title-repair-`, `-dispatch-` and similar names) and frozen source windows
+(`source-group-after-N.json`) are not pending work.
 
 At start, the worker runs the same check. It refuses, with exit 3 and the same message, work that
 another version began.
@@ -38,11 +55,15 @@ another version began.
 The check recognizes:
 
 - this version's jobs, by producer code hash and organization writer;
-- v3.18.0 and v3.18.1 jobs, which share the producer code hash and the organization job shape.
+- v3.18.0 and v3.18.1 capture jobs, which share the producer code hash;
+- legacy organization jobs: those without a recorded writer. Their origin is not recorded (a
+  v3.17.0 job has the same shape), so the check does not name it. v3.18.1, or v3.18.0, is a
+  compatible finisher if the job's policy matches; if it does not, that version keeps the job and
+  the switch stays refused, though its ordinary run still captures waiting input. Prefer the
+  originating installation when it is known.
 
-**Anything else is refused as unknown**, including capture work of versions before v3.18.0.
-Earlier organization jobs have v3.18's shape and are attributed to it. If v3.18.1's run cannot
-finish them, it refuses them itself and changes nothing.
+**Anything else is refused as incompatible with this version**, without a claim about its origin
+version; this includes capture work of versions before v3.18.0.
 
 Work no version can finish has no repair yet (#150): the switch stays refused.
 
@@ -51,17 +72,21 @@ Work no version can finish has no repair yet (#150): the switch stays refused.
 1. Stop the automatic writers, and confirm zero pending at that moment
    (`select <new> --check`, using the new release's `dmk_release.py`; an older one has no check).
 2. Switch: `select <new>`.
-3. Make one complete test write: one worker run on the new version, with its capture phase
-   `complete`, then `memory_runtime.py pending` clear.
+3. Make one test write and verify the write itself, not the run's status: one worker run on the
+   new version, then its applied receipt in the pool, the record or revision that receipt names
+   and its attribution, then `memory_runtime.py pending` clear. The run can end with capture
+   `idle` after writing correctly (a later phase status overwrites it) and with exit 2, and a
+   completed batch can be omitted; an omitted batch is not the test write.
 4. Check that the way back still passes: `select <previous> --check`.
 5. Resume the writers.
 
 Steps 3 and 4 catch a defective new version that would leave its own work half done and block the
 way back, while the writers are still stopped.
 
-If step 2 refuses, run the printed command and select again, or stay on the previous version. If
+If step 2 refuses, run the printed command and check again, or stay on the previous version. If
 step 3 or 4 fails, keep the writers stopped.
 
-Daimons that update by themselves get steps 1 and 2 from `select`. Each body counts its own
+Daimons that update by themselves get the check of steps 1 and 2 from `select`; stopping the
+writers stays an operator step, never a side effect of `select`. Each body counts its own
 pending work. If its provider is unavailable, the switch is refused and the daimon stays on its
 working version.

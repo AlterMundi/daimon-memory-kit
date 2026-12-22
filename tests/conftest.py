@@ -6,6 +6,7 @@ mutations don't leak between cases.
 from __future__ import annotations
 
 import importlib.util as iu
+import json
 import os
 import sqlite3
 import sys
@@ -210,3 +211,19 @@ def pytest_sessionfinish(session, exitstatus):
         cleanup_session_tree(base)
     except OSError:
         pass
+
+
+@pytest.fixture
+def systemd_units(monkeypatch, tmp_path):
+    """Point dmk_release's worker discovery at a fixture service manager; returns a setter
+    taking {unit: [effective argv, ...]} (or unreachable=True)."""
+    import dmk_release
+    support = Path(__file__).with_name('version_switch_support')
+    config = tmp_path / 'systemd-units.json'
+    monkeypatch.setenv('FAKE_SYSTEMD', str(config))
+    monkeypatch.setattr(dmk_release, 'BUSCTL', (sys.executable, str(support / 'fake_busctl.py'), '--json=short'))
+
+    def units(value=None, unreachable=False):
+        config.write_text(json.dumps(dict(units=value or {}, unreachable=unreachable)))
+    units()
+    return units
