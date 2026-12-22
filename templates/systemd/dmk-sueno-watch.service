@@ -1,0 +1,15 @@
+[Unit]
+Description=DMK Sueño silence watcher: wake the sleep pipeline after the owner's human turns stop (model-free, reads only)
+Documentation=https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/sueno.md
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=10
+TimeoutStartSec=2min
+# Runs the selected DMK release (runtime/current): the watcher ships with DMK, no separate copy.
+# Reads the configured core and Gateway stores read-only; writes only its own state and wake records,
+# and starts dmk-harvest-sueno.service when the silence (or fallback) condition holds and no STOP is present.
+ExecStart=/usr/bin/python3 -B -I %h/.local/share/daimon-memory-kit/runtime/current/scripts/sueno_watch.py check --config %h/.config/daimon-memory-kit/sueno.json
+StandardOutput=append:%h/.local/state/dmk-sueno/sueno-watch.log
+StandardError=append:%h/.local/state/dmk-sueno/sueno-watch.log

@@ -1,5 +1,29 @@
 ## [Unreleased]
 
+- Sueño, the sleep component, ships with DMK (`scripts/sueno_watch.py`,
+  `scripts/harvest_sueno.py`, `templates/systemd/dmk-sueno-watch.{service,timer}`,
+  `templates/systemd/dmk-harvest-sueno.service`, `templates/sueno.json.example`,
+  docs/sueno.md). The units run the selected release (`runtime/current`); there
+  is no separate copy. Fixes from SabioAstra's first standalone review:
+  - The installed order (collect, then night) no longer closes the sleep
+    before the apply. An accepted answer keeps the sleep open for review, and
+    it ends `done` only after `collect --apply` performed and read back every
+    effect. The read-back requires exactly one record per item.
+  - STOP and the human's return are checked immediately before the
+    admission, the acceptance and the apply, and the watcher spends no wake
+    while STOP is present. A human's return keeps the pending work for the
+    next silence, and an interrupted canary is not spent.
+  - Every request has an outbox record written before each step (`planned`,
+    `admitting`, `journaled`, `accepting`, `ingested`, `applying`, `applied`).
+    Every run reconciles it with DMK, the engine-flag journal and the core.
+    Each interruption resumes or stops for review with its reason, and a
+    question is never sent again on a missing receipt alone. An admission
+    timeout, an interruption on either side of acceptance and an invalid
+    answer no longer leave a request untracked or fail on every retry.
+  - `check --dry-run` writes nothing (no wake record, no watcher state).
+  - The scratch rehearsals run in CI as tests (`tests/test_sueno.py`), with a
+    test per crash point.
+
 - `scripts/dmk` (and its `hmk` alias) fixes runtime, workspace and pool on
   entry and refuses what it used to interpret. Before this, a workspace `.env`
   could replace the pool its caller chose (a write handed pool A's database
