@@ -8,8 +8,8 @@
 #   workspace  HMK_WORKSPACE_ROOT, or the launcher's parent directory;
 #   pool       the caller's, or else the workspace .env's.
 # The workspace .env is read as data, one literal KEY=value per line. It is
-# never executed: nothing in it is expanded, and it cannot reach this
-# launcher's own variables. Workspace and pool paths must be absolute. A path
+# never executed: nothing in it is expanded, it cannot reach this launcher's
+# own variables, and it cannot choose the interpreter or how it starts. Workspace and pool paths must be absolute. A path
 # that is relative, starts with "~", or carries a shell expression or an
 # unrendered template marker is refused with exit 2 instead of being
 # interpreted: the same words must never mean another place from another
@@ -39,6 +39,13 @@ literal_path() {
     esac
 }
 
+# Interpreter: the caller's python3, fixed now, before the .env is read.
+PYTHON="$(command -v python3 || true)"
+case "$PYTHON" in
+    /*) ;;
+    *) refuse "no python3 on the caller's PATH" ;;
+esac
+
 # Workspace.
 WORKSPACE="${HMK_WORKSPACE_ROOT:-$(dirname "$SCRIPT_DIR")}"
 literal_path "the caller" HMK_WORKSPACE_ROOT "$WORKSPACE"
@@ -51,8 +58,9 @@ esac
 # The workspace .env, as data: two parallel lists, never shell variables.
 FILE_KEYS=()
 FILE_VALS=()
+FILE_BARE=()
 read_env_file() {
-    local line key val number=0
+    local line key val bare number=0
     while IFS= read -r line || [ -n "$line" ]; do
         number=$((number + 1))
         line="${line%$'\r'}"
@@ -65,6 +73,12 @@ read_env_file() {
         fi
         key="${BASH_REMATCH[2]}"
         val="${BASH_REMATCH[3]}"
+        # The file configures the application, not the process that runs it.
+        case "$key" in
+            PATH|HOME|IFS|ENV|BASH_ENV|SHELL|CDPATH|LD_*|DYLD_*|PYTHON*)
+                refuse ".env line $number: $key cannot be set from the workspace .env" ;;
+        esac
+        bare=1
         val="${val#"${val%%[![:space:]]*}"}"
         val="${val%"${val##*[![:space:]]}"}"
         case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
@@ -74,6 +88,7 @@ read_env_file() {
                 # matter to a caller that named its own.
                 if [[ "$val" =~ ^\'([^\']*)\'$ ]]; then
                     val="${BASH_REMATCH[1]}"
+                    bare=0
                 fi ;;
             *)
                 # Any other setting: one pair of matching quotes is removed,
@@ -84,6 +99,7 @@ read_env_file() {
         esac
         FILE_KEYS+=("$key")
         FILE_VALS+=("$val")
+        FILE_BARE+=("$bare")
     done < "$1"
 }
 if [ -f "$WORKSPACE/.env" ]; then
@@ -94,6 +110,7 @@ fi
 value_of() {
     local source="$1" var="$2" index
     VALUE=""
+    BARE=0
     if [ "$source" = caller ]; then
         VALUE="${!var:-}"
         return
@@ -102,8 +119,15 @@ value_of() {
         # The last assignment in the file wins, as it would in any reader.
         if [ "${FILE_KEYS[$index]}" = "$var" ]; then
             VALUE="${FILE_VALS[$index]}"
+            BARE="${FILE_BARE[$index]}"
         fi
     done
+    # An unquoted path with a blank or a "#" may be a path or a path and a
+    # comment. It is not guessed: write it in single quotes, or without them.
+    case "$BARE$VALUE" in
+        1*[[:space:]]*|1*"#"*)
+            refuse "$var in the workspace .env is ambiguous; put the path in single quotes: $VALUE" ;;
+    esac
 }
 
 # One pool from one source: sets POOL_DB, POOL_BASE and POOL_VAULT, all empty
@@ -158,32 +182,32 @@ if [ -z "$POOL_BASE" ]; then
     resolve_pool file "the workspace .env"
 fi
 
-# The child's environment, built here and nowhere else.
-SET=("HMK_WORKSPACE_ROOT=$WORKSPACE")
-UNSET=()
+# The child's environment, built here and nowhere else: one record per line of
+# intent, "NAME=value" to set and "-NAME" to remove.
+RECORDS=("HMK_WORKSPACE_ROOT=$WORKSPACE")
 for index in "${!FILE_KEYS[@]}"; do
     case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
         *" ${FILE_KEYS[$index]} "*) ;;
-        *) SET+=("${FILE_KEYS[$index]}=${FILE_VALS[$index]}") ;;
+        *) RECORDS+=("${FILE_KEYS[$index]}=${FILE_VALS[$index]}") ;;
     esac
 done
 if [ -n "$POOL_BASE" ]; then
     # Every script gets the same resolved pool, under every name it is read by.
     for var in $DB_VARS; do
-        SET+=("$var=$POOL_DB")
+        RECORDS+=("$var=$POOL_DB")
     done
     for var in $BASE_VARS; do
-        SET+=("$var=$POOL_BASE")
+        RECORDS+=("$var=$POOL_BASE")
     done
 else
     for var in $DB_VARS $BASE_VARS; do
-        UNSET+=(-u "$var")
+        RECORDS+=("-$var")
     done
 fi
 if [ -n "$POOL_VAULT" ]; then
-    SET+=("HMK_VAULT_DIR=$POOL_VAULT")
+    RECORDS+=("HMK_VAULT_DIR=$POOL_VAULT")
 else
-    UNSET+=(-u HMK_VAULT_DIR)
+    RECORDS+=("-HMK_VAULT_DIR")
 fi
 for var in $SIDE_VARS; do
     value_of file "$var"
@@ -195,8 +219,8 @@ for var in $SIDE_VARS; do
     [ -n "$VALUE" ] || continue
     literal_path "$who" "$var" "$VALUE"
     case "$VALUE" in
-        /*) SET+=("$var=$VALUE") ;;
-        *) SET+=("$var=$WORKSPACE/${VALUE#./}") ;;
+        /*) RECORDS+=("$var=$VALUE") ;;
+        *) RECORDS+=("$var=$WORKSPACE/${VALUE#./}") ;;
     esac
 done
 
@@ -217,4 +241,20 @@ fi
 
 # Predictable cwd
 cd "$WORKSPACE"
-exec env "${UNSET[@]}" "${SET[@]}" python3 "$TARGET" "$@"
+
+# The records reach the interpreter on a descriptor, never on a command line,
+# so a provider key in the .env is not visible in the process list. A small
+# isolated step applies them to the environment and becomes the script.
+exec "$PYTHON" -I -c '
+import os, sys
+with os.fdopen(3, "rb") as records:
+    data = records.read()
+env = dict(os.environb)
+for record in data.split(b"\0"):
+    if record.startswith(b"-"):
+        env.pop(record[1:], None)
+    elif record:
+        name, _, value = record.partition(b"=")
+        env[name] = value
+os.execve(sys.executable, [sys.executable, *sys.argv[1:]], env)
+' "$TARGET" "$@" 3< <(printf '%s\0' "${RECORDS[@]}")

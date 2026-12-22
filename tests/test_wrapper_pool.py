@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -54,15 +55,25 @@ def make_pool(pool: Path, label: str = "m") -> Path:
     return pool
 
 
+def read_only(pool: Path) -> str:
+    return "file:" + urllib.parse.quote(str(pool / "library.db")) + "?mode=ro"
+
+
+def present(root: Path) -> list[Path]:
+    """Everything under root, apart from the journals SQLite opens beside a database."""
+    return sorted(p.relative_to(root) for p in root.rglob("*")
+                  if not p.name.endswith(("-shm", "-wal", "-journal")))
+
+
 def titles(pool: Path) -> list[str]:
     with contextlib.closing(
-            sqlite3.connect(f"file:{pool / 'library.db'}?mode=ro", uri=True)) as db:
+            sqlite3.connect(read_only(pool), uri=True)) as db:
         return sorted(t for (t,) in db.execute("select title from chapters") if t != "seed")
 
 
 def embeddings(pool: Path) -> int:
     with contextlib.closing(
-            sqlite3.connect(f"file:{pool / 'library.db'}?mode=ro", uri=True)) as db:
+            sqlite3.connect(read_only(pool), uri=True)) as db:
         return db.execute("select count(*) from chapter_embeddings").fetchone()[0]
 
 
@@ -195,6 +206,13 @@ def test_what_is_not_an_absolute_single_pool_is_refused_and_nothing_changes(
     "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_HERMES_HOME=$PWD/hh",
     "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_SESSIONS_DIR=~/sessions",
     "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_ENV_FILE={{WORKSPACE_ROOT}}/.env",
+    # A trailing comment or a path with a blank? Not guessed.
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory # primary",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\t# primary",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory#primary",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory extra",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_DB_PATH={WS}/agent-memory/library.db # primary",
+    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_HERMES_HOME=hermes-home # here",
     "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nthis is not an assignment",
     "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\ncd /tmp",
 ])
@@ -203,6 +221,7 @@ def test_a_workspace_env_with_a_pool_that_is_not_absolute_is_refused(
     workspace = tmp_path / "workspace"
     pool = make_pool(workspace / "agent-memory", "label-a")
     (workspace / ".env").write_text(line.replace("{WS}", str(workspace)) + "\n")
+    before = present(workspace)
     # From the workspace and from its parent: the same refusal, the same nothing.
     for cwd in (workspace, tmp_path):
         for words in (["memoryctl.py", "add-text", "--shelf", "episodes", "--title", "lost",
@@ -213,6 +232,8 @@ def test_a_workspace_env_with_a_pool_that_is_not_absolute_is_refused(
                        *words, cwd=cwd)
             assert done.returncode == 2 and done.stderr.startswith("dmk: "), done.stderr
     assert titles(pool) == [] and embeddings(pool) == 1
+    # Nothing new appeared either: no second directory or database by another name.
+    assert present(workspace) == before
     # A caller that names its pool does not depend on the pool that .env names.
     # A file that is not data at all, or a side path the launcher would have
     # to interpret, is still refused.
@@ -370,3 +391,65 @@ def test_a_callers_side_path_is_literal_too(two, launcher, side):
                  "lost")
     assert done.returncode == 2 and done.stderr.startswith("dmk: ")
     assert titles(a) == [] and titles(b) == []
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+def test_a_quoted_path_with_blanks_and_a_hash_is_one_literal_path(tmp_path, launcher):
+    workspace = tmp_path / "workspace"
+    pool = make_pool(workspace / "my pool #1", "label-a")
+    (workspace / ".env").write_text(
+        f"# a comment line stays a comment\n  # so does an indented one\n"
+        f"HMK_AGENT_MEMORY_BASE='{pool}'\n")
+    seen = journey(SCRIPTS / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace)), "quoted",
+                   cwd=tmp_path)
+    assert "label-a" in seen
+    assert titles(pool) == ["quoted"] and embeddings(pool) == 0
+    assert sorted(p.name for p in workspace.iterdir()) == [".env", "my pool #1"]
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("key", [
+    "PATH", "HOME", "IFS", "ENV", "BASH_ENV", "SHELL", "CDPATH", "LD_PRELOAD",
+    "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
+])
+def test_the_env_file_cannot_set_how_the_process_starts(two, tmp_path, launcher, key):
+    """Not even for a caller that named its pool: the file does not pick the interpreter."""
+    a, b, workspace = two
+    elsewhere = tmp_path / "bin"
+    elsewhere.mkdir()
+    marker = tmp_path / "other-interpreter-ran"
+    (elsewhere / "python3").write_text(f"#!/bin/sh\ntouch {marker}\n")
+    (elsewhere / "python3").chmod(0o755)
+    (workspace / ".env").write_text(f"{key}={elsewhere}\n")
+    done = write(SCRIPTS / launcher,
+                 clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)), "lost")
+    assert done.returncode == 2 and key in done.stderr
+    assert titles(a) == [] and titles(b) == [] and not marker.exists()
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+def test_settings_reach_the_script_in_its_environment_and_never_on_a_command_line(
+        two, tmp_path, launcher):
+    a, _b, workspace = two
+    kit = tmp_path / "kit"
+    shutil.copytree(SCRIPTS, kit, ignore=shutil.ignore_patterns("__pycache__"))
+    (kit / "show.py").write_text(
+        "import json, os, sys\n"
+        "line = open('/proc/self/cmdline', 'rb').read().split(b'\\0')\n"
+        "parent = open(f'/proc/{os.getppid()}/cmdline', 'rb').read()\n"
+        "print(json.dumps({'argv': sys.argv, 'cmdline': [w.decode() for w in line if w],\n"
+        "    'key': os.environ.get('NVIDIA_API_KEY'), 'profile': os.environ.get('HMK_RETRIEVAL_PROFILE'),\n"
+        "    'leak': b'fixture-secret' in parent, 'exe': sys.executable}))\n")
+    if not Path("/proc/self/cmdline").exists():
+        pytest.skip("needs /proc")
+    (workspace / ".env").write_text(
+        "NVIDIA_API_KEY=fixture-secret\nHMK_RETRIEVAL_PROFILE=general\nHMK_AGENT_NAME=fixture\n")
+    done = run(kit / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)),
+               "show.py", "one", "two words")
+    assert done.returncode == 0, done.stderr
+    import json
+    shown = json.loads(done.stdout)
+    assert shown["key"] == "fixture-secret" and shown["profile"] == "general"
+    assert shown["argv"] == [str(kit / "show.py"), "one", "two words"]
+    assert shown["cmdline"] == [shown["exe"], str(kit / "show.py"), "one", "two words"]
+    assert "fixture-secret" not in " ".join(shown["cmdline"]) and not shown["leak"]

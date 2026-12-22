@@ -14,7 +14,12 @@
   - The workspace `.env` is read as literal `KEY=value` data and never
     executed. **Breaking** for a `.env` that relied on shell expansion
     (`$VAR`, `$(…)`, `~`) or double quotes in a path value: those are refused.
-    Other settings pass through exactly as written.
+    Other settings pass through exactly as written, in the script's
+    environment only, never on a command line. A bare path value with a
+    blank or a `#` is refused (comments go on their own lines; a path with
+    those characters goes in single quotes). The file cannot set `PATH`,
+    `HOME`, `IFS`, `ENV`, `BASH_ENV`, `SHELL`, `CDPATH`, `LD_*`, `DYLD_*` or
+    `PYTHON*`; the interpreter is the caller's `python3`, fixed on entry.
   - The pool is the caller's when it names one, else the `.env`'s. The `.env`
     never moves the workspace. A base alone means its `library.db`; a
     database or vault without a base, two bases or two databases are refused.
