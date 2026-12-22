@@ -14,7 +14,8 @@ import time
 from capturectl import digest
 from codex_coordinator import checkpoint
 from consolidationctl import reconciliation_plan
-from portable_producer import process_once, maintain_index_once, capture_cursor, head_operation, set_aside_view, reselected_since, HEAD
+from portable_producer import (process_once, maintain_index_once, capture_cursor, head_operation, set_aside_view,
+                               read_state, StateUnreadable, HEAD)
 from provider_status import ACTIONS, Alerts, ProviderProblem, stopped_notice
 from sqlite_snapshot import verified_snapshot
 from snapshot_store import SnapshotCapacityError
@@ -30,10 +31,9 @@ def observe(state_dir):
     A running receipt does not prove the process still exists. No source names,
     exception text, credentials or private paths are exposed by this projection.
     """
-    path = Path(state_dir)/'worker-status.json'
-    if not path.is_file():
+    value = read_state(Path(state_dir)/'worker-status.json')  # unknown is not absent: unreadable raises
+    if value is None:
         return dict(schema=SCHEMA,state='unobserved',observed=False)
-    value = json.loads(path.read_text())
     if value.get('schema') != SCHEMA or value.get('phase') not in (*PHASES,None):
         raise ValueError('unsupported worker status projection')
     return value
@@ -52,38 +52,47 @@ class CaptureStopped(ProviderProblem):
 
 
 def _head_sequence(state_dir):
-    try:
-        path = Path(state_dir)/'index.json'
-        return (capture_cursor(json.loads(path.read_text()))['sequence'] if path.exists() else 0) + 1
-    except (OSError, ValueError):
-        return None
+    """The head batch: one past the cursor. A cursor that cannot be read raises StateUnreadable."""
+    index = read_state(Path(state_dir)/'index.json')
+    return (capture_cursor(index)['sequence'] if index is not None else 0) + 1
 
 
-def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, owner, command):
-    """Raise (or refresh) the stopped-capture alert for the head batch and keep it in the head record."""
-    state, operation = head_operation(memory, state_dir, head['sequence'], command) if head['sequence'] else \
-        ('not_prepared', None)
-    stopped = dict(sequence=head['sequence'], since=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(head['since_ns'] / 1e9)),
-                   cycles=head['cycles'], reason=reason, error_type=error_type, state=state, operation=operation)
+def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, owner, command, *, unreadable=None):
+    """Raise (or refresh) the stopped-capture alert for the head batch and keep it in the head record.
+    `head` is None when the head itself cannot be read: the alert says which file, and no head
+    record is written over the one that cannot be read."""
+    if unreadable:
+        state, operation = 'unreadable', None
+    elif head and head['sequence']:
+        state, operation = head_operation(memory, state_dir, head['sequence'], command)
+        if state == 'unreadable':
+            unreadable = f"batch-{head['sequence']}.json"
+    else:
+        state, operation = 'not_prepared', None
+    stopped = dict(sequence=head['sequence'] if head else None,
+                   since=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime((head['since_ns'] if head else time.time_ns()) / 1e9)),
+                   cycles=head['cycles'] if head else 0, reason='state_unreadable' if unreadable else reason,
+                   error_type=None if unreadable else error_type, state=state, operation=operation,
+                   **({'file': unreadable} if unreadable else {}))
     alerts = Alerts(inbox)
     alerts.report('capture-head:'+owner, 'capture', CaptureStopped(stopped))
     if notice_sender is not None:
         alerts.deliver(notice_sender)
-    head['stopped'] = stopped
-    checkpoint(Path(state_dir)/HEAD, head)
+    if head is not None:
+        head['stopped'] = stopped
+        checkpoint(Path(state_dir)/HEAD, head)
     return stopped
 
 
-AT_ONCE = ('corrections_exhausted', 'reselection_original_unavailable')
+AT_ONCE = ('corrections_exhausted', 'state_unreadable')
 
 
 def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
     """Record the head batch before it is worked on. The same head still waiting keeps its count
-    (one more at the start of a cycle); a new head, or a head slot a being filled by reselect since
-    it was counted, starts at one and withdraws the alert of the one before."""
+    (one more at the start of a cycle); a new head starts at one and withdraws the alert of the one
+    before. A cursor that cannot be read raises StateUnreadable (unknown is not absent)."""
     sequence = _head_sequence(state_dir)
-    same = (bool(prior) and prior['sequence'] == sequence and prior.get('waiting')
-            and not reselected_since(state_dir, sequence, prior['since_ns']))
+    same = bool(prior) and prior['sequence'] == sequence and prior.get('waiting')
     if same and not new_cycle:
         return prior
     if prior and not same:
@@ -154,12 +163,22 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
         # have started with it. Each new head is recorded where the head changes, before it is
         # worked on, so a cycle cut short (even by SystemExit) during any batch leaves it behind.
         head_path=state_dir/HEAD
-        prior=json.loads(head_path.read_text()) if head_path.exists() else None
-        head=_enter_head(state_dir,inbox,owner,prior,new_cycle=True)
-        if head['cycles']>=2:  # the second cycle with the same head, whatever the cause
+        held=set()
+        unreadable_now=None
+        try:
+            prior=read_state(head_path)
+            head=_enter_head(state_dir,inbox,owner,prior,new_cycle=True)
+        except StateUnreadable as error:
+            # The head or the cursor cannot be read: capture stops in place, alerting at once, and no
+            # head record is written over the one that cannot be read.
+            head=None
+            held.add('capture')
+            status['phases']['capture']=dict(state='pending',reason_code='state_unreadable')
+            status['stopped']=_stop(memory,inbox,state_dir,None,'state_unreadable',None,notice_sender,owner,
+                                    set_aside_command,unreadable=error.name)
+        if head and head['cycles']>=2:  # the second cycle with the same head, whatever the cause
             status['stopped']=_stop(memory,inbox,state_dir,head,prior.get('reason') or 'cycle_interrupted',
                                     prior.get('error_type'),notice_sender,owner,set_aside_command)
-        held=set()
         outcomes=[]
         cursor=0
         while len(outcomes)<max_steps and len(held)<len(PHASES):
@@ -208,6 +227,14 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                 if notice_sender is not None:
                     alerts.deliver(notice_sender)
                 result=dict(state='pending',alert_id=alert_id,reason_code=failure.problem['code'])
+            except StateUnreadable as error:
+                # Unknown is not absent: nothing was decided from it. Capture stops in place and alerts.
+                result=dict(state='pending',reason_code='state_unreadable')
+                if phase=='capture':
+                    unreadable_now=error.name
+                    status['stopped']=_stop(memory,inbox,state_dir,None if error.name=='index.json' else head,
+                                            'state_unreadable',None,notice_sender,owner,set_aside_command,
+                                            unreadable=error.name)
             except SnapshotCapacityError as error:
                 result=dict(state='pending',reason_code='snapshot_capacity_exceeded',error_type='SnapshotCapacityError',capacity=error.capacity)
             except Exception as error:
@@ -262,26 +289,41 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
         # stopped: the one record (capture-head.json `stopped`) is derived again from the head's
         # current state, and the alert, this status and the night report all read it.
         capture=status['phases'].get('capture',{})
-        now_head=_head_sequence(state_dir)
-        if now_head!=head['sequence']:
-            Alerts(inbox).resolve('capture-head:'+owner)
-            head=dict(sequence=now_head,cycles=0,since_ns=time.time_ns(),waiting=capture.get('state')!='idle')
-        else:
-            head.update(waiting=capture.get('state')!='idle',reason=capture.get('reason_code') or 'inspect_retained_phase_work',
-                        error_type=capture.get('error_type'))
-            if not head['waiting']:
-                head.pop('stopped',None)
+        try:
+            now_head=_head_sequence(state_dir) if head else None
+        except StateUnreadable as error:
+            now_head=None
+            head.update(waiting=True,reason='state_unreadable',error_type=None)
+            _stop(memory,inbox,state_dir,head,'state_unreadable',None,None,owner,set_aside_command,unreadable=error.name)
+        if head and now_head is not None:
+            if now_head!=head['sequence']:
                 Alerts(inbox).resolve('capture-head:'+owner)
-            elif head.get('stopped'):
-                _stop(memory,inbox,state_dir,head,head['stopped']['reason'],head['stopped'].get('error_type'),
-                      None,owner,set_aside_command)
-        checkpoint(head_path,head)
-        status.pop('stopped',None)
-        if head.get('stopped'):
-            status['stopped']=head['stopped']
+                head=dict(sequence=now_head,cycles=0,since_ns=time.time_ns(),waiting=capture.get('state')!='idle')
+            else:
+                head.update(waiting=capture.get('state')!='idle',reason=capture.get('reason_code') or 'inspect_retained_phase_work',
+                            error_type=capture.get('error_type'))
+                if not head['waiting']:
+                    head.pop('stopped',None)
+                    Alerts(inbox).resolve('capture-head:'+owner)
+                elif head.get('stopped') or unreadable_now:
+                    # Derived again from the head as it stands now (its state may have changed).
+                    before=head.get('stopped') or {}
+                    reason=before.get('reason') if before.get('reason') not in (None,'state_unreadable') else head['reason']
+                    _stop(memory,inbox,state_dir,head,reason,None if unreadable_now else before.get('error_type',head.get('error_type')),
+                          None,owner,set_aside_command,unreadable=unreadable_now)
+        if head:
+            checkpoint(head_path,head)
+        if head is not None:
+            status.pop('stopped',None)
+            if head.get('stopped'):
+                status['stopped']=head['stopped']
         status.pop('set_aside',None)
-        if set_aside_view(state_dir):  # what could not be learned because a being set it aside
-            status['set_aside']=set_aside_view(state_dir)
+        status.pop('set_aside_unreadable',None)
+        try:
+            if set_aside_view(state_dir):  # what could not be learned because a being set it aside
+                status['set_aside']=set_aside_view(state_dir)
+        except StateUnreadable:
+            status['set_aside_unreadable']=True  # unknown, never reported as none
         states=[status['phases'].get(p,{}).get('state') for p in PHASES]
         status.update(state='idle' if states==['idle']*len(PHASES) else 'pending',
                       phase=None,updated_ns=time.time_ns(),budget_exhausted=len(outcomes)==max_steps)

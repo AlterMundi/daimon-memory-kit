@@ -520,7 +520,7 @@ def reconcile(value, request_path, reason):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy", "pending",
-                                            "set-aside", "reselect"])
+                                            "set-aside"])
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument(
         "--request",
@@ -530,11 +530,11 @@ def main(argv=None):
     parser.add_argument(
         "--reason", help="Private record of reconciliation before retrying"
     )
-    parser.add_argument("--sequence", type=int, help="Capture batch to set aside or select again")
+    parser.add_argument("--sequence", type=int, help="Head capture batch to set aside")
     args = parser.parse_args(argv)
-    batch = args.command in {"set-aside", "reselect"}
+    batch = args.command == "set-aside"
     if batch != (args.sequence is not None) or (batch and (not args.reason or args.request)):
-        parser.error("set-aside and reselect require --sequence and --reason; other commands take no --sequence")
+        parser.error("set-aside requires --sequence and --reason; other commands take no --sequence")
     decision = args.command in {"retry", "reconcile-policy"}
     if not batch and (decision != bool(args.request and args.reason) or (
         not decision and (args.request or args.reason)
@@ -550,24 +550,14 @@ def main(argv=None):
         elif args.command == "retry":
             result = retry(value, args.request, args.reason)
         elif batch:
-            # No model call: the next cycle decides the head batch as set aside, or builds a fresh
-            # selection of a set-aside batch from its verified original (reselect only requests it).
+            # No model call: the next cycle decides the head batch as set aside. The answer is what
+            # is known: recorded (read back), not_recorded (proven) or unknown (with how to look).
             binding = json.loads(Path(value["binding"]).read_text())
             inbox = Inbox(value["inbox"], binding)
-            if args.command == "set-aside":
-                entry = portable_producer.set_aside(load_memory(value), inbox, value["state_dir"],
-                                                    args.sequence, args.reason)
-            else:
-                entry = portable_producer.reselect(load_memory(value), inbox, value["state_dir"],
-                                                   args.sequence, args.reason)
-            result = dict(schema="dmk.capture-batch/v1", command=args.command, state=entry["state"],
-                          sequence=entry["sequence"], network_invoked=False)
-            if entry.get("durable") is False:  # written, but its write reported an error
-                result["durable"] = False
-                result["message"] = "recorded; durability not confirmed"
-                if entry["state"] == "requested":
-                    result["withdraw"] = (f"{_operation('set-aside', args.profile.resolve())} "
-                                          f"--sequence {entry['sequence']} --reason '<why>'")
+            entry = portable_producer.set_aside(load_memory(value), inbox, value["state_dir"],
+                                                args.sequence, args.reason)
+            result = dict(schema="dmk.capture-batch/v1", command=args.command, network_invoked=False,
+                          **{k: entry[k] for k in ("state", "sequence", "note", "look", "durable") if k in entry})
         elif args.command == "reconcile-policy":
             result = reconcile(value, args.request, args.reason)
         elif args.command in {"pending", "run"}:
@@ -599,9 +589,9 @@ def main(argv=None):
                     schema="hmk.worker-launch/v1",
                     state="failed",
                     error_type=type(error).__name__,
-                    # set-aside and reselect say what happened (e.g. "not recorded; nothing will
-                    # happen"); their messages name batches and states only.
-                    **({"message": str(error)} if batch and isinstance(error, portable_producer.NotRecorded) else {}),
+                    # set-aside says why it changed nothing (a state file that cannot be read, a
+                    # batch that is not the head); its messages name batches and files only.
+                    **({"message": str(error)} if batch and isinstance(error, (ValueError, portable_producer.StateUnreadable)) else {}),
                 )
             )
         )

@@ -211,15 +211,15 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if stored is None:
                 con.execute('INSERT INTO producer_owner VALUES(?)', (wire(owner),))
         index_path = state_dir/'index.json'
-        index = capture_cursor(json.loads(index_path.read_text()) if index_path.exists() else {
-            'owner':owner,'after':0,'sequence':0,'source_revisions':{}})
+        index = capture_cursor(read_state(index_path, {
+            'owner':owner,'after':0,'sequence':0,'source_revisions':{}}))
         if index['owner'] != owner:
             raise ValueError('producer index binding differs')
         sequence = index['sequence']+1
         job_path = state_dir/f'batch-{sequence}.json'
         code_hash = _code_hash()
-        if job_path.exists():
-            job = json.loads(job_path.read_text())
+        job = read_state(job_path)
+        if job is not None:
             if job['owner'] != owner:
                 raise ValueError('pending producer binding changed; preserve and reconcile explicitly')
             if 'set_aside' not in job and not compatible_code_hash(job['code_hash'], current=code_hash):
@@ -229,24 +229,10 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                                  'version or set it aside with memory_runtime.py set-aside')
             if digest(job['inputs']) != job['input_hash']:
                 raise ValueError('producer inputs changed')
-        elif (pending_reselection(state_dir) and not index.get('window_group')
-                and not (state_dir/f"source-group-after-{index['after']}.json").exists()):
-            # A requested selection again takes the next free head slot, before later input. Its
-            # batch is built here, from the original verified again; reselect itself builds nothing.
-            entry = pending_reselection(state_dir)
-            try:
-                original = archived_original(memory, inbox, state_dir, entry)
-            except OriginalUnavailable as error:
-                return {'state':'pending','reason':str(error),'reason_code':'reselection_original_unavailable',
-                        'processed_through':index['after'],'proposer_invoked':False}
-            job = _reselection_job(original, entry, entry['requests'][-1], sequence)
-            if job['owner'] != owner:
-                raise ValueError('pending producer binding changed; preserve and reconcile explicitly')
-            checkpoint(job_path, job)
         else:
             group_path = state_dir/f"source-group-after-{index['after']}.json"
-            if group_path.exists():
-                saved = json.loads(group_path.read_text())
+            saved = read_state(group_path)
+            if saved is not None:
                 group = saved['group']
                 if (saved['hash'] != digest(group) or group['owner'] != owner
                         or group['after'] != index['after']
@@ -311,7 +297,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 if prompt and not any(prompt == s['content'] for s in sources):
                     return {'state':'deferred','reason':'prompt not yet in captured transcript',
                             'processed_through':index['after'],'proposer_invoked':False}
-            if not group_path.exists():
+            if saved is None:
                 checkpoint(group_path,dict(group=group,hash=digest(group)))
             progress = index.get('window_progress', {})
             paging = index.get('window_paging')
@@ -514,12 +500,10 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         artifact_id = bundle_id if decision['outcome'] == 'applied' else None
         job.update(state='complete',decision=decision,receipt=receipt,artifact_id=artifact_id)
         checkpoint(job_path,job)
-        if aside or inputs.get('reselection'):
+        if aside:
             record_set_aside(state_dir, job)
         window = inputs.get('source_window')
-        if inputs.get('reselection'):
-            pass  # a batch selected again leaves the source cursor where it is
-        elif window is None or window['complete']:
+        if window is None or window['complete']:
             index['after'] = max(r['id'] for r in inputs['observations'])
             index['source_revisions'].update({s:r['revision'] for s,r in inputs['revisions'].items()})
             index.pop('window_group',None)
@@ -546,43 +530,56 @@ REGISTRY = 'dmk.capture-set-aside/v1'
 HEAD = 'capture-head.json'
 
 
+class StateUnreadable(Exception):
+    """A state file a decision depends on exists or may exist but cannot be read now. Unknown is not
+    absent: nothing is decided from it, and the worker stops in place and alerts."""
+    def __init__(self, name):
+        super().__init__(f'{name} cannot be read now; nothing was decided from it')
+        self.name = name
+
+
+def read_state(path, default=None):
+    """A JSON state file, or `default` only when it is proven absent (FileNotFoundError). Any other
+    read or parse error raises StateUnreadable."""
+    path = Path(path)
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError):
+        raise StateUnreadable(path.name) from None
+
+
+def present(path):
+    """Whether a state file exists: False only when proven absent; otherwise StateUnreadable."""
+    try:
+        os.stat(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise StateUnreadable(Path(path).name) from None
+
+
 def set_aside_entries(state_dir):
-    """The batches set aside on request (`set-aside.json`), oldest first. Each names its archived
-    job and source event, never a copy: `state` is `set_aside` (could not be learned; visible
-    until `reselect`), `reselecting` (a fresh selection of it is the head batch) or `reselected`
-    (that selection was decided)."""
-    path = Path(state_dir)/'set-aside.json'
-    return list(json.loads(path.read_text())['batches'].values()) if path.exists() else []
-
-
-def _registry_update(state_dir, origin, change):
-    path = Path(state_dir)/'set-aside.json'
-    batches = json.loads(path.read_text())['batches'] if path.exists() else {}
-    entry = change(batches.get(str(origin)))
-    if entry is not None:
-        batches[str(origin)] = entry
-        checkpoint(path, dict(schema=REGISTRY, batches=batches))
-    return entry
+    """The batches set aside on request (`set-aside.json`), oldest first. Each keeps what a later
+    command to reconsider it would need, never a copy of it: the archived job and its source event,
+    each source revision's fingerprint, and the reason given."""
+    return list(read_state(Path(state_dir)/'set-aside.json', dict(batches={}))['batches'].values())
 
 
 def record_set_aside(state_dir, job):
-    """Record a completed batch set aside on request, or a selection-again of one. Idempotent."""
-    again = job['inputs'].get('reselection')
-    origin = again['of'] if again else job['sequence']
-    def change(entry):
-        entry = entry or dict(sequence=origin, job=f'batch-{origin}.json', event_key=job['receipt']['event_key'],
-                              input_hash=job['input_hash'], selections=[], requests=[])
-        if job['sequence'] in entry['selections']:
-            return None
-        entry['selections'].append(job['sequence'])
-        if 'set_aside' in job:
-            entry.update(state='set_aside', reason='requested', at=time.time_ns())
-        else:  # selected again and decided: admitted, or omitted by the selector
-            entry.update(state='reselected', outcome=job['receipt']['state'])
-            if job['receipt']['state'] == 'applied':
-                entry['admitted_by'] = job['sequence']
-        return entry
-    return _registry_update(state_dir, origin, change)
+    """Record a completed batch set aside on request. Idempotent."""
+    path = Path(state_dir)/'set-aside.json'
+    batches = read_state(path, dict(batches={}))['batches']
+    if str(job['sequence']) in batches:
+        return None
+    batches[str(job['sequence'])] = entry = dict(
+        sequence=job['sequence'], state='set_aside', reason='requested', note=job['set_aside'].get('note'),
+        job=f"batch-{job['sequence']}.json", event_key=job['receipt']['event_key'], input_hash=job['input_hash'],
+        revisions=job['inputs']['revisions'], at=time.time_ns())
+    checkpoint(path, dict(schema=REGISTRY, batches=batches))
+    return entry
 
 
 def _lock(inbox):
@@ -590,46 +587,12 @@ def _lock(inbox):
 
 
 def _head(state_dir):
-    index_path = Path(state_dir)/'index.json'
-    return capture_cursor(json.loads(index_path.read_text())) if index_path.exists() else None
+    index = read_state(Path(state_dir)/'index.json')
+    return capture_cursor(index) if index is not None else None
 
 
-class NotRecorded(ValueError):
-    """A request's write failed and reading it back shows it was not recorded: nothing will happen."""
-    def __init__(self, what):
-        super().__init__(f'{what} was not recorded; nothing will happen')
-
-
-def _recorded(write, read_back, what):
-    """Write one request. When the write reports an error (as an fsync after the rename can),
-    read it back and tell the truth: not recorded (NotRecorded), or recorded with its
-    durability not confirmed (returns False). True when the write succeeded."""
-    try:
-        write()
-        return True
-    except OSError:
-        try:
-            applied = read_back()
-        except (OSError, ValueError, KeyError, TypeError):
-            applied = False
-        if not applied:
-            raise NotRecorded(what) from None
-        return False
-
-
-def _withdraw(state_dir, entry, reason):
-    """Give up a requested selection again without reading its original: the batch is set aside again."""
-    at = time.time_ns()
-    def change(e):
-        e['requests'][-1]['withdrawn'] = dict(note=reason.strip()[:500], at=at)
-        e['state'] = 'set_aside'
-        return e
-    def read_back():
-        e = next(x for x in set_aside_entries(state_dir) if x['sequence'] == entry['sequence'])
-        return e['state'] == 'set_aside' and e['requests'][-1].get('withdrawn', {}).get('at') == at
-    durable = _recorded(lambda: _registry_update(state_dir, entry['sequence'], change), read_back,
-                        'the withdrawal')
-    return dict(state='reselection_withdrawn', sequence=entry['sequence'], **({} if durable else {'durable': False}))
+NOT_RECONSIDERED = ('What is set aside cannot be reconsidered with a command today; its original, '
+                    'fingerprints and reason are kept, and it is listed as could not be learned.')
 
 
 def set_aside(memory, inbox, state_dir, sequence, reason):
@@ -637,9 +600,9 @@ def set_aside(memory, inbox, state_dir, sequence, reason):
     by another version: the next cycle decides it as omitted without reading its original or any
     of its answers, keeps the original and lists it as could not be learned. No model call.
 
-    Named by the batch that was set aside, a requested selection again is withdrawn instead, from
-    any state: the request alone (its original need not be readable) or its batch already built
-    at the head (that batch is set aside as above)."""
+    It answers what it knows: `recorded` (read back), `not_recorded` (proven: nothing was written,
+    or reading it back shows the mark absent) or `unknown` (its write reported an error and it
+    cannot be read back), naming how to look. A read error is never taken for absence."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError('a reason is required to set a batch aside')
     state_dir = Path(state_dir).absolute()
@@ -647,146 +610,54 @@ def set_aside(memory, inbox, state_dir, sequence, reason):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         index = _head(state_dir)
         head = (index['sequence'] if index else 0) + 1
-        path = state_dir/f'batch-{head}.json'
-        entry = next((e for e in set_aside_entries(state_dir)
-                      if e['sequence'] == sequence and e['state'] == 'reselecting'), None)
-        if entry:
-            try:
-                built = json.loads(path.read_text())['inputs']['reselection']['of'] == sequence
-            except (OSError, ValueError, KeyError, TypeError):
-                built = False
-            if not built:
-                return _withdraw(state_dir, entry, reason)
-            sequence = head
+        path = state_dir/f'batch-{sequence}.json'
         if sequence != head:
             raise ValueError(f'batch {sequence} is not the head batch ({head})')
-        if not path.exists():
+        job = read_state(path)
+        if job is None:
             raise ValueError(f'batch {sequence} is not prepared; nothing is retained to set aside')
-        job = json.loads(path.read_text())
         if job.get('state') == 'complete' or _committed(memory, job):
             raise ValueError(f'batch {sequence} is already decided; the next cycle moves on')
         job['set_aside'] = dict(note=reason.strip()[:500], at=time.time_ns())
-        durable = _recorded(lambda: checkpoint(path, job),
-                            lambda: json.loads(path.read_text()).get('set_aside') == job['set_aside'],
-                            'setting it aside')
-        return dict(state='set_aside_requested', sequence=sequence, **({} if durable else {'durable': False}))
-
-
-class OriginalUnavailable(ValueError):
-    """The archived original of a set-aside batch cannot be used now: `missing`, `unreadable` or
-    `changed`. Nothing is touched; the same operation can be run again."""
-    def __init__(self, reason):
-        super().__init__(f'the archived original is {reason}; nothing was changed')
-        self.reason = reason
-
-
-def archived_original(memory, inbox, state_dir, entry):
-    """The one reader of a set-aside batch's original: its archived job, read, parsed and checked
-    against the ledger's event, and the fingerprint of each source revision it names, restored from
-    the inbox. Returns that job, or raises OriginalUnavailable."""
-    try:
-        job = json.loads((Path(state_dir)/entry['job']).read_text())
-    except FileNotFoundError:
-        raise OriginalUnavailable('missing') from None
-    except (OSError, ValueError):
-        raise OriginalUnavailable('unreadable') from None
-    inputs = job.get('inputs') if isinstance(job, dict) else None
-    if not (isinstance(job, dict) and isinstance(job.get('owner'), dict) and isinstance(inputs, dict)
-            and isinstance(inputs.get('sources'), list) and isinstance(inputs.get('context'), dict)
-            and isinstance(inputs.get('observations'), list) and isinstance(inputs.get('revisions'), dict)
-            and all(isinstance(r, dict) and isinstance(r.get('sha256'), str) for r in inputs['revisions'].values())):
-        raise OriginalUnavailable('unreadable')
-    if digest(inputs) != entry['input_hash'] or _event_key(job) != entry['event_key'] or \
-            not _ledger_row(memory, entry['event_key']):
-        raise OriginalUnavailable('changed')
-    for revision in inputs['revisions'].values():
+        answer = dict(sequence=sequence, note=NOT_RECONSIDERED)
         try:
-            data = inbox.restore(revision['revision'])
-        except Exception:
-            raise OriginalUnavailable('missing') from None
-        if artifacts.sha(data) != revision['sha256']:
-            raise OriginalUnavailable('changed')
-    return job
-
-
-def _reselection_job(original, entry, request, head):
-    """The head job of a selection again, derived only from the verified original and the request."""
-    inputs = dict(original['inputs'], reselection=dict(of=entry['sequence'], selection=request['selection']))
-    return dict(owner=original['owner'], sequence=head, inputs=inputs, input_hash=digest(inputs),
-                code_hash=_code_hash(), request=dict(messages=selection.block_messages(inputs['sources'], [], inputs['context']),
-                response_schema=selection_navigation.response_schema()),
-                retrieval=original.get('retrieval', 'hybrid'), created_ns=request['at'], state='prepared')
-
-
-def pending_reselection(state_dir):
-    """The oldest requested selection again. The worker builds its batch in the next free head slot;
-    once built, the batch is the head until it is decided."""
-    return next((e for e in set_aside_entries(state_dir) if e['state'] == 'reselecting'), None)
-
-
-def reselected_since(state_dir, head, since_ns):
-    """A being requested a selection again after `since_ns` and the head slot is still free for it."""
-    entry = pending_reselection(state_dir)
-    return bool(entry) and entry['requests'][-1]['at'] > since_ns and not (Path(state_dir)/f'batch-{head}.json').exists()
-
-
-def reselect(memory, inbox, state_dir, sequence, reason):
-    """Request a fresh selection of a set-aside batch. It verifies the original (the archived job
-    against the ledger and each source fingerprint) and writes only the request; it never builds
-    the batch. The worker builds it in the next free head slot, verifying the original again.
-    When the original cannot be verified it says so and changes nothing. `set-aside` with the same
-    batch withdraws the request, from any state."""
-    if not isinstance(reason, str) or not reason.strip():
-        raise ValueError('a reason is required to select a batch again')
-    state_dir = Path(state_dir).absolute()
-    with _lock(inbox) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        entry = next((e for e in set_aside_entries(state_dir) if e['sequence'] == sequence), None)
-        if entry and entry['state'] == 'reselecting':
-            raise ValueError(f'batch {sequence} is already requested to be selected again; '
-                             f'set-aside --sequence {sequence} withdraws the request')
-        if not entry or entry['state'] != 'set_aside':
-            raise ValueError(f'no batch {sequence} is set aside')
-        archived_original(memory, inbox, state_dir, entry)
-        request = dict(reason=reason.strip()[:500], at=time.time_ns(), selection=len(entry['selections'])+1)
-        def change(e):
-            e['requests'].append(request)
-            e['state'] = 'reselecting'
-            return e
-        def read_back():
-            e = next(x for x in set_aside_entries(state_dir) if x['sequence'] == sequence)
-            return e['state'] == 'reselecting' and e['requests'][-1]['at'] == request['at']
-        durable = _recorded(lambda: _registry_update(state_dir, sequence, change), read_back, 'the request')
-        return dict(state='requested', sequence=sequence, **({} if durable else {'durable': False}))
+            checkpoint(path, job)
+            return dict(answer, state='recorded')
+        except OSError:
+            pass
+        try:
+            mark = read_state(path, {}).get('set_aside')
+        except StateUnreadable:
+            return dict(answer, state='unknown', look=(f'batch-{sequence}.json in the worker state directory: '
+                        'a "set_aside" entry means the next cycle sets it aside; or run status after the next cycle'))
+        if mark == job['set_aside']:
+            return dict(answer, state='recorded', durable=False)
+        return dict(sequence=sequence, state='not_recorded', note='nothing will happen')
 
 
 def set_aside_view(state_dir):
-    """What could not be learned because a being set it aside: batch and state, no answer text."""
-    return [dict(sequence=e['sequence'], state=e['state'], reason='requested')
-            for e in set_aside_entries(state_dir) if e['state'] != 'reselected']
+    """What could not be learned because a being set it aside: batch and reason, no answer text."""
+    return [dict(sequence=e['sequence'], state=e['state'], reason='requested') for e in set_aside_entries(state_dir)]
 
 
 def head_operation(memory, state_dir, sequence, command):
     """The state the head batch stands in and the operation that gets it out: `set-aside` for a
-    prepared batch not yet decided, and for a requested selection again not yet built (it withdraws
-    the request; the original need not be readable); none for a decided one (the next cycle
-    finishes it without its sources) or one not prepared yet (fix the cause and the next cycle
-    retries)."""
-    command = command or 'memory_runtime.py set-aside --profile <profile>'
-    path = Path(state_dir)/f'batch-{sequence}.json'
-    if not path.exists():
-        entry = pending_reselection(state_dir)
-        if entry:
-            return 'reselection_requested', f"{command} --sequence {entry['sequence']} --reason '<why>'"
+    prepared batch not yet decided; none for a decided one (the next cycle finishes it without its
+    sources), one not prepared yet (fix the cause and the next cycle retries) or one whose file
+    cannot be read now (unknown is not absent: look at it first)."""
+    try:
+        job = read_state(Path(state_dir)/f'batch-{sequence}.json')
+    except StateUnreadable:
+        return 'unreadable', None
+    if job is None:
         return 'not_prepared', None
     try:
-        job = json.loads(path.read_text())
         decided = job.get('state') == 'complete' or _committed(memory, job)
-    except (OSError, ValueError, KeyError, TypeError):
-        decided = False
+    except (KeyError, TypeError, AttributeError):
+        return 'unreadable', None
     if decided:
         return 'decided', None
-    return 'prepared', f"{command} --sequence {sequence} --reason '<why>'"
+    return 'prepared', f"{command or 'memory_runtime.py set-aside --profile <profile>'} --sequence {sequence} --reason '<why>'"
 
 
 def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, notice_sender=None, _fault=None, kind='capture', snapshot_policy=None):
@@ -815,7 +686,8 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
             raise ValueError('index work binding differs')
         cfg = memory.embeddings_runtime_config()
         path = state_dir/('embedding-index.json' if kind=='capture' else 'embedding-organization-index.json')
-        state = json.loads(path.read_text()) if path.exists() else dict(owner=owner,space=cfg,after=0)
+        pinned = read_state(path)
+        state = pinned if pinned is not None else dict(owner=owner,space=cfg,after=0)
         if state['owner'] != owner or state['space'] != cfg:
             raise ValueError('index space or binding changed; explicit migration required')
         # The canonical ledger is authoritative, even after a crash before the
@@ -838,7 +710,7 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         operation = 'embedding:'+digest([owner,row['sequence'],cfg] if kind=='capture'
                                         else [owner,kind,row['sequence'],cfg])
         service_operation = embedding_service_operation(cfg['provider'], cfg['model'])
-        if not path.exists():
+        if pinned is None:
             checkpoint(path,state)  # Pin the space before any paid work, including failures.
         pending = memory.embedding_candidates(provider=cfg['provider'],model=cfg['model'],record_uids=uids,limit=limit)
         processed = 0
@@ -890,7 +762,7 @@ def reconcile_failed_title(memory, inbox, state_dir):
         if owner_row is None:
             raise ValueError('established producer owner required')
         owner = json.loads(owner_row[0])
-        index = json.loads(index_path.read_text()) if index_path.exists() else dict(owner=owner, sequence=0)
+        index = read_state(index_path, dict(owner=owner, sequence=0))
         path = state_dir/f"batch-{index['sequence']+1}.json"
         job = json.loads(path.read_text())
         if (job['owner'] != owner or job['owner'] != index['owner'] or job['owner']['database'] != str(Path(memory.DB_PATH).resolve())
@@ -942,7 +814,7 @@ def reprepare_pending(memory, inbox, state_dir, reason, *, preserve_navigation=F
     with open(str(inbox.path)+'.producer.lock','a+b') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
         index_path=state_dir/'index.json'
-        sequence=json.loads(index_path.read_text())['sequence']+1 if index_path.exists() else 1
+        sequence=read_state(index_path, dict(sequence=0))['sequence']+1
         path=state_dir/f'batch-{sequence}.json'
         job=json.loads(path.read_text())
         owner=job['owner']
@@ -971,13 +843,13 @@ def reprepare_pending(memory, inbox, state_dir, reason, *, preserve_navigation=F
                 raise ValueError('request does not belong to the last navigation step')
             request = json.loads(request_path.read_text())
             key = digest(request)
-            if (request_path.name != key+'.json' or (work/'retries'/request_path.name).exists()
-                    or (work/'responses'/request_path.name).exists()
+            if (request_path.name != key+'.json' or present(work/'retries'/request_path.name)
+                    or present(work/'responses'/request_path.name)
                     or any(request.get(k) != v for k, v in step['request'].items())):
                 raise ValueError('retained navigation request differs or has a retry')
             receipt_path = work/'dispatches'/request_path.name
-            if receipt_path.exists():
-                receipt = json.loads(receipt_path.read_text())
+            receipt = read_state(receipt_path)
+            if receipt is not None:
                 failure = receipt.get('native_failure', {})
                 if (receipt.get('request_sha256') != key or receipt.get('state') != 'failed'
                         or receipt.get('provider_reservation') or receipt.get('provider_usage')

@@ -1787,20 +1787,26 @@ def night_report(result, profile):
     if result.get('notes'):
         lines += ['## Notes', ''] + [f'- {note}' for note in result['notes']] + ['']
     if profile.get('capture_worker_state'):  # what the capture worker could not learn, and why
-        from portable_producer import HEAD, set_aside_view
+        from portable_producer import HEAD, StateUnreadable, read_state, set_aside_view
         from provider_status import stopped_notice
-        head_path = Path(profile['capture_worker_state']) / HEAD
-        stopped = json.loads(head_path.read_text()).get('stopped') if head_path.is_file() else None
-        batches = set_aside_view(profile['capture_worker_state'])
-        if stopped or batches:
+        unknown = []  # unknown is not absent: a file that cannot be read is said, never left out
+        try:
+            stopped = (read_state(Path(profile['capture_worker_state']) / HEAD) or {}).get('stopped')
+        except StateUnreadable as error:
+            stopped, unknown = None, unknown + [error.name]
+        try:
+            batches = set_aside_view(profile['capture_worker_state'])
+        except StateUnreadable as error:
+            batches, unknown = [], unknown + [error.name]
+        if stopped or batches or unknown:
             lines += ['## Could not be learned', '']
             notice = stopped_notice(stopped) if stopped else None
             if notice:  # the same record and wording as the alert and the worker status
                 lines.append(f"- {notice[0]} {notice[1]}")
-            lines += [f"- batch {b['sequence']}: set aside on request ("
-                      + ('requested to be selected again' if b['state'] == 'reselecting' else
-                         f"`memory_runtime.py reselect --sequence {b['sequence']}` puts it back to be selected again")
-                      + ')' for b in batches]
+            lines += [f"- batch {b['sequence']}: set aside on request (its original, fingerprints and reason are "
+                      "kept; it cannot be reconsidered with a command today)" for b in batches]
+            lines += [f"- {name} in the capture worker state cannot be read now; what it holds is unknown"
+                      for name in unknown]
             lines.append('')
     notes_dir = Path(profile['state_dir']) / 'project-notes'
     topics = sorted(notes_dir.glob('*.md')) if notes_dir.exists() else []

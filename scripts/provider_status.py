@@ -51,34 +51,44 @@ ALERTS_PROJECTED_CODES = {
 }
 
 
-STOPPED_STATES = ('prepared', 'decided', 'not_prepared', 'reselection_requested')
+STOPPED_STATES = ('prepared', 'decided', 'not_prepared', 'unreadable')
 SAFE_CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
 SAFE_TYPE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 SAFE_SINCE = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ')
+SAFE_FILE = re.compile(r'(capture-head|index|set-aside|batch-\d+|source-group-after-\d+|embedding(-organization)?-index)\.json')
 OPERATION = re.compile(r"[^\x00-\x1f\x7f]{1,300} --sequence (\d+) --reason '<why>'")
 
 
 def stopped_notice(stopped):
     """Summary (<= 280) and action (<= 500) for a stopped capture head: the one wording of the
-    alert, the worker status and the night report, built only from checked fields: the batch, since when, the cycles, a safe reason code (and exception class) and the
-    exact operation that works from its state. None when a field does not check."""
+    alert, the worker status and the night report, built only from checked fields: the batch (None
+    when the head itself cannot be read), since when, the cycles, a safe reason code (and exception
+    class), the state file that cannot be read, and the exact operation that works from its state.
+    None when a field does not check."""
     try:
         sequence, cycles, state = stopped['sequence'], stopped['cycles'], stopped['state']
         reason, error_type, operation = stopped['reason'], stopped.get('error_type'), stopped.get('operation')
-        if (type(sequence) is not int or sequence < 1 or type(cycles) is not int or cycles < 0
+        file = stopped.get('file')
+        if (not (type(sequence) is int and sequence >= 1 or sequence is None and state == 'unreadable')
+                or type(cycles) is not int or cycles < 0
                 or state not in STOPPED_STATES or not SAFE_CODE.fullmatch(reason or '')
                 or not SAFE_SINCE.fullmatch(stopped.get('since') or '')
                 or (error_type is not None and not SAFE_TYPE.fullmatch(error_type))
-                or (operation is None) != (state in ('decided', 'not_prepared'))
+                or (file is not None and not SAFE_FILE.fullmatch(file)) or (file is None) != (state != 'unreadable')
+                or (operation is None) != (state != 'prepared')
                 or (operation is not None and not OPERATION.fullmatch(operation))):
             return None
     except (KeyError, TypeError):
         return None
+    if state == 'unreadable':
+        summary = (f"Capture stopped{f' since batch {sequence} ({cycles} cycles)' if sequence else ''}: "
+                   f"{file} cannot be read now (state_unreadable).")
+        return summary, (f'Nothing is decided from it while it cannot be read: check {file} in the worker state '
+                         'directory (disk, permissions, contents); the next cycle continues once it can be read.')
     summary = (f"Capture stopped since batch {sequence} ({stopped['since']}; {cycles} cycles; "
                f"{reason}{', ' + error_type if error_type else ''}).")
-    action = (f'A selection again waits for this slot and its batch cannot be built; withdraw the request '
-              f'(the batch stays set aside, its original is kept): {operation}' if state == 'reselection_requested' else
-              f'Set it aside (its original is kept, nothing else is lost): {operation}' if operation else
+    action = (f'Set it aside (its original is kept, nothing else is lost; it cannot be reconsidered with a '
+              f'command today): {operation}' if operation else
               'The next cycle finishes it once its cause is fixed.' if state == 'decided' else
               'No batch is prepared yet, so nothing can be set aside: fix the cause (the captured source, '
               'its storage or this version) and the next cycle retries.')

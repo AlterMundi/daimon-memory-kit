@@ -166,49 +166,46 @@ This mode does not admit a mere title match as proof of semantic continuity.
 A batch that does not move stays where it is; nothing is set aside by itself. Each new head
 batch is recorded before it is worked on, at the start of a cycle and before every capture
 step within it, with how many cycles have started with it (`capture-head.json` in the state
-directory), so a cycle cut short during any batch is still counted. A selection again
-committed into the head slot starts its count anew. The operational alert `capture_stopped`
-goes out in the same cycle when a selection spends its corrections or a requested selection
-again cannot be built, and at the start of the second cycle with the same head for any other cause
-(including a cycle that never finished). It carries the batch, since when, the cycles and a
-safe reason (a code and an exception class, never raw text), and names the operation that
-gets the head out of the state it stands in; the projection the receiving Alerts service
-reads carries the same batch, reason and operation in its summary and action. It withdraws
-by itself when the head moves. One record (`stopped` in `capture-head.json`), derived again
-from the head at the end of every cycle, is what the alert, the worker status and the night
-report show, in the same words; the night report lists it under "Could not be learned" as
-"Capture stopped since batch N".
+directory), so a cycle cut short during any batch is still counted. The operational alert
+`capture_stopped` goes out in the same cycle when a selection spends its corrections or a
+state file cannot be read, and at the start of the second cycle with the same head for any
+other cause (including a cycle that never finished). It carries the batch, since when, the
+cycles and a safe reason (a code and an exception class, never raw text), and names the
+operation that gets the head out of the state it stands in; the projection the receiving
+Alerts service reads carries the same batch, reason and operation in its summary and action.
+It withdraws by itself when the head moves. One record (`stopped` in `capture-head.json`),
+derived again from the head at the end of every cycle, is what the alert, the worker status
+and the night report show, in the same words; the night report lists it under "Could not be
+learned" as "Capture stopped since batch N".
 
 ```
 python scripts/memory_runtime.py set-aside --profile <profile> --sequence <head batch> --reason '<why>'
-python scripts/memory_runtime.py reselect  --profile <profile> --sequence <batch> --reason '<why>'
 ```
 
 - A prepared batch not yet decided (awaiting the model, between lookups, after
-  corrections, proposed, staged, failed, deferred, a selection again, or begun by another
-  version): `set-aside`. It reads neither the original nor any answer; the next cycle
-  decides the batch as omitted, keeps the original and lists it as set aside on request.
+  corrections, proposed, staged, failed, deferred, or begun by another version):
+  `set-aside`. It reads neither the original nor any answer; the next cycle decides the
+  batch as omitted, keeps the original and lists it as set aside on request.
 - A batch the ledger already decided: no operation. The next cycle finishes it without
   restoring its sources, which were verified when the write happened.
 - No batch prepared yet (a captured source that cannot be restored or parsed): nothing to
   set aside; the alert says so. Fix the cause and the next cycle retries (#158).
-- A selection again requested but not built (its original cannot be verified):
-  `set-aside --sequence <the set-aside batch>`, which withdraws the request.
+- A state file that cannot be read: no operation; the alert names the file.
 
-`reselect` puts a batch set aside on request back to be selected again. It verifies the
-archived job against the ledger and the fingerprint of each source revision restored from
-the inbox, and writes only the request (in `set-aside.json`); it never builds the batch. The
-worker builds it in the next free head slot, before later input, verifying the original
-again. If it cannot (the original was damaged since), the alert goes out at once and names
-`set-aside` with the set-aside batch's number, which withdraws the request without reading
-the original, from any state: the request alone, or its batch already built at the head
-(which is then set aside as above). The next input then proceeds.
+What is set aside cannot be reconsidered with a command today; `set-aside` says so when it
+runs. `set-aside.json` keeps, for each batch, what such a command would need: the archived
+job and its ledger event, each source revision's fingerprint and the reason given.
 
-`set-aside`, `reselect` and the withdrawal each make one write. When that write reports an
-error (an fsync after the rename, for example), they read it back and tell the truth: "not
-recorded; nothing will happen", or recorded with durability not confirmed (`"durable":
-false`; for `reselect`, with the `set-aside` command that withdraws it). Every later write
-is the worker's and is finished by its next run without another model call.
+`set-aside` makes one write and answers what it knows: `recorded` (read back; with
+`"durable": false` when its write reported an error after the file was replaced),
+`not_recorded` (proven: reading it back shows no mark; nothing will happen) or `unknown`
+(its write reported an error and it cannot be read back), naming where to look.
+
+Unknown is not absent. A state file is taken as absent only when the system says it does
+not exist. Any other read error (or contents that do not parse) is never read as "none":
+`set-aside` changes nothing and says which file; the worker decides nothing from it, stops
+capture in place and alerts at once (`state_unreadable`, naming the file), writing no head
+record over one it cannot read; the night report says that file cannot be read.
 
 A final selection is validated whole before anything is written, including a self-link
 that vanishes, an applied selection that selects nothing once combined, and a record

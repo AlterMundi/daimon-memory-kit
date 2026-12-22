@@ -1,7 +1,7 @@
 """A head batch that does not move stays where it is (rumbo ruling on #161): the worker writes the
 head and its cycles before working, the alert goes out by effect (corrections spent: that cycle;
 any other cause: the second cycle with the same head), names the operation that works from that
-state and withdraws when the head moves. set-aside never reads the original; reselect verifies it."""
+state and withdraws when the head moves. set-aside never reads the original. Unknown is not absent."""
 # ruff: noqa: F811
 import json
 
@@ -9,7 +9,7 @@ import pytest
 
 from tests.test_portable_producer import setup  # noqa: F401
 from memory_worker import run as worker
-from portable_producer import process_once, set_aside, reselect, set_aside_entries, head_operation
+from portable_producer import process_once, set_aside, set_aside_entries, head_operation
 from provider_status import Alerts
 import selection_navigation
 import version_switch
@@ -91,33 +91,28 @@ def test_a_writer_failure_outside_any_list_stops_visibly_and_set_aside_gets_it_o
     assert len(calls) == 1 and chapters(memory) == []
 
 
-def test_a_damaged_original_is_refused_by_reselect_and_a_damaged_head_by_set_aside(setup, monkeypatch):
-    """(B) An inbox revision of a set-aside batch changes: reselect says so and touches nothing. If it
-    changes after reselect, the head stops, the alert names set-aside, which needs no original, and
-    later input is learned."""
+def test_a_damaged_head_gets_out_with_set_aside_and_later_input_is_learned(setup, monkeypatch):
+    """(B, without reselect) An inbox revision of the head batch changes: the head stops, the alert
+    names set-aside, which needs no original, its record keeps the fingerprints, and later input
+    is learned."""
     memory, inbox, state, propose, binding, _, raw = setup
     with pytest.raises(RuntimeError):
         again(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
-    set_aside(memory, inbox, state, 1, 'first')
-    assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
     real = inbox.restore
     monkeypatch.setattr(inbox, 'restore', lambda revision: b'tampered')
-    before = (state/'set-aside.json').read_text()
-    with pytest.raises(ValueError, match='changed; nothing was changed'):
-        reselect(memory, inbox, state, 1, 'try')
-    assert (state/'set-aside.json').read_text() == before and not (state/'batch-2.json').exists()
-    monkeypatch.setattr(inbox, 'restore', real)
-    assert reselect(memory, inbox, state, 1, 'the selector was fixed') == dict(state='requested', sequence=1)
-    assert not (state/'batch-2.json').exists()  # reselect builds nothing; the worker does
-    monkeypatch.setattr(inbox, 'restore', lambda revision: b'tampered')
-    status = cycle(memory, inbox, state, propose, binding)  # it cannot build it: alert at once, naming set-aside
-    assert status['stopped']['state'] == 'reselection_requested' and not (state/'batch-2.json').exists()
-    assert status['stopped']['operation'] == f"{COMMAND} --sequence 1 --reason '<why>'"
-    assert set_aside(memory, inbox, state, 1, 'its source cannot be restored')['state'] == 'reselection_withdrawn'
+    cycle(memory, inbox, state, propose, binding)
+    status = cycle(memory, inbox, state, propose, binding)
+    assert status['stopped']['sequence'] == 1 and status['stopped']['operation'].endswith("--sequence 1 --reason '<why>'")
+    answer = set_aside(memory, inbox, state, 1, 'its source cannot be restored')
+    assert answer['state'] == 'recorded' and 'cannot be reconsidered with a command today' in answer['note']
+    assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
+    entry = set_aside_entries(state)[0]
+    job = json.loads((state/'batch-1.json').read_text())
+    assert entry['revisions'] == job['inputs']['revisions'] and entry['note'] == 'its source cannot be restored'
+    assert entry['job'] == 'batch-1.json' and entry['input_hash'] == job['input_hash'] and entry['event_key']
     monkeypatch.setattr(inbox, 'restore', real)
     next_input(inbox, raw)
     assert again(memory, inbox, state, newest(), binding)['receipt']['state'] == 'applied'
-    assert set_aside_entries(state)[0]['state'] == 'set_aside'
 
 
 def test_each_lookup_request_is_judged_once_by_its_reader_and_the_model_sees_the_error(setup):
@@ -261,20 +256,12 @@ def state_of(setup, monkeypatch, name):
         (state/'batch-1.json').write_text(json.dumps(job))
         with pytest.raises(ValueError, match='another version'):
             again(memory, inbox, state, propose, binding)
-    elif name == 'a selection again':
-        with pytest.raises(RuntimeError):
-            again(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
-        set_aside(memory, inbox, state, 1, 'first')
-        again(memory, inbox, state, forbidden, binding)
-        reselect(memory, inbox, state, 1, 'again')
-        again(memory, inbox, state, answers([], lambda s: lookup), binding, navigation_steps=1)
-        return 2
     return 1
 
 
 STATES = ['awaiting the model', 'between lookups', 'after a correction', 'corrections spent',
           'proposed, not staged', 'staged, uncommitted', 'writer refusals spent', 'failed in the surroundings',
-          'deferred', 'begun by another version', 'a selection again']
+          'deferred', 'begun by another version']
 
 
 @pytest.mark.parametrize('name', STATES)
@@ -283,7 +270,7 @@ def test_set_aside_gets_the_head_out_of_every_state_it_can_stand_in(setup, monke
     sequence = state_of(setup, monkeypatch, name)
     before = chapters(memory)
     assert head_operation(memory, state, sequence, COMMAND)[0] == 'prepared'
-    assert set_aside(memory, inbox, state, sequence, 'chosen by the being')['state'] == 'set_aside_requested'
+    assert set_aside(memory, inbox, state, sequence, 'chosen by the being')['state'] == 'recorded'
     result = again(memory, inbox, state, forbidden, binding)
     assert result['state'] == 'complete' and result['receipt']['state'] == 'omitted'
     assert result['set_aside'] == 'requested' and chapters(memory) == before
@@ -403,110 +390,118 @@ def good(s):
     return dict(outcome='applied', reason='Encounter', links=[], records=[record(s)])
 
 
-def test_reselect_only_requests_and_a_request_not_recorded_says_nothing_will_happen(setup, monkeypatch):
-    from portable_producer import NotRecorded
-    memory, inbox, state, binding, raw = set_aside_first(setup)
-    restore = failing_write(monkeypatch, 'set-aside.json')
-    with pytest.raises(NotRecorded, match='not recorded; nothing will happen'):
-        reselect(memory, inbox, state, 1, 'try')
-    restore()
-    assert set_aside_entries(state)[0]['state'] == 'set_aside' and not (state/'batch-2.json').exists()
-    assert again(memory, inbox, state, forbidden, binding)['state'] == 'idle' and chapters(memory) == []
+def unreadable(monkeypatch, name, times=None):
+    """Reading the state file `name` fails (EIO), always or for the next `times` reads."""
+    import pathlib
+    real, left = pathlib.Path.read_text, dict(n=times)
+    def read_text(self, *a, **k):
+        if self.name == name and (left['n'] is None or left['n'] > 0):
+            if left['n'] is not None:
+                left['n'] -= 1
+            raise OSError(5, 'Input/output error')
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    return lambda: monkeypatch.setattr(pathlib.Path, 'read_text', real)
 
 
-def test_reselect_recorded_without_confirmed_durability_says_so_and_the_worker_builds_it(setup, monkeypatch):
-    """SabioAstra r3 (1): an fsync error after the request's rename. The command reports the truth
-    (recorded, durability not confirmed); the worker builds the batch from the request."""
-    memory, inbox, state, binding, raw = set_aside_first(setup)
-    restore = failing_write(monkeypatch, 'set-aside.json', after_rename=True)
-    assert reselect(memory, inbox, state, 1, 'the selector was fixed') == dict(state='requested', sequence=1, durable=False)
-    restore()
-    assert not (state/'batch-2.json').exists()
-    calls = []
-    status = worker(memory, inbox, state, answers(calls, good), binding, **LONG)['status']
-    assert len(calls) == 1 and chapters(memory) == ['Jo'] and 'stopped' not in status
-    assert set_aside_entries(state)[0]['state'] == 'reselected'
-
-
-def test_an_fsync_error_after_the_worker_builds_the_batch_is_finished_by_the_next_cycle(setup, monkeypatch):
-    memory, inbox, state, binding, raw = set_aside_first(setup)
-    reselect(memory, inbox, state, 1, 'the selector was fixed')
-    restore = failing_write(monkeypatch, 'batch-2.json', after_rename=True)
-    calls = []
-    with pytest.raises(OSError):
-        again(memory, inbox, state, answers(calls, good), binding)
-    restore()
-    assert again(memory, inbox, state, answers(calls, good), binding)['receipt']['state'] == 'applied'
-    assert len(calls) == 1 and set_aside_entries(state)[0]['state'] == 'reselected'
-
-
-@pytest.mark.parametrize('damage', ['inbox revision', 'archived job missing', 'archived job unreadable'])
-def test_a_requested_selection_again_whose_original_is_damaged_is_withdrawn_by_set_aside(setup, monkeypatch, damage):
-    """SabioAstra r3 (2): the request is recorded and its original is damaged. The worker cannot build
-    it: alert at once naming set-aside, which withdraws the request without reading the original;
-    the next intact input is learned."""
-    memory, inbox, state, binding, raw = set_aside_first(setup)
-    reselect(memory, inbox, state, 1, 'the selector was fixed')
-    real = inbox.restore
-    if damage == 'inbox revision':
-        monkeypatch.setattr(inbox, 'restore', lambda revision: b'tampered')
-    elif damage == 'archived job missing':
-        (state/'batch-1.json').unlink()
-    else:
-        (state/'batch-1.json').write_text('{')
-    status = worker(memory, inbox, state, forbidden, binding, **LONG)['status']
-    assert status['phases']['capture']['reason_code'] == 'reselection_original_unavailable'
-    assert status['stopped']['operation'] == f"{COMMAND} --sequence 1 --reason '<why>'"
-    with pytest.raises(ValueError, match='already requested'):
-        reselect(memory, inbox, state, 1, 'again')
-    assert set_aside(memory, inbox, state, 1, 'its original is gone') == dict(state='reselection_withdrawn', sequence=1)
-    monkeypatch.setattr(inbox, 'restore', real)
-    next_input(inbox, raw)
-    calls = []
-    later = lambda s: dict(outcome='applied', reason='Encounter', links=[],
-                           records=[record(s, key='later', title='A later lesson', source_ids=[s[-1]['id']])])
-    status = worker(memory, inbox, state, answers(calls, later), binding, **LONG)['status']
-    assert chapters(memory) == ['A later lesson'] and open_alerts(inbox) == [] and 'stopped' not in status
-    assert set_aside_entries(state)[0]['state'] == 'set_aside'
-
-
-def test_a_built_selection_again_is_set_aside_by_naming_its_original_batch(setup, monkeypatch):
-    memory, inbox, state, binding, raw = set_aside_first(setup)
-    reselect(memory, inbox, state, 1, 'the selector was fixed')
-    with pytest.raises(RuntimeError):
-        again(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
-    assert (state/'batch-2.json').exists()
-    monkeypatch.setattr(inbox, 'restore', lambda revision: b'tampered')
-    assert set_aside(memory, inbox, state, 1, 'give up') == dict(state='set_aside_requested', sequence=2)
-    assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
-    assert set_aside_entries(state)[0]['state'] == 'set_aside' and chapters(memory) == []
-
-
-@pytest.mark.parametrize('after_rename', [False, True])
-def test_set_aside_and_withdrawal_tell_the_truth_when_their_one_write_fails(setup, monkeypatch, after_rename):
-    from portable_producer import NotRecorded
+def prepared_head(setup):
     memory, inbox, state, propose, binding, _, raw = setup
     with pytest.raises(RuntimeError):
         again(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
-    restore = failing_write(monkeypatch, 'batch-1.json', after_rename=after_rename)
-    if after_rename:
-        assert set_aside(memory, inbox, state, 1, 'first') == dict(state='set_aside_requested', sequence=1, durable=False)
-    else:
-        with pytest.raises(NotRecorded):
-            set_aside(memory, inbox, state, 1, 'first')
-        restore()
+    return memory, inbox, state, propose, binding
+
+
+def test_set_aside_answers_recorded_when_its_write_errs_after_the_rename_and_reads_back(setup, monkeypatch):
+    memory, inbox, state, propose, binding = prepared_head(setup)
+    restore = failing_write(monkeypatch, 'batch-1.json', after_rename=True)
+    answer = set_aside(memory, inbox, state, 1, 'first')
+    restore()
+    assert answer['state'] == 'recorded' and answer['durable'] is False
+    assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
+
+
+def test_set_aside_answers_not_recorded_only_when_it_is_proven(setup, monkeypatch):
+    memory, inbox, state, propose, binding = prepared_head(setup)
+    restore = failing_write(monkeypatch, 'batch-1.json')
+    assert set_aside(memory, inbox, state, 1, 'first') == dict(sequence=1, state='not_recorded', note='nothing will happen')
+    restore()
+    assert again(memory, inbox, state, propose, binding)['receipt']['state'] == 'applied'
+
+
+def test_set_aside_answers_unknown_when_the_write_errs_and_it_cannot_be_read_back(setup, monkeypatch):
+    """SabioAstra r4 (1) on set-aside: fsync fails after the rename and the read-back fails too. The
+    answer is unknown, naming where to look, never "nothing will happen"."""
+    memory, inbox, state, propose, binding = prepared_head(setup)
+    restore_write = failing_write(monkeypatch, 'batch-1.json', after_rename=True)
+    import portable_producer
+    real_read = portable_producer.read_state
+    def read_state(path, default=None):
+        if Path(path).name == 'batch-1.json' and seen['written']:
+            raise portable_producer.StateUnreadable('batch-1.json')
+        return real_read(path, default)
+    from pathlib import Path
+    seen = dict(written=False)
+    real_ckpt = portable_producer.checkpoint
+    def checkpoint(path, value):
+        seen['written'] = True
+        return real_ckpt(path, value)
+    monkeypatch.setattr(portable_producer, 'checkpoint', checkpoint)
+    monkeypatch.setattr(portable_producer, 'read_state', read_state)
+    answer = set_aside(memory, inbox, state, 1, 'first')
+    assert answer['state'] == 'unknown' and 'batch-1.json' in answer['look'] and 'nothing will happen' not in json.dumps(answer)
+    monkeypatch.setattr(portable_producer, 'read_state', real_read)
+    restore_write()
+    # It was in fact written: the next cycle sets it aside, as "unknown" allowed.
+    assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
+
+
+@pytest.mark.parametrize('name', ['index.json', 'batch-1.json'])
+def test_set_aside_changes_nothing_when_the_state_it_depends_on_cannot_be_read(setup, monkeypatch, name):
+    """SabioAstra r4 (2) on set-aside: a transient read failure is never taken for "no such batch"."""
+    from portable_producer import StateUnreadable
+    memory, inbox, state, propose, binding = prepared_head(setup)
+    before = (state/'batch-1.json').read_text()
+    restore = unreadable(monkeypatch, name)
+    with pytest.raises(StateUnreadable, match=name):
         set_aside(memory, inbox, state, 1, 'first')
     restore()
-    assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
-    reselect(memory, inbox, state, 1, 'again')
-    restore = failing_write(monkeypatch, 'set-aside.json', after_rename=after_rename)
-    if after_rename:
-        assert set_aside(memory, inbox, state, 1, 'no') == dict(state='reselection_withdrawn', sequence=1, durable=False)
-        assert set_aside_entries(state)[0]['state'] == 'set_aside'
-    else:
-        with pytest.raises(NotRecorded):
-            set_aside(memory, inbox, state, 1, 'no')
-        assert set_aside_entries(state)[0]['state'] == 'reselecting'
+    assert (state/'batch-1.json').read_text() == before
+
+
+@pytest.mark.parametrize('name', ['index.json', 'capture-head.json', 'batch-1.json'])
+def test_a_worker_state_file_that_cannot_be_read_stops_capture_in_place_and_alerts(setup, monkeypatch, name):
+    """SabioAstra r4 (2) on the worker: a read error is never absence. Nothing is decided or written
+    from it; the alert goes out at once naming the file; once it reads, capture goes on."""
+    memory, inbox, state, propose, binding = prepared_head(setup)
+    cycle(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
+    files = {p.name: p.read_bytes() for p in state.glob('*.json') if p.name != 'worker-status.json'}
+    restore = unreadable(monkeypatch, name)
+    status = cycle(memory, inbox, state, forbidden, binding)
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['state'] == 'unreadable' and stopped['file'] == name and stopped['reason'] == 'state_unreadable'
+    assert status['stopped'] == stopped and status['phases']['capture']['reason_code'] == 'state_unreadable'
+    assert chapters(memory) == [] and not (state/'batch-2.json').exists()
+    assert {p.name: p.read_bytes() for p in state.glob('*.json') if p.name not in ('worker-status.json',)} \
+        .get(name) == files.get(name)  # never written over
+    restore()
+    status = cycle(memory, inbox, state, propose, binding)
+    assert chapters(memory) == ['Jo'] and open_alerts(inbox) == [] and 'stopped' not in status
+
+
+def test_a_set_aside_registry_that_cannot_be_read_is_not_reported_as_none(setup, monkeypatch, tmp_path):
+    import session_harvest
+    memory, inbox, state, propose, binding = prepared_head(setup)
+    set_aside(memory, inbox, state, 1, 'first')
+    again(memory, inbox, state, forbidden, binding)
+    restore = unreadable(monkeypatch, 'set-aside.json')
+    status = cycle(memory, inbox, state, forbidden, binding)
+    assert status['set_aside_unreadable'] is True and 'set_aside' not in status
+    result = dict(being='fixture', planned_at='2026-12-23T03:00:00', mode='live', quota=dict(state='ok'),
+                  requests=[], deferred_by_quota=[], skipped=[])
+    report = session_harvest.night_report(result, dict(budget={}, state_dir=str(tmp_path / 'harvest'),
+                                                       capture_worker_state=str(state)))
+    assert 'set-aside.json in the capture worker state cannot be read now' in report
+    restore()
 
 
 def test_the_status_never_keeps_the_operation_of_a_decided_batch(setup, tmp_path):
@@ -558,16 +553,6 @@ def test_a_declared_kind_outside_dmk_is_still_held_and_reported_not_corrected(se
     assert len(calls) == 1 and result['held_from_dmk'] == 1 and chapters(memory) == ['Jo']
 
 
-def test_a_selection_again_into_a_waiting_head_starts_its_count_anew(setup):
-    import time
-    from memory_worker import _enter_head
-    memory, inbox, state, binding, raw = set_aside_first(setup)
-    prior = dict(sequence=2, cycles=5, since_ns=time.time_ns(), waiting=True, reason='phase_failed')
-    assert _enter_head(state, inbox, 'o', prior, new_cycle=True)['cycles'] == 6
-    reselect(memory, inbox, state, 1, 'the selector was fixed')
-    assert _enter_head(state, inbox, 'o', prior, new_cycle=True)['cycles'] == 1
-
-
 def fresh(root, monkeypatch):
     """The setup fixture's world, under `root` (one per fault point)."""
     import importlib.util
@@ -592,9 +577,6 @@ def prepared(root, monkeypatch, kind):
     with pytest.raises(RuntimeError):
         again(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
     set_aside(memory, inbox, state, 1, 'first')
-    if kind == 'reselection':
-        assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
-        reselect(memory, inbox, state, 1, 'the selector was fixed')
     return memory, inbox, state, binding
 
 
@@ -603,8 +585,8 @@ def outcome(memory, state):
 
 
 @pytest.mark.parametrize('after_rename', [False, True])
-@pytest.mark.parametrize('kind', ['set_aside', 'reselection'])
-def test_every_write_while_a_set_aside_or_reselected_batch_is_decided_is_recovered_by_running_again(tmp_path, monkeypatch, kind, after_rename):
+@pytest.mark.parametrize('kind', ['set_aside'])
+def test_every_write_while_a_set_aside_batch_is_decided_is_recovered_by_running_again(tmp_path, monkeypatch, kind, after_rename):
     """A fault at each checkpoint and at each ledger step: the next run finishes with the same
     decision, no further model call, and the registry and cursor where a clean run leaves them."""
     import portable_producer
@@ -623,7 +605,7 @@ def test_every_write_while_a_set_aside_or_reselected_batch_is_decided_is_recover
     calls = []
     again(memory, inbox, state, answers(calls, good), binding)
     expected, total, model = outcome(memory, state), len(seen), len(calls)
-    assert total >= 3 and expected[1] == ('reselected' if kind == 'reselection' else 'set_aside')
+    assert total >= 3 and expected[1] == 'set_aside'
     points = [('write', n) for n in range(1, total+1)] + [
         ('ledger', p) for p in ('before_stage', 'after_stage', 'after_canon_commit')]
     for point in points:
@@ -644,11 +626,24 @@ def test_every_write_while_a_set_aside_or_reselected_batch_is_decided_is_recover
 
 
 
-def test_the_night_report_says_reselect_puts_the_batch_back_to_be_selected_again(setup, tmp_path):
+def test_the_night_report_says_a_set_aside_batch_cannot_be_reconsidered_with_a_command_today(setup, tmp_path):
     import session_harvest
     memory, inbox, state, binding, raw = set_aside_first(setup)
     result = dict(being='fixture', planned_at='2026-12-23T03:00:00', mode='live', quota=dict(state='ok'),
                   requests=[], deferred_by_quota=[], skipped=[])
     report = session_harvest.night_report(result, dict(budget={}, state_dir=str(tmp_path / 'harvest'),
                                                        capture_worker_state=str(state)))
-    assert 'reselect --sequence 1` puts it back to be selected again' in report
+    assert 'batch 1: set aside on request' in report and 'cannot be reconsidered with a command today' in report
+    assert 'reselect' not in report
+
+
+def test_alerts_receives_which_state_file_cannot_be_read(setup, monkeypatch):
+    from provider_status import safe_projection
+    memory, inbox, state, propose, binding = prepared_head(setup)
+    cycle(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
+    unreadable(monkeypatch, 'index.json')
+    cycle(memory, inbox, state, forbidden, binding)
+    item = next(i for i in safe_projection(inbox)['items'] if i['processing_state'] == 'open'
+                and i['problem_code'] == 'worker_stalled')
+    assert 'index.json cannot be read now' in item['summary'] and 'index.json' in item['action']
+    contract(item)
