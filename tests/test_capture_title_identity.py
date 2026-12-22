@@ -168,3 +168,66 @@ def test_an_update_that_would_copy_another_records_evidence_is_refused(setup):
         assert capturectl.identical_evidence(con, dict(operation='update', chapter_id=jo,
                                                        raw='Jo taught a clamp technique.')) is None
 
+
+
+# One name per read original, and a supported exit for a refusal inside the writer.
+
+def read_then(memory, final):
+    """A proposer that reads one earlier record completely, then answers `final(sources, cid, uid)`."""
+    cid = memory.add_text('episodes', 'Earlier', 'An earlier account of the clamp.')
+    uid = memory._read_chapter(cid)['record_uid']
+    def build(calls):
+        def propose(request, path):
+            calls.append(request)
+            sources = json.loads(request['messages'][1]['content'])['sources']
+            if len(calls) == 1:
+                return {'selection': dict(outcome='lookup', requests=[dict(action='read', query='', record_uid=uid,
+                                                                             offset=0, expected_revision=1)])}
+            return {'selection': final(sources, cid, uid)}
+        return propose
+    return build
+
+
+def test_two_adds_naming_one_memory_two_ways_are_one_record(setup):
+    """SabioAstra on #160: distinct titles, the same new source and the same memory, once as
+    memory:<id> and once as memory:<UID>. Both names resolve to one before records merge."""
+    memory, inbox, state, _, binding, _, _ = setup
+    def final(s, cid, uid):
+        return dict(outcome='applied', reason='Encounter', links=[], records=[
+            record(s, key='a', title='One name', source_ids=[f'memory:{cid}', s[0]['id']]),
+            record(s, key='b', title='Another name', source_ids=[f'memory:{uid}', s[0]['id']])])
+    calls = []
+    result = again(memory, inbox, state, read_then(memory, final)(calls), binding)
+    assert result['state'] == 'complete' and result['receipt']['state'] == 'applied'
+    assert result['processed_through'] > 0 and len(calls) == 2
+    assert chapters(memory) == ['Earlier', 'One name']
+
+
+def test_identical_evidence_refused_inside_the_writer_has_a_supported_exit(setup, monkeypatch):
+    """With every check before the writer bypassed, the writer refuses each attempt; after its two
+    reconciliations the batch stops, and reconcile_failed_title reopens it whatever the titles."""
+    import portable_producer
+    memory, inbox, state, _, binding, _, _ = setup
+    memory.add_text('episodes', 'Jo', final_raw(memory, inbox, state, binding))
+    monkeypatch.setattr(selection_navigation, 'identical_evidence', lambda con, record: None)
+    titles = iter(f'Telescope {n}' for n in range(10))
+    propose = answers([], lambda s: dict(outcome='applied', reason='Encounter', links=[],
+                                         records=[record(s, key='scope', title=next(titles))]))
+    for _ in range(6):
+        try:
+            assert again(memory, inbox, state, propose, binding)['state'] == 'pending'
+        except ValueError as error:
+            assert 'reconcile_failed_title' in str(error)
+            break
+    else:
+        pytest.fail('the writer refusal was expected to stop the batch')
+    with memory.connect() as con:
+        assert con.execute('SELECT reason FROM capture_events').fetchone()[0] == 'CanonicalEvidenceConflict'
+    receipt = portable_producer.reconcile_failed_title(memory, inbox, state)
+    assert receipt['state'] == 'reconciliation_prepared' and not receipt['cursor_advanced']
+    def omit(request, path):
+        assert json.loads(request['messages'][1]['content'])['title_conflicts']
+        return {'selection': dict(outcome='omitted', reason='Already retained.', records=[], links=[])}
+    result = again(memory, inbox, state, omit, binding)
+    assert result['state'] == 'complete' and result['processed_through'] > 0
+    assert chapters(memory) == ['Jo']

@@ -11,9 +11,11 @@ import os
 from pathlib import Path
 import time
 
-from capturectl import CaptureLedger, CanonicalTitleConflict, CanonicalEvidenceConflict, title_conflicts, digest, wire
+from capturectl import (CaptureLedger, CanonicalTitleConflict, CanonicalEvidenceConflict, title_conflicts,
+                        identical_evidence, digest, wire)
 from codex_coordinator import checkpoint, sync_directory
 import codex_projection as artifacts
+import dmk_scope
 import portable_capture as selection
 import selection_navigation
 import source_windows
@@ -98,7 +100,8 @@ def _refresh_changed_context(memory, job, job_path):
         raise ValueError('failed source event does not match frozen producer input')
     if row['reason'] in {'CanonicalTitleConflict', 'CanonicalEvidenceConflict'}:
         if job.get('title_reconciliations', 0) >= 2:
-            raise ValueError('title reconciliation remains pending after two attempts; inspect retained work')
+            raise ValueError('title reconciliation remains pending after two attempts; inspect retained work, '
+                             'then reopen it with portable_producer.reconcile_failed_title')
         with memory.connect() as con:
             decision = selection.selected_decision(job['proposal']['selection'],
                 selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]),
@@ -558,8 +561,25 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         return dict(state='complete',processed=processed,indexed_through=state['after'],space=cfg)
 
 
+def evidence_conflicts(con, decision):
+    """The records of a decision the writer refuses as identical evidence, whatever their titles:
+    the current record each would copy, or another record of the same decision."""
+    conflicts, seen = [], {}
+    for record in decision.get('records', []):
+        if record.get('raw_origin') != dmk_scope.SOURCE_EXCERPT:
+            continue
+        same = identical_evidence(con, record)
+        if same:
+            row = con.execute('SELECT id,record_uid,revision,title FROM chapters WHERE id=?', (same['id'],)).fetchone()
+            conflicts.append(dict(row))
+        elif record['raw'] in seen:
+            conflicts.append(dict(key=record['key'], same_evidence_as=seen[record['raw']]))
+        seen.setdefault(record['raw'], record['key'])
+    return conflicts
+
+
 def reconcile_failed_title(memory, inbox, state_dir):
-    """Explicitly reopen a proven failed title collision, retaining its event.
+    """Explicitly reopen a proven failed title collision or identical evidence, retaining its event.
 
     No inference, source advancement or canonical writes. In particular a pending
     or committed event cannot be reclassified as an uncommitted failed selection.
@@ -589,17 +609,21 @@ def reconcile_failed_title(memory, inbox, state_dir):
         with memory.connect() as con:
             row = con.execute('SELECT * FROM capture_events WHERE stream_id=? AND sequence=?',
                 ('portable:'+digest(job['owner']), job['sequence'])).fetchone()
-            if (row is None or row['state'] != 'failed' or row['reason'] not in {'ValueError','CanonicalTitleConflict'}
+            if (row is None or row['state'] != 'failed'
+                    or row['reason'] not in {'ValueError','CanonicalTitleConflict','CanonicalEvidenceConflict'}
                     or not job.get('decision_hash') or row['decision_hash'] != job['decision_hash']):
                 raise ValueError('only the exact failed title decision can be reopened')
             event = json.loads(row['payload_json'])
             if event['content'] != wire(job['inputs']) or event['event_id'] != 'portable-batch:'+job['input_hash']:
                 raise ValueError('failed source event differs')
-            decision = selection.selected_decision(job['proposal']['selection'],
-                selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]))
-            conflicts = title_conflicts(con, decision)
+            # The decision the writer refused (bound to the failed event by its hash above).
+            decision = job['decision'] if job.get('decision_for') == digest(job['proposal']) else \
+                selection.selected_decision(job['proposal']['selection'],
+                    selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]),
+                    reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
+            conflicts = title_conflicts(con, decision) + evidence_conflicts(con, decision)
         if not conflicts:
-            raise ValueError('no title collision demonstrated; preserve failed work')
+            raise ValueError('no title collision or identical evidence demonstrated; preserve failed work')
         archive = state_dir/f"batch-{job['sequence']}-title-conflict-{digest(job)}.json"
         checkpoint(archive, job)
         job.setdefault('prior_attempts',[]).append(dict(reason='verified_title_conflict',

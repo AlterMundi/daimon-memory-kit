@@ -15,7 +15,10 @@ remain. Repeated invalid responses stay visibly pending.
 For an older retained generic failure, the explicit Python API
 `portable_producer.reconcile_failed_title(memory, inbox, state_dir)` verifies the
 established owner, frozen inputs, restored source hashes, failed ledger event and
-matching decision, and demonstrates a current title collision. It archives the
+matching decision, and demonstrates a current title collision or identical evidence
+(`CanonicalEvidenceConflict`, whatever the titles; also two records of the same
+decision with one evidence). It is the supported exit once a writer refusal has
+used its two automatic reconciliations. It archives the
 exact old job and prepares reconciliation of that same event. It advances no
 cursor and invokes no model. Pending/uncertain and terminal events are refused.
 Use the installed release and owner-bound loader, after a verified canonical and

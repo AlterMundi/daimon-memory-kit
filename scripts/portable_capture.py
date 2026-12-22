@@ -271,6 +271,11 @@ def selected_decision(value, sources, canon, *, reuse_source_envelopes=False):
     fields = {'key','operation','title','source_ids','shelf','chapter_id','expected_revision','engram_type',
               *dmk_scope.SCOPE_FIELDS}
     value = json.loads(json.dumps(value))
+    # One name per completely read original: memory:<id> and memory:<UID> resolve to the UID form
+    # of the record read at its current revision, before anything compares references (merging,
+    # the early identity check, the writer). Unknown references stay as written and are refused.
+    canonical = {f"memory:{r[k]}": 'memory:'+(r.get('record_uid') or str(r['id']))
+                 for r in canon for k in ('id','record_uid') if r.get(k) is not None}
     available = {s['id']: s for s in sources}
     allowed = {s['id'] for s in sources if s.get('status') == 'new'}
     current = {r['id']: r for r in canon}
@@ -286,6 +291,7 @@ def selected_decision(value, sources, canon, *, reuse_source_envelopes=False):
         if (not isinstance(record.get('source_ids'),list) or not record['source_ids']
                 or any(not isinstance(ref,str) for ref in record['source_ids'])):
             raise ValueError(f'records[{index}] requires a nonempty array of string source_ids')
+        record['source_ids'] = list(dict.fromkeys(canonical.get(ref, ref) for ref in record['source_ids']))
         if record.get('engram_type','episodic') not in {'episodic','semantic','procedural'}:
             raise ValueError(f'records[{index}] has an unsupported engram_type')
         if record['operation'] == 'add' and (not isinstance(record.get('shelf'),str) or not record['shelf'].strip()):
