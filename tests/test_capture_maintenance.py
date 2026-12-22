@@ -79,7 +79,7 @@ def test_mixed_native_content_preserves_attribution_bytes_and_unknowns():
     assert 'semantic content not interpreted' in text
     assert blocks[1]['channel']=='attributed_agent_message'
     assert 'local-worker' in blocks[1]['content'] and 'not signed being identity' in blocks[1]['content']
-    selected=selected_decision(dict(outcome='applied',reason='Retain attributed proposal',records=[dict(key='m',operation='add',shelf='episodes',title='Proposal only',source_ids=[blocks[1]['id']])],links=[]),blocks,[])
+    selected=selected_decision(dict(outcome='applied',reason='Retain attributed proposal',records=[dict(key='m',operation='add',shelf='episodes',title='Proposal only',kind='experience',why_durable='it shapes the shared story',source_ids=[blocks[1]['id']])],links=[]),blocks,[])
     assert 'Opaque source part' in selected['records'][0]['raw']
     assert codex_sources(raw,source='fictional',previous=raw)['sources'][0]['status']=='earlier_context'
 

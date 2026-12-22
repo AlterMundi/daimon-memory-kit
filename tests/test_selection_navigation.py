@@ -48,7 +48,7 @@ def correcting_selector(cid, uid, calls):
             return lookup('read','',uid,observed[-1]['next_offset'],1)
         assert supplied['current_canon'][0]['record_uid'] == uid
         return {'selection':dict(outcome='applied',reason='New attributed detail',records=[
-            dict(key='jo',operation='update',chapter_id=cid,expected_revision=1,title='Jo',
+            dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='jo',operation='update',chapter_id=cid,expected_revision=1,title='Jo',
                  source_ids=[f'memory:{cid}', supplied['sources'][0]['id']])],links=[])}
     return propose
 
@@ -106,14 +106,14 @@ def test_repeated_updates_preserve_attributed_envelopes_without_recursive_escapi
     initial = dict(id='first', content=original_text, channel='human_message',
                    originating_body='fixture:body', status='new')
     decision = dict(outcome='applied', reason='Observed source', records=[
-        dict(key='jo', operation='add', title='Jo', shelf='episodes', source_ids=['first'])], links=[])
+        dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='jo', operation='add', title='Jo', shelf='episodes', source_ids=['first'])], links=[])
     raw = selected_decision(decision, [initial], [])['records'][0]['raw']
     expected = [original_text]
     for revision in range(1, 13):
         origin = dict(id=7, record_uid='record', revision=revision, raw=raw)
         evidence = dict(initial, id=f'new-{revision}', content=f'Jo reported revision {revision} at C:\\data.')
         update = dict(outcome='applied', reason='New detail', records=[
-            dict(key='jo', operation='update', title='Jo', chapter_id=7,
+            dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='jo', operation='update', title='Jo', chapter_id=7,
                  expected_revision=revision, source_ids=['memory:record', evidence['id']])], links=[])
         prior = raw
         raw = selected_decision(update, [evidence], [origin],
@@ -146,7 +146,7 @@ def test_unread_update_and_changed_evidence_never_overwrite_memory(setup):
     import portable_capture
     with pytest.raises(ValueError,match='completely read'):
         portable_capture.selected_decision(dict(outcome='applied',reason='Unsafe',records=[
-            dict(key='jo',operation='update',chapter_id=cid,expected_revision=2,title='Jo',source_ids=['s'])],links=[]),
+            dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='jo',operation='update',chapter_id=cid,expected_revision=2,title='Jo',source_ids=['s'])],links=[]),
             [{'id':'s','content':'Jo reported something','status':'new'}],[])
 
 
@@ -157,9 +157,9 @@ def test_stable_reference_preserves_correction_and_coalesces_redundant_new_episo
     original=memory._read_chapter(cid)
     source=dict(id='new',content='Jo corrected it: delivery failed.',status='new',originating_body='fixture:body')
     proposal=dict(outcome='applied',reason='Correction',records=[
-        dict(key='update',operation='update',chapter_id=cid,expected_revision=1,title='Jo',
+        dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='update',operation='update',chapter_id=cid,expected_revision=1,title='Jo',
             source_ids=['memory:'+original['record_uid'],'new']),
-        dict(key='duplicate',operation='add',shelf='episodes',title='delivery failed',source_ids=['new'])],
+        dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='duplicate',operation='add',shelf='episodes',title='delivery failed',source_ids=['new'])],
         links=[dict(source='duplicate',target='update',link_type='corrects')])
     decision=portable_capture.selected_decision(proposal,[source],[original])
     assert len(decision['records'])==1 and decision['records'][0]['operation']=='update'
@@ -254,7 +254,7 @@ def test_revision_conflict_reconciles_same_event_and_preserves_attempts(setup, c
             return lookup('read','',uid,revision=2)
         assert supplied['current_canon'][0]['revision']==2
         return {'selection':dict(outcome='applied',reason='Retain concurrent correction and new detail',records=[
-            dict(key='jo',operation='update',chapter_id=cid,expected_revision=2,title='Jo',
+            dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='jo',operation='update',chapter_id=cid,expected_revision=2,title='Jo',
                  source_ids=[f'memory:{cid}',supplied['sources'][0]['id']])],links=[])}
     def crash(at):
         if at==crash_point:

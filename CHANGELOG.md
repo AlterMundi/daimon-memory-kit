@@ -1,5 +1,36 @@
 ## [Unreleased]
 
+- DMK's scope governs every automatic writer (`scripts/dmk_scope.py`, docs/session-harvest.md).
+  The worker wrote project detail because the scope had reached only the harvest.
+  - One `SCOPE` text, used by the harvest, the worker's capture and organization, and sleep
+    triage. One admission check, `CaptureLedger.assess` via `dmk_scope.admit_record`. Records
+    declare `kind` and `why_durable`.
+  - A record outside the scope, or with no declaration, is reported (`held`, `held_from_dmk`)
+    and never written. **Behaviour change:** ledger callers that declare no scope have their
+    records reported, not written.
+  - Holds are recorded against the exact input they judged and reported once, including after a
+    restart.
+  - Each written field is checked on its own (an update's effective title, the summary, the raw
+    text). Only a raw text the capture quoted from sources is exempt.
+  - Keys are checked before filtering. Validation is pure. Capture merges records only among
+    admitted ones.
+  - Retries reuse the saved requests, organization application and capture decision.
+- **Versions change only at rest** (docs/version-switch.md). Work is finished by the version
+  that began it. `dmk_release.py select` (`--check` to only check) runs a read-only check in
+  both directions for every worker profile, found from each user service's effective command as
+  the service manager reports it (refusing if that cannot be asked or a worker's profile cannot be
+  resolved). It holds the workers' writer locks from discovery through the switch, and refuses
+  if a writer is running; writers outside those locks are the operator's to stop. Only a proven
+  absence counts as nothing: it refuses while work is pending, when a job, cursor or file is
+  present but unreadable, malformed or unexplained (cursors by the writers' own readers), and
+  when pool and state directory do not match. Database and inbox are opened read-only by escaped
+  URI, reading through the WAL; no database content, job or cursor changes (SQLite's own -wal
+  and -shm may appear). The refusal names a compatible finisher and its ordinary run, and claims
+  no origin it cannot know. The worker refuses,
+  with the same check, to start on work another version began. Repair of work no version can
+  finish is deferred (#150).
+- Tests remove only their own session's temporary tree.
+
 - Harvest follow-up (SabioAstra's non-blocking notes on #145):
   - Keyed log lines (experiment log, project notes) escape every line
     boundary `str.splitlines` breaks on, not only CR and LF: VT, FF, FS, GS,

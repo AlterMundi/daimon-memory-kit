@@ -28,7 +28,7 @@ def test_reconciliation_follows_current_dependencies_and_stops_after_commit(mc):
         hint=reconciliation_plan(mc)['ready'][0]
         assert hint['chapter_id']==target
         decision=dict(outcome='applied',reason='Preserve the later correction.',records=[dict(
-            key='account',operation='update',chapter_id=target,expected_revision=hint['expected_revision'],
+            scope=dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account'),key='account',operation='update',chapter_id=target,expected_revision=hint['expected_revision'],
             title=mc._read_chapter(target)['title'],raw='The human corrected the replay report: some readings were lost.',
             engram_type='semantic')])
         apply(preview([support],mc,profile='native'),decision,memory=mc,

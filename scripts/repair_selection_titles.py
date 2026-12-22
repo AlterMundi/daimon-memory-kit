@@ -74,6 +74,11 @@ def validate_collision(original, repaired, targets, sources, canon, memory):
         r.update(operation='update',chapter_id=current['id'],expected_revision=current['revision'])
         ref = 'memory:'+str(current['id'])
         r['source_ids'] = list(dict.fromkeys([*r['source_ids'],ref]))
+        # An update says what it corrects (DMK's scope, dmk_scope.hold_update): the reconciliation
+        # may add that declaration, and nothing else.
+        given = repaired['records'][int(i)] if int(i) < len(repaired.get('records', [])) else {}
+        if isinstance(given, dict) and isinstance(given.get('corrects'), str):
+            r['corrects'] = given['corrects']
     if expected != repaired:
         raise ValueError('collision recovery may only reconcile exact targets and retain their originals')
     decision = selection.selected_decision(repaired,sources,canon)

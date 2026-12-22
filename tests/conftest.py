@@ -6,6 +6,7 @@ mutations don't leak between cases.
 from __future__ import annotations
 
 import importlib.util as iu
+import json
 import os
 import sqlite3
 import sys
@@ -174,3 +175,55 @@ def cli_module():
     spec.loader.exec_module(mod)
     sys.modules[name] = mod
     return mod
+
+
+def _remove_tree(path):
+    """Remove a test tree, including the read-only release trees dmk_release seals."""
+    import shutil
+    import stat
+
+    def writable(function, target, _exc):
+        Path(target).parent.chmod(Path(target).parent.stat().st_mode | stat.S_IWUSR)
+        try:
+            Path(target).chmod(Path(target).stat().st_mode | stat.S_IWUSR)
+        except OSError:
+            pass
+        function(target)
+    shutil.rmtree(path, onexc=writable) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=writable)
+
+
+def cleanup_session_tree(base):
+    """Remove this session's own base temp tree, read-only release installs included, and nothing
+    else: a sibling with the same owner or prefix is not this session's."""
+    base = Path(base)
+    if base.is_dir() and not base.is_symlink():
+        _remove_tree(base)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Leave nothing of this session in the temporary directory (often RAM). Only the session's
+    own base temp is removed; it holds read-only installed releases pytest cannot remove."""
+    factory = getattr(session.config, '_tmp_path_factory', None)
+    base = getattr(factory, '_basetemp', None)
+    if base is None or os.environ.get('DMK_KEEP_TEST_TMP'):
+        return
+    try:
+        cleanup_session_tree(base)
+    except OSError:
+        pass
+
+
+@pytest.fixture
+def systemd_units(monkeypatch, tmp_path):
+    """Point dmk_release's worker discovery at a fixture service manager; returns a setter
+    taking {unit: [effective argv, ...]} (or unreachable=True)."""
+    import dmk_release
+    support = Path(__file__).with_name('version_switch_support')
+    config = tmp_path / 'systemd-units.json'
+    monkeypatch.setenv('FAKE_SYSTEMD', str(config))
+    monkeypatch.setattr(dmk_release, 'BUSCTL', (sys.executable, str(support / 'fake_busctl.py'), '--json=short'))
+
+    def units(value=None, unreachable=False):
+        config.write_text(json.dumps(dict(units=value or {}, unreachable=unreachable)))
+    units()
+    return units

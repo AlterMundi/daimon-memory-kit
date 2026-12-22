@@ -27,7 +27,7 @@ def test_review_survives_source_loss_and_replays_exactly(mc, context, tmp_path):
     decision = dict(
         outcome='applied', reason='Distinct human report of a shared milestone',
         selection_version='fixture-review/v1',
-        records=[dict(operation='add', key='episode', shelf='episodes',
+        records=[dict(operation='add', key='episode', shelf='episodes', scope=dict(kind='experience',why_durable='it shapes the shared story'),
                       title='The first olive tree', engram_type='episodic',
                       raw='The human reported that Mara visited and they planted their first olive tree.')],
     )

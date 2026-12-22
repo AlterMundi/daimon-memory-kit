@@ -15,6 +15,11 @@ import dmk_release
 SCRIPT = Path(dmk_release.__file__).resolve()
 
 
+@pytest.fixture(autouse=True)
+def no_worker_units(systemd_units):
+    """select asks the user's service manager for workers; here it has none."""
+
+
 def git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True

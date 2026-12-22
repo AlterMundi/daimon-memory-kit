@@ -174,6 +174,65 @@ and never overwritten.
 
 This section is the single statement of the boundary. Other documents link here.
 
+The scope governs every path that writes DMK by itself, not only the harvest.
+`scripts/dmk_scope.py` holds the one scope text (`SCOPE`) and the one admission
+check (`hold`, `hold_update`, `admit_record`):
+
+| Writer | States `SCOPE` in | Admitted by |
+|---|---|---|
+| Session harvest | the questionnaire | `route` (`dmk_scope.hold`) |
+| Worker capture (`portable_producer`) | the proposer's policy (`portable_capture.BLOCK_POLICY`); each record declares `kind` and `why_durable` | the capture ledger |
+| Worker organization (`account_reconciliation`, through `consolidationctl.apply`) | the account prompt; the account declares `scope` | the capture ledger |
+| Sleep triage and its review (`sleep_memory_review`) | the triage memory route | the capture ledger |
+| Dream consolidation, Codex projection | the caller's declaration | the capture ledger |
+
+The capture ledger (`capturectl.CaptureLedger.assess`) is the single write path of
+every automatic writer except the harvest's `add-text`. Each record carries a
+`scope` declaration (`kind`, `why_durable`, and `context`, `corrects` or
+`already_in` when they apply). A record with no declaration, a `project` kind or
+any other guard failure is not written. It is reported in the receipt (`held`,
+with its reason), links to it are not made, and a batch with nothing admitted is
+`omitted`. The worker's status counts these as `held_from_dmk`.
+
+**A held decision is not repeated.** Each hold is recorded against the exact input it judged,
+under the current scope text:
+- **Organization:** an account's revision, its supports' revisions and the scope text
+  (`account_reconciliation.held_fingerprint`). It is not offered to the model again until one of
+  them changes. After a restart following the commit, the hold is restored from the retained job
+  and receipt.
+- **Capture:** a batch whose records are all held ends `omitted`, and its cursor moves on. A
+  repeated hold of the same record, at the same revision and under the same scope text, carries
+  `reported_before` (ledger table `dmk_scope_holds`).
+
+The worker's run status keeps `held_from_dmk` (a count and each ledger event key) across idle
+steps, with no double count on replay.
+
+**Retries reuse the saved record.** Each model request, the organization's application and the
+capture's decision (bound to its proposal) are saved before the first dispatch or commit. A retry
+uses them and never rebuilds them from today's code. Work begun by another version is not
+resumed; versions change only at rest ([version-switch.md](version-switch.md)).
+
+**How an update is judged.** As the record it leaves: the same guards as a new record, and it
+must say what it `corrects`. The title it leaves (its own, or the current one) is checked. An
+existing record changes only to correct it or to add a genuinely new interpretation of the same
+thing.
+
+**Each written field is checked on its own:** the title, the summary and the raw text. A summary
+not given is derived from the raw text. Exempt: a raw text that the worker's capture built itself
+by quoting source blocks (`raw_origin: source_excerpt`, set only by
+`source_selection.source_decision`). It is evidence, and is judged through the declared kind. The
+ledger refuses `raw_origin` from any other writer.
+
+The ledger checks record keys over the whole selection, before filtering. A duplicate is an
+explicit error, and the batch stays pending. Validation is pure: only an admitted update changes
+its support edges, and links to a held record are dropped, by key or by chapter ID. Capture merges
+records that cover the same sources only among admitted records, in any order.
+
+Writers that are not automatic keep their own authority: the being's deliberate
+curation (`memoryctl add-text`/`revise` and the curation tool), operator imports
+(`ingest_any.py`, `backfill-semantic.py`) and replication of records already
+written (`same_being_sync.py`).
+
 The owner's decisions (2026-12-22):
 
 > "decisiones y lecciones puede contaminarse con muchas cosas específicas de

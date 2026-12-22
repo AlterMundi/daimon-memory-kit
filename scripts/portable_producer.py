@@ -108,6 +108,7 @@ def _refresh_changed_context(memory, job, job_path):
         proposal=job.pop('proposal'),navigation=job.pop('navigation',{})))
     job['context_attempt'] = job.get('context_attempt',0)+1
     job.pop('decision_hash',None)
+    job.pop('decision',None)
     job['state'] = 'prepared'
     checkpoint(job_path,job)
 
@@ -118,6 +119,30 @@ def bounded_window(groups, progress, target, ceiling):
     if required is not None and required <= ceiling:
         return source_windows.select(groups, progress, required), required
     return window, target
+
+
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def capture_cursor(index):
+    """index.json as process_once consumes it; ValueError, naming no content, if malformed.
+
+    The version check (version_switch) uses this same function, so the two cannot drift. A
+    partial source window (after behind sequence, window_* fields) is valid.
+    """
+    paging = index.get('window_paging') if isinstance(index, dict) else None
+    if not (isinstance(index, dict) and isinstance(index.get('owner'), dict)
+            and _count(index.get('after')) and _count(index.get('sequence'))
+            and isinstance(index.get('source_revisions'), dict)
+            and all(_count(v) for v in index['source_revisions'].values())
+            and isinstance(index.get('window_group', ''), str)
+            and isinstance(index.get('window_progress', {}), dict)
+            and all(_count(v) for v in index.get('window_progress', {}).values())
+            and (paging is None or (isinstance(paging, dict) and paging.get('schema') == source_pages.SCHEMA
+                                    and _count(paging.get('page_bytes'))))):
+        raise ValueError('capture cursor is malformed')
+    return index
 
 
 def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
@@ -165,8 +190,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if stored is None:
                 con.execute('INSERT INTO producer_owner VALUES(?)', (wire(owner),))
         index_path = state_dir/'index.json'
-        index = json.loads(index_path.read_text()) if index_path.exists() else {
-            'owner':owner,'after':0,'sequence':0,'source_revisions':{}}
+        index = capture_cursor(json.loads(index_path.read_text()) if index_path.exists() else {
+            'owner':owner,'after':0,'sequence':0,'source_revisions':{}})
         if index['owner'] != owner:
             raise ValueError('producer index binding differs')
         sequence = index['sequence']+1
@@ -349,7 +374,12 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             job['state'] = 'proposed'
             checkpoint(job_path,job)
         canon = job.get('navigation',{}).get('canon',[])
-        decision = selection.selected_decision(job['proposal']['selection'],
+        # The retained record is the authority: the decision persisted before its first commit
+        # attempt (bound to the proposal it was made from) is applied as it is, never rebuilt
+        # from today's code, so the ledger finds the same decision identity after any
+        # interruption. A repaired or reopened proposal gets a new decision.
+        retained = job.get('decision') if job.get('decision_for') == digest(job['proposal']) else None
+        decision = retained or selection.selected_decision(job['proposal']['selection'],
             selection_navigation.effective_sources(job), canon,
             reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
         if decision['outcome'] == 'deferred':
@@ -383,7 +413,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             event_id='portable-batch:'+job['input_hash'],source_version=digest(inputs['revisions']),
             content=wire(inputs),metadata=dict(mode='reported',source_instance=binding['source_instance'],
                 subject=binding['subject']))
-        job['decision_hash'] = digest(decision)
+        job.update(decision=decision,decision_for=digest(job['proposal']),decision_hash=digest(decision))
         checkpoint(job_path,job)
         if _fault:
             _fault('before_stage')
@@ -406,7 +436,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if con.execute('SELECT envelope_json FROM native_learning_artifacts WHERE artifact_id=?',(bundle['artifact_id'],)).fetchone()[0] != wire(bundle):
                 raise ValueError('retained producer artifact differs')
         try:
-            receipt = ledger.assess(staged['event_key'],decision,_validator=preserve)
+            receipt = ledger.assess(staged['event_key'],decision,_validator=preserve,_source_excerpts=True)
         except (CanonicalContextChanged, CanonicalTitleConflict) as error:
             return {'state':'pending','reason':('canonical title conflict; reconcile current original' if isinstance(error, CanonicalTitleConflict)
                 else 'canonical context changed; next invocation refreshes evidence'),
@@ -436,6 +466,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         checkpoint(index_path,index)
         return {'state':'complete','processed_through':index['after'],'receipt':receipt,
                 'proposer_invoked':proposer_invoked,'artifact_id':artifact_id,
+                # Records outside DMK's scope: reported in the receipt (`held`), never written.
+                'held_from_dmk':len([h for h in receipt.get('held',[]) if not h.get('reported_before')]),
                 'source_group_complete':window is None or window['complete'],
                 'source_progress':window['progress'] if window else None}
 
@@ -571,6 +603,7 @@ def reconcile_failed_title(memory, inbox, state_dir):
         job.setdefault('prior_attempts',[]).append(dict(reason='verified_title_conflict',
             proposal=job.pop('proposal'), navigation=job.pop('navigation',{})))
         job.pop('decision_hash', None)
+        job.pop('decision', None)
         job.update(state='prepared', code_hash=_code_hash(), title_conflicts=conflicts,
             context_attempt=job.get('context_attempt',0)+1)
         checkpoint(path, job)

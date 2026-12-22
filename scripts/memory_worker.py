@@ -150,7 +150,8 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             safe={k:result[k] for k in ('state','reason_code','error_type','alert_id','capacity',
                 'processed_through','indexed_through','source_group_complete',
                 'minimum_required_bytes','source_max_bytes','processed','proposer_invoked',
-                'ready_accounts','blocked_accounts','organized_through','organization_indexed_through') if k in result}
+                'ready_accounts','blocked_accounts','organized_through','organization_indexed_through',
+                'held_from_dmk') if k in result}
             problem=result.get('provider_problem',{})
             code=problem.get('code') or result.get('reason_code')
             if code in ACTIONS:
@@ -166,6 +167,16 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             elif result['state'] in {'pending','deferred'} and not safe.get('reason_code'):
                 safe['reason_code']='inspect_retained_phase_work'
             status['phases'][phase]=safe
+            if result.get('held_from_dmk'):
+                # The run's report keeps what DMK's scope held, across later idle steps: a count
+                # and the receipt (ledger event key) that holds each reason. One event counts once,
+                # however often a replay reports it.
+                event_key=result.get('event_key') or (result.get('receipt') or {}).get('event_key')
+                reported=status.setdefault('held_from_dmk',dict(count=0,receipts=[]))
+                if not any(r['phase']==phase and r['event_key']==event_key for r in reported['receipts']):
+                    reported['receipts'].append(dict(phase=phase,event_key=event_key,held=result['held_from_dmk'],
+                        reason_code=result.get('reason_code') or 'record_held_outside_dmk_scope'))
+                    reported['count']+=result['held_from_dmk']
             status.update(steps=len(outcomes),updated_ns=time.time_ns())
             checkpoint(path,status)
             if result['state'] in {'idle','pending','deferred'}:

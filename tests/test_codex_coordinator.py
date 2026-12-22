@@ -20,7 +20,7 @@ def operation(setup, tmp_path):
     request = dict(schema=coordinator.REQUEST, database=str(mc.DB_PATH), codex_home=str(home),
         selection=selection, learning=dict(source_event_id='native-turn:units', sequence=1,
         selection_version='fixture:source-qualified:v1', reason='Actual new local outcomes; no deployed effect.',
-        records=[dict(key='units', operation='add', shelf='library', title='Explicit sample units',
+        records=[dict(scope=dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account'),key='units', operation='add', shelf='library', title='Explicit sample units',
                       raw=note.read_text(), engram_type='procedural')],
         support={'units':[dict(member=note.relative_to(home/'memories').as_posix(),
                                text='Explicit millivolt units passed locally.')]},

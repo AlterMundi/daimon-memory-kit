@@ -70,5 +70,6 @@ def source_decision(value, sources, canon, *, reuse_source_envelopes=False):
                              'copy a contiguous phrase verbatim, preserving case and punctuation, '
                              'from that record\'s source_ids (not another record\'s evidence)')
         record['raw'] = '\n\n'.join(blocks)
+        record['raw_origin'] = 'source_excerpt'  # dmk_scope.SOURCE_EXCERPT: quoted, not authored
         record['metadata'] = {'mode':'reported'}
     return decision

@@ -20,6 +20,7 @@ import traceback
 from capture_inbox import Inbox
 from codex_memory_provider import NATIVE_REVIEW_MODELS
 import account_reconciliation
+import version_switch
 import memory_worker
 from memory_models import Models, authorize_retry, reconcile_policy
 import snapshot_store
@@ -497,7 +498,7 @@ def reconcile(value, request_path, reason):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy"])
+    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy", "pending"])
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument(
         "--request",
@@ -524,6 +525,24 @@ def main(argv=None):
             result = retry(value, args.request, args.reason)
         elif args.command == "reconcile-policy":
             result = reconcile(value, args.request, args.reason)
+        elif args.command in {"pending", "run"}:
+            # The version switch check (version_switch), read-only. `pending` reports any
+            # unfinished work (select runs it holding the writer locks); the worker refuses to
+            # start on work it did not begin, checking under its own locks.
+            if args.command == "run":
+                with version_switch.writers_stopped(value["inbox"]):
+                    result = version_switch.inspect(value, args.profile.resolve())
+            else:
+                result = version_switch.inspect(value, args.profile.resolve())
+            foreign = result["problems"] or any(i["version"] != "this" for i in result["items"])
+            if args.command == "pending" or foreign:
+                print(json.dumps(result))
+                if result["message"]:
+                    print(result["message"], file=sys.stderr, flush=True)
+                if args.command == "run":
+                    outcome_line(args.command, 3)
+                return 3 if (foreign if args.command == "run" else result["state"] == "refused") else 0
+            result = run(value)["status"]
         else:
             result = run(value)["status"]
     except Exception as error:
@@ -575,7 +594,8 @@ def outcome_line(command, code, *, status=None, error=None):
     Only closed codes, type names and code locations are written; no
     exception text, memory content, paths, context or credentials.
     """
-    meaning = {0: "idle", 1: "launch_failed", 2: "pending"}.get(code, "unknown")
+    meaning = {0: "idle", 1: "launch_failed", 2: "pending",
+               3: "refused_work_of_another_version"}.get(code, "unknown")
     parts = [f"dmk-worker command={command} exit={code} outcome={meaning}"]
     if error is not None:
         parts.append(f"error_type={type(error).__name__}")

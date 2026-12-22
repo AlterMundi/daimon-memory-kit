@@ -14,6 +14,8 @@ Standard library only, so an installed runtime can install its successor.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import gzip
 import hashlib
 import io
@@ -350,21 +352,170 @@ def _point(runtime: Path, name: str, tag: str) -> None:
     os.replace(staged, runtime / name)
 
 
-def select(tag: str, root: Path) -> dict:
+# The user's service manager, asked over D-Bus for each unit's effective ExecStart (drop-ins
+# applied, specifiers expanded) as exact argv lists in JSON: no unit file or command line is
+# parsed here. Tests point this at a fixture.
+BUSCTL = ("busctl", "--user", "--json=short")
+SYSTEMD = ("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
+
+
+def _systemd(*call: str):
+    try:
+        result = subprocess.run([*BUSCTL, *call], capture_output=True, text=True, timeout=60)
+        if result.returncode == 0:
+            return json.loads(result.stdout)["data"]
+        reason = f"exit {result.returncode}"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        reason = type(error).__name__
+    raise ReleaseError(f"could not ask the user's service manager which workers are configured ({reason}); "
+                       "a worker that cannot be seen is not proof that none exists")
+
+
+def _unit_path(name: str) -> str:
+    return SYSTEMD[1] + "/unit/" + "".join(c if c.isascii() and c.isalnum() else f"_{ord(c):02x}" for c in name)
+
+
+def _worker_profile(root: Path, argv: list[str]) -> Path | str | None:
+    """The profile of a `<root>/.../memory_runtime.py run` command; a reason when it cannot be
+    resolved; None only when the command is provably not a worker of this install."""
+    roots = {root.absolute(), root.resolve()}
+    for at, word in enumerate(argv):
+        if Path(word).name != "memory_runtime.py":
+            continue
+        if "$" in word or not Path(word).is_absolute():
+            return "its memory_runtime.py path is not an absolute path before the command runs"
+        if not any(Path(p).is_relative_to(r) for p in (os.path.abspath(word), os.path.realpath(word)) for r in roots):
+            continue  # a provably different install
+        rest = argv[at + 1:]
+        if "run" not in rest:
+            return None
+        values = [rest[i + 1] if w == "--profile" and i + 1 < len(rest) else w[len("--profile="):]
+                  for i, w in enumerate(rest) if w == "--profile" or w.startswith("--profile=")]
+        if len(values) != 1:
+            return "no single --profile"
+        value = values[0]
+        if "$" in value or not Path(value).is_absolute():
+            return "the profile is not an absolute path before the command runs"
+        try:
+            os.stat(value)
+        except FileNotFoundError:
+            return "the profile does not exist"
+        except OSError as error:
+            return f"the profile could not be read ({type(error).__name__})"
+        return Path(value)
+    return None
+
+
+def worker_profiles(root: Path) -> dict[Path, str]:
+    """The worker profiles configured for this install, each with the user service that runs it:
+    every service whose effective ExecStart runs this root's `memory_runtime.py run`. Refuses if
+    the service manager cannot be asked, or a worker's script or profile cannot be resolved: only
+    a proven absence counts as none."""
+    if shutil.which(BUSCTL[0]) is None and shutil.which("systemctl") is None:
+        return {}  # no systemd on this host, so no unit can run a worker
+    paths = {}
+    for unit in _systemd("call", *SYSTEMD, "org.freedesktop.systemd1.Manager",
+                         "ListUnitsByPatterns", "asas", "0", "1", "*.service")[0]:
+        paths.setdefault(unit[0], unit[6])
+    for unit_file, _ in _systemd("call", *SYSTEMD, "org.freedesktop.systemd1.Manager",
+                                 "ListUnitFilesByPatterns", "asas", "0", "1", "*.service")[0]:
+        name = Path(unit_file).name
+        if not name.endswith("@.service"):  # a template runs only as a loaded instance
+            paths.setdefault(name, _unit_path(name))
+    found = {}
+    for name, path in sorted(paths.items()):
+        for command in _systemd("get-property", SYSTEMD[0], path, "org.freedesktop.systemd1.Service", "ExecStart"):
+            profile = _worker_profile(root, command[1])
+            if isinstance(profile, str):
+                raise ReleaseError(f"worker unit {name} runs a memory_runtime.py that cannot be resolved for this "
+                                   f"install: {profile}; not switching")
+            if profile is not None:
+                found.setdefault(profile, name)
+    return found
+
+
+@contextlib.contextmanager
+def writers_stopped(profiles: dict[Path, str | None]):
+    """Hold each worker's writer locks, `<inbox>.worker.lock` and `<inbox>.producer.lock`: the
+    locks its worker, capture and organization take. Refuses if one is held. Taking a lock may
+    create its empty lock file; nothing else is written. Writers that do not take these locks
+    (the session harvest, a person's own writes) are the operator's to stop."""
+    with contextlib.ExitStack() as held:
+        for profile, unit in profiles.items():
+            try:
+                inbox = json.loads(Path(profile).read_text())["inbox"]
+            except FileNotFoundError:
+                raise ReleaseError(f"not switching: configured worker profile {profile} is missing") from None
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ReleaseError(f"not switching: worker profile {profile} cannot be read") from None
+            for suffix in (".worker.lock", ".producer.lock"):
+                try:
+                    lock = held.enter_context(open(str(inbox) + suffix, "a+b"))
+                except FileNotFoundError:
+                    break  # no inbox directory: no writer of this profile can run
+                except OSError as error:
+                    raise ReleaseError(f"not switching: the writer lock of {profile} cannot be taken "
+                                       f"({type(error).__name__})") from None
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    stop = f"systemctl --user stop {unit}" if unit else "stop it"
+                    raise ReleaseError(f"not switching: a writer is running for {profile}: {stop} first "
+                                       "(and its timer, if any), then select again") from None
+        yield
+
+
+def switch_check(root: Path, tag: str, profiles: list[Path]) -> None:
+    """Versions change only at rest: refuse while a worker has unfinished writer work.
+
+    The check is the newer side's read-only `memory_runtime.py pending`
+    (scripts/version_switch.py): the target's when it has one, else the outgoing version's,
+    so a switch back to a version without the check is checked too. The refusal says what is
+    pending, which version finishes it, and that version's ordinary run.
+    """
+    runtime = root / "runtime"
+    before = selected(root)
+    sides = [runtime / tag / "scripts", *([runtime / before / "scripts"] if before else [])]
+    scripts = next((s for s in sides if (s / "version_switch.py").is_file()), None)
+    if scripts is None:
+        return  # neither version has the check (both predate it)
+    for profile in profiles:
+        if not Path(profile).is_file():
+            raise ReleaseError(f"not switching to {tag}: configured worker profile {profile} is missing")
+        result = subprocess.run([sys.executable, str(scripts / "memory_runtime.py"), "pending",
+                                 "--profile", str(Path(profile).resolve())],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            report = result.stderr.strip() or result.stdout.strip()
+            raise ReleaseError(f"not switching to {tag}: {report}")
+
+
+def select(tag: str, root: Path, worker_profiles_: list[Path] | None = None, check_only: bool = False) -> dict:
     """Point runtime/current at a verified installed tag.
 
     The tag it replaces stays reachable as runtime/previous, so going back is
-    one more select. Nothing else is written, and no unit is touched.
+    one more select. Nothing else is written, and no unit is touched. Every
+    configured worker (worker_profiles, plus any given) must be at rest: its writer
+    locks are held through discovery, the check and the switch of the link.
     """
     check_tag(tag)
     runtime = root / "runtime"
     verified = verify_tree(runtime / tag, tag)
     before = selected(root)
-    if before == tag:
+    if before == tag and not check_only:
         return {**verified, "state": "already_selected", "previous": selected(root, PREVIOUS)}
-    if before is not None:
-        _point(runtime, PREVIOUS, before)
-    _point(runtime, CURRENT, tag)
+    profiles = {**{Path(p): None for p in worker_profiles_ or []}, **worker_profiles(root)}
+    with writers_stopped(profiles):
+        if set(worker_profiles(root)) - set(profiles):
+            raise ReleaseError("not switching: a worker was configured during the check; select again")
+        if before != tag:
+            switch_check(root, tag, list(profiles))
+        if check_only:
+            return {**verified, "state": "switch_allowed", "current": before,
+                    "worker_profiles": [str(p) for p in profiles]}
+        if before is not None:
+            _point(runtime, PREVIOUS, before)
+        _point(runtime, CURRENT, tag)
     return {**verified, "state": "selected", "previous": before}
 
 
@@ -400,6 +551,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("select", help="point runtime/current at an installed tag")
     p.add_argument("tag")
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    p.add_argument("--worker-profile", type=Path, action="append", default=[],
+                   help="also check this worker profile (configured units are found automatically)")
+    p.add_argument("--check", action="store_true", help="only run the at-rest check; do not switch")
 
     args = parser.parse_args(argv)
     try:
@@ -415,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify":
             result = verify_tree(args.root.expanduser() / "runtime" / args.tag, args.tag)
         else:
-            result = select(args.tag, args.root.expanduser())
+            result = select(args.tag, args.root.expanduser(), args.worker_profile, args.check)
     except (ReleaseError, OSError, subprocess.CalledProcessError, tarfile.TarError,
             json.JSONDecodeError) as exc:
         print(f"dmk_release: {exc}", file=sys.stderr)

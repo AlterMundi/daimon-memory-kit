@@ -7,6 +7,7 @@ import pytest
 
 from tests.test_forward_capture import append, context, line, turn
 from codex_hook_capture import capture
+import dmk_scope
 import sleep_triage
 from sleep_health import health
 
@@ -84,7 +85,7 @@ def test_forward_delta_receipt_recovers_after_local_interruption(context, tmp_pa
     assert set(q['name'] for q in seen[0]['questions']) == {'memory_0', 'work_map_0', 'bitacora_0', 'needs_context_0'}
     instruction = next(q['instructions'] for q in seen[0]['questions'] if q['name'] == 'memory_0')
     if memory_priority is None:
-        assert 'major team milestone worth celebrating' in instruction
+        assert dmk_scope.SCOPE in instruction  # the one scope text
     else:
         assert memory_priority in instruction
     packet = json.loads(next((state / 'packets').glob('*.json')).read_text())

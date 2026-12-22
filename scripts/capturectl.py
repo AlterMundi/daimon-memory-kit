@@ -10,6 +10,7 @@ import time
 import memoryctl as mc
 import native_records
 from capture_schema import RECORD_FIELDS, decision_schema
+import dmk_scope
 from sqlite_snapshot import verified_snapshot
 
 
@@ -122,7 +123,14 @@ class CaptureLedger:
         finally:
             con.close()
 
-    def assess(self, key, decision, *, _validator=None, _fault_hook=None):
+    def assess(self, key, decision, *, _validator=None, _fault_hook=None, _on_admitted=None,
+               _source_excerpts=False):
+        """Apply a staged decision. `_validator(con)` must be pure (it may only raise);
+        `_on_admitted(con, records)` makes a caller's own changes for the admitted records only,
+        inside the same transaction, after DMK's scope filtered the selection.
+        `_source_excerpts` is passed only by the writer that itself built each `raw` as a verbatim
+        quotation of source blocks (portable capture, source_selection.source_decision); any other
+        writer's record that claims `raw_origin` is refused."""
         if not isinstance(decision, dict) or set(decision) - {'outcome','reason','records','links','selection_version'}:
             raise ValueError('unsupported selection fields')
         outcome = decision.get('outcome')
@@ -147,8 +155,58 @@ class CaptureLedger:
                     raise ValueError('terminal decision replay differs; stage an attributed correction')
                 return self._receipt(con, row)
             event = json.loads(row['payload_json'])
+            # Keys are checked over the original selection, before anything is filtered: an
+            # ambiguous batch fails explicitly and stays retryable, never a silent omission.
+            keys = [r.get('key') if isinstance(r, dict) else None for r in records]
+            if any(not isinstance(k, str) or not k for k in keys) or len(set(keys)) != len(keys):
+                raise ValueError('invalid or duplicate selected record key; the batch stays pending')
+            if not _source_excerpts and any(isinstance(r, dict) and 'raw_origin' in r for r in records):
+                raise ValueError('raw_origin is established only by the writer that quotes source blocks')
             if _validator:
                 _validator(con)
+            # DMK's scope (dmk_scope.py), the one admission check of every writer: a record outside
+            # it is reported in the receipt (`held`), never written; links to it are not made.
+            held = []
+            for record in records:
+                current = None
+                if record.get('operation') == 'update' and type(record.get('chapter_id')) is int:
+                    target = con.execute('SELECT title FROM chapters WHERE id=?', (record['chapter_id'],)).fetchone()
+                    current = dict(title=target[0]) if target else None
+                reason = dmk_scope.admit_record(record, current)
+                if reason:
+                    scope = record.get('scope') if isinstance(record.get('scope'), dict) else {}
+                    held.append(dict(key=record.get('key'), operation=record.get('operation'),
+                                     title=record.get('title'), chapter_id=record.get('chapter_id'),
+                                     kind=scope.get('kind'), reason=reason))
+            if held:
+                # Each held decision is recorded against the exact input it judged: the target's
+                # revision (or the new title) and DMK's scope text. A later identical judgment is
+                # still held, but reported once: it carries `reported_before`.
+                con.execute('CREATE TABLE IF NOT EXISTS dmk_scope_holds(hold_key TEXT PRIMARY KEY, '
+                            'event_key TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL)')
+                scope_text = digest(dmk_scope.SCOPE)
+                for h in held:
+                    target = (con.execute('SELECT record_uid,revision FROM chapters WHERE id=?', (h['chapter_id'],)).fetchone()
+                              if h['operation'] == 'update' and type(h['chapter_id']) is int else None)
+                    hold_key = digest(['update', *target, scope_text] if target
+                                      else [h['operation'], h['title'], scope_text])
+                    first = con.execute('SELECT event_key FROM dmk_scope_holds WHERE hold_key=?', (hold_key,)).fetchone()
+                    if first and first[0] != key:
+                        h['reported_before'] = first[0]
+                    elif not first:
+                        con.execute('INSERT INTO dmk_scope_holds VALUES(?,?,?,?)', (hold_key, key, h['reason'], self.mc.now_ts()))
+            held_keys = {h['key'] for h in held}
+            held_ids = {h['chapter_id'] for h in held if h['operation'] == 'update'}
+            records = [r for r in records if r.get('key') not in held_keys]
+            def touches_held(link):  # by key and by chapter ID, at either end
+                return isinstance(link, dict) and any(
+                    (isinstance(end, str) and end in held_keys) or (type(end) is int and end in held_ids)
+                    for end in (link.get('source'), link.get('target')))
+            links = [l for l in links if not touches_held(l)]
+            if outcome == 'applied' and not (records or links):
+                outcome = 'omitted'  # everything selected was outside the scope: reported, nothing written
+            if _on_admitted:
+                _on_admitted(con, records)
             selected = {}
             for record in records:
                 cid = self._write_record(con, event, record, selection, selected)
@@ -163,6 +221,7 @@ class CaptureLedger:
                 selected[record['key']] = {'chapter_id': cid, 'record_uid': chapter['record_uid'],
                                            'revision': chapter['revision'], 'lexical_ready': True,
                                            'embedding_status': 'disabled' if chapter['embed_disabled'] else readiness}
+                selected[record['key']]['scope'] = record['scope']  # the admitted declaration
             for link in links:
                 if not isinstance(link, dict) or set(link) - {'source','target','link_type','weight','note'} or not {'source','target','link_type'}.issubset(link):
                     raise ValueError('invalid selected link')
@@ -176,8 +235,11 @@ class CaptureLedger:
                     raise ValueError('link reference must be a selected record key or an existing integer chapter ID')
                 self.mc.add_link(resolve(link['source']), resolve(link['target']), link['link_type'],
                                  weight=link.get('weight', 1.0), note=link.get('note'), _con=con)
+            receipt_value = {'records': selected, 'selection_version': selection}
+            if held:
+                receipt_value['held'] = held
             con.execute('UPDATE capture_events SET state=?,reason=?,decision_hash=?,receipt_json=?,payload_json=?,updated_at=? WHERE event_key=?',
-                        (outcome, decision['reason'], digest(decision), wire({'records': selected, 'selection_version': selection}),
+                        (outcome, decision['reason'], digest(decision), wire(receipt_value),
                          None if outcome in {'applied','omitted'} else row['payload_json'], self.mc.now_ts(), key))
             self._advance(con, row['stream_id'])
             if _fault_hook:
