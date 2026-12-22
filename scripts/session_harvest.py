@@ -70,6 +70,7 @@ POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
 POSSIBLE_DUPLICATE_SEARCH_LIMIT = 10
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
+TITLE_CHARS = 90  # a derived title: the text's first sentence, cut at a word near this length
 INVENTORY_KINDS = ('core-entries',)
 # Retired keys (Gateway addressing and negative lists); a profile naming one is refused, never read.
 RETIRED_KEYS = ('destinations', 'exclude_titles', 'sleep_topic', 'exclude_session_ids', 'selector',
@@ -93,7 +94,7 @@ decisions, state and traps from this period, the project items included. List wh
 or give "project_updates":"nothing to update". This harvest never writes project files itself.
 Do not include secrets, tokens, private keys or credentials.
 End with one block, exactly:
-<harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
+<harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","title":"optional, for dmk: a short title saying what this memory is about, in the language of the text","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
 QUESTIONNAIRE = QUESTIONNAIRE.replace('{scope}', dmk_scope.SCOPE)  # the one scope text, never a copy
 
 SECRET_PATTERNS = [
@@ -882,8 +883,28 @@ def parse_answer(raw):
                 flagged = flagged or hit
         if flagged:
             entry['secret_withheld'] = True
+        given = item.get('title')
+        title = ' '.join(scrub(given)[0].split()) if isinstance(given, str) else ''
+        if not title or dmk_scope.technical_hold('title', title):  # a technical title never stands
+            title = derived_title(entry['text'])
+        entry['title'] = short(title, 2 * TITLE_CHARS)
         clean.append(entry)
     return clean
+
+
+def short(text, limit):
+    """text cut at the last word boundary before limit (an ellipsis marks the cut)."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(' ', 1)[0]
+    return (cut if len(cut) >= limit * 2 // 3 else text[:limit]).rstrip(' ,;:-') + '…'
+
+
+def derived_title(text):
+    """A title from the item's text: its first sentence on one line, cut at a word near
+    TITLE_CHARS characters, without a final period."""
+    first = re.split(r'(?<=[.!?…])\s|\n', text.strip(), maxsplit=1)[0]
+    return short(' '.join(first.split()), TITLE_CHARS).rstrip('.') or 'Harvested memory'
 
 
 MAX_PROJECT_UPDATES = 24
@@ -1418,8 +1439,12 @@ def route(profile, answer, item, index):
         command, unbound = writer_command(dmk)
         if unbound:
             return dict(destination='dmk', action='hold', reason=unbound)
-        title = (f"{item['kind'].capitalize()} from session {answer['session_id']} ({stamp}) "
-                 f"· request {answer['request_id']} #{index + 1}")
+        # The title says what the memory is about; session and request live in the metadata.
+        # The earlier form, unique per request and item, is kept only as the fallback when another
+        # record already holds the title, and to recognize a write made before this form existed.
+        unique = (f"{item['kind'].capitalize()} from session {answer['session_id']} ({stamp}) "
+                  f"· request {answer['request_id']} #{index + 1}")
+        title = item.get('title') or derived_title(item['text'])
         raw = item['text'] + (f"\n\nContext: {item['context']}" if item.get('context') else '') \
             + (f"\n\nCorrects: {item['corrects']}" if item.get('corrects') else '') \
             + (f"\n\nAlready in: {item['already_in']}" if item.get('already_in') else '')
@@ -1429,7 +1454,8 @@ def route(profile, answer, item, index):
             '--tags', ','.join(tags),
             '--type', ENGRAM_TYPES.get(item['kind'], 'semantic'),
             '--metadata-json', json.dumps(native_metadata(answer, item, index), sort_keys=True)]
-        return dict(destination='dmk', action='add-text', argv=argv, title=title, raw=raw,
+        return dict(destination='dmk', action='add-text', argv=argv, title=title, unique_title=unique,
+                    legacy='title' not in item, raw=raw,
                     database=answer['pool']['database'], metadata=native_metadata(answer, item, index),
                     shelf=dmk.get('shelf', 'library'), command=command,
                     event_id=item_event_id(answer, index), text=item['text'],
@@ -1680,16 +1706,32 @@ def pool_env(effect):
 def perform(effect, runner):
     action = effect['action']
     if action == 'add-text':
-        try:
-            runner(effect['argv'], check=True, capture_output=True, text=True, env=pool_env(effect))
-        except subprocess.CalledProcessError as e:
-            if 'native record conflict' not in f'{e.stderr or ""}{e.stdout or ""}':
-                raise
-            # A retry after a committed write whose checkpoint was lost: acknowledge it only
-            # if the record under that title is exactly this item's write.
-            if not committed_as_expected(effect, runner):
-                raise DivergentRecord(f"a different record holds the title {effect['title']!r}; "
-                                      'nothing was written or acknowledged') from e
+        unique = effect.get('unique_title') or effect['title']
+        # An answer accepted before titles existed may have been written under the unique form
+        # with its checkpoint lost: acknowledged, never written twice.
+        if effect.get('legacy') and record_under(effect, runner, unique) == 'mine':
+            return
+        for title in dict.fromkeys((effect['title'], unique)):
+            argv = list(effect['argv'])
+            argv[argv.index('--title') + 1] = title
+            try:
+                runner(argv, check=True, capture_output=True, text=True, env=pool_env(effect))
+                effect['title'] = title
+                return
+            except subprocess.CalledProcessError as e:
+                if 'native record conflict' not in f'{e.stderr or ""}{e.stdout or ""}':
+                    raise
+            # A retry after a committed write whose checkpoint was lost is acknowledged only if the
+            # record under that title is exactly this item's write. A record with this item's
+            # event key that differs is held for the owner; another item's record holding the
+            # title sends the write to the unique form.
+            found = record_under(effect, runner, title)
+            if found == 'mine':
+                effect['title'] = title
+                return
+            if found != 'other' or title == unique:
+                raise DivergentRecord(f"a different record holds the title {title!r}; "
+                                      'nothing was written or acknowledged')
     elif action in {'skill-proposal', 'context-proposal'}:
         if not effect.get('file'):
             raise ValueError(f'{action} needs a configured outbox')
@@ -1732,30 +1774,35 @@ def writer_text(text):
     return text.replace('\r\n', '\n').replace('\r', '\n').strip()
 
 
-def committed_as_expected(effect, runner):
-    """True only if the record under the title is exactly this item's write: same text as the
-    writer stores it and every provenance field the item supplied, `reported_at` included, with
-    no other field (an absent `source_instance` must be absent there too)."""
-    done = runner(effect['command'] + ['search', '--query', effect['title'], '--shelf', effect['shelf'],
+def record_under(effect, runner, title):
+    """What holds `title` on the item's shelf: 'mine' only if it is exactly this item's write
+    (same text as the writer stores it and every provenance field the item supplied,
+    `reported_at` included, with no other field: an absent `source_instance` must be absent there
+    too); 'other' if it is another item's record (another event key, <request>#<item>); None
+    when it carries this item's event key but differs, or cannot be found or read."""
+    done = runner(effect['command'] + ['search', '--query', title, '--shelf', effect['shelf'],
                                        '--limit', '20'], check=True, capture_output=True, text=True,
                   env=pool_env(effect))
     try:
         rows = json.loads(done.stdout)
     except (TypeError, ValueError):
-        return False
+        return None
     for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict) or row.get('title') != effect['title']:
+        if not isinstance(row, dict) or row.get('title') != title:
             continue
         try:
             meta = json.loads(row.get('source_metadata_json') or '{}')
         except ValueError:
-            return False
-        if not isinstance(meta, dict) or writer_text(row.get('raw') or '') != writer_text(effect['raw']):
-            return False
-        expected = effect['metadata']
+            return None
+        if not isinstance(meta, dict):
+            return None
+        if meta.get('source_event_id') != effect['metadata']['source_event_id']:
+            return 'other'
         stored = {k: v for k, v in meta.items() if v is not None}
-        return stored == expected
-    return False
+        if writer_text(row.get('raw') or '') == writer_text(effect['raw']) and stored == effect['metadata']:
+            return 'mine'
+        return None
+    return None
 
 
 def night_report(result, profile):

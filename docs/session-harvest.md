@@ -114,11 +114,27 @@ receiving its environment and can redirect the write. `routing.dmk.command`
 is therefore not accepted, even beside a valid `memoryctl`, and a missing, relative or misnamed runtime holds
 the item.
 
+**The title says what the memory is about.** It is what navigation and search
+show. A dmk item may carry its own `title` (short, in the language of the
+text); otherwise it is the text's first sentence, cut at a word near 90
+characters. A title dominated by technical words is replaced by the derived
+one. Session, request and date live in the record's provenance, not in the
+title. The title is fixed when the answer is accepted.
+
+**The key is `<request>#<item>`, not the title** (`source_event_id`). The
+write is create-only by title, so when another item's record already holds
+the title, the item is written under the unique form `<Kind> from session
+<session> (<date>) · request <request> #<n>` instead. Two items with the same
+title both land, each once.
+
 **A retry after a lost checkpoint** is acknowledged only when the record under
-the item's title has the writer-normalized text and exactly the provenance the
-item supplied: every field, `reported_at` included, and no other field. An
-absent `source_instance` must be absent there too. Otherwise the item is held
-and never overwritten.
+the item's title (or its unique form) has the writer-normalized text and
+exactly the provenance the item supplied: every field, `reported_at` included,
+and no other field. An absent `source_instance` must be absent there too. A
+record with the item's key that differs is held and never overwritten. An
+answer accepted before titles existed (no `title` in its items) consolidates
+with a derived title; a record it already wrote under the unique form is
+acknowledged, not written again.
 
 ## Flow
 

@@ -131,7 +131,8 @@ def test_answers_route_with_provenance_and_withhold_secrets(profile):
     metadata = json.loads(dmk['argv'][dmk['argv'].index('--metadata-json') + 1])
     assert metadata['source_version'] == 'dmk-session-harvest/v1' and 'session:core:corecodex:100:2~1' in metadata['evidence']
     assert metadata['source_event_id'] == f"{general['request_id']}#1" and metadata['mode'] == 'reported'
-    assert '--create-only' in dmk['argv'] and general['request_id'] in dmk['title']
+    assert '--create-only' in dmk['argv'] and general['request_id'] not in dmk['title']  # says what, not where
+    assert dmk['title'] == record['items'][0]['title'] and general['request_id'] in dmk['unique_title']
     import native_records
     assert native_records.metadata(metadata) == metadata  # DMK accepts its own harvest's provenance
     assert '--if-revision' not in dmk['argv']  # always a new record, never an overwrite
@@ -598,7 +599,7 @@ def test_harvested_records_are_written_by_the_real_memoryctl(profile, tmp_path):
     assert any(e.get('performed') and e['action'] == 'add-text' for e in effects)
     [(title, revision, _, _, meta)] = harvest_rows(db)
     meta = json.loads(meta)
-    assert general['request_id'] in title and revision == 1
+    assert general['request_id'] not in title and 'session' not in title and revision == 1
     assert meta['source_event_id'] == f"{general['request_id']}#1"
     # An answer file has no answering turn in the core record: no body is claimed.
     assert 'source_instance' not in meta and 'body:unknown' in meta['evidence']
@@ -1730,7 +1731,7 @@ def test_each_contradiction_holds_at_plan_ingress_collect_and_consolidate(core_p
     harvest.consolidate(core_profile, apply=True, runner=run)
     harvest.consolidate(core_profile, apply=True, runner=run)
     [(title, _, _, raw, meta)] = harvest_rows(db)
-    assert rid in title and raw == f'one row for {case}' and json.loads(meta)['source_event_id'] == f'{rid}#1'
+    assert title == f'one row for {case}' and raw == f'one row for {case}' and json.loads(meta)['source_event_id'] == f'{rid}#1'
 
 
 def session_variant(tmp_path, variant):
@@ -2032,3 +2033,69 @@ def test_an_error_at_any_read_step_holds_only_that_pair(core_profile, tmp_path, 
     harvest.consolidate(core_profile, apply=True, runner=run)
     harvest.consolidate(core_profile, apply=True, runner=run)
     assert len(harvest_rows(db)) == 1
+
+
+def test_a_harvested_title_says_what_the_memory_is_about():
+    """Titles are what navigation and search show: the item's own title, or its text's first
+    sentence cut at a word near 90 characters; session and request stay in the metadata."""
+    assert 'title' in harvest.QUESTIONNAIRE and 'in the language of the text' in harvest.QUESTIONNAIRE
+    item = lambda **extra: dict(kind='lesson', destination='dmk', why_durable='always', **extra)  # noqa: E731
+    block = lambda *items: '<harvest>' + json.dumps(dict(items=list(items))) + '</harvest>'  # noqa: E731
+    long = ('Verificar el resultado real antes de declarar terminado un trabajo evita repetir el mismo '
+            'error durante semanas. Lo demás es detalle.')
+    given, derived, technical, spaced = harvest.parse_answer(block(
+        item(text=long, title='  Verificar el\nresultado real  '), item(text=long),
+        item(text='Ask before acting on shared state.', title='`git push` #147 /srv/x/y.py --force'),
+        item(text='One line.\nAnother line.')))
+    assert given['title'] == 'Verificar el resultado real'
+    assert derived['title'] == 'Verificar el resultado real antes de declarar terminado un trabajo evita repetir el mismo…'
+    assert len(derived['title']) <= 91 and not derived['title'].startswith('Lesson from session')
+    assert technical['title'] == 'Ask before acting on shared state'  # a technical title never stands
+    assert spaced['title'] == 'One line'
+
+
+def test_two_items_with_one_title_both_land_and_a_retry_writes_neither_twice(core_profile, tmp_path):
+    """The title is not the key: create-only falls back to the unique <request>#<item> form when
+    another item's record holds the title, and a retry after lost checkpoints acknowledges both."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    asked = codex_request(core_profile)
+    two = ('<harvest>{"items":[{"kind":"lesson","text":"Check the real result. Once.","destination":"dmk",'
+           '"why_durable":"it holds","title":"Check the real result"},{"kind":"lesson","text":"Check the real '
+           'result. Twice.","destination":"dmk","why_durable":"it holds","title":"Check the real result"}]}</harvest>')
+    harvest.ingest(core_profile, asked['request_id'], two, now=NOW)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    rows = harvest_rows(db)
+    assert [r[0] for r in rows][0] == 'Check the real result' and asked['request_id'] in rows[1][0]
+    assert [json.loads(r[4])['source_event_id'] for r in rows] == [f"{asked['request_id']}#1", f"{asked['request_id']}#2"]
+    lose_checkpoint(Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json")
+    again = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [e.get('performed') for e in again if e['action'] == 'add-text'] == [True, True]
+    assert harvest_rows(db) == rows
+
+
+def test_an_answer_accepted_before_titles_still_consolidates_once(core_profile, tmp_path):
+    """An answer accepted by v3.19.0 has items without a title: it consolidates with a title
+    derived from its text, and a write v3.19.0 made under the earlier form, its checkpoint lost,
+    is acknowledged rather than written again."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    asked = codex_request(core_profile)
+    two = ('<harvest>{"items":[{"kind":"lesson","text":"Fresh old item. More.","destination":"dmk","why_durable":'
+           '"it holds"},{"kind":"lesson","text":"Half written old item. More.","destination":"dmk","why_durable":'
+           '"it holds"}]}</harvest>')
+    harvest.ingest(core_profile, asked['request_id'], two, now=NOW)
+    answer_file = Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json"
+    answer = json.loads(answer_file.read_text())
+    for item in answer['items']:
+        item.pop('title')  # as v3.19.0 accepted it
+    answer_file.write_text(json.dumps(answer))
+    fresh, half = [e for e in harvest.consolidate(core_profile) if e['action'] == 'add-text']
+    assert fresh['legacy'] and half['legacy'] and fresh['title'] == 'Fresh old item'
+    argv = list(half['argv'])  # v3.19.0 wrote the second under its title form; no checkpoint followed
+    argv[argv.index('--title') + 1] = half['unique_title']
+    run(argv, check=True, capture_output=True, text=True, env=harvest.pool_env(half))
+    effects = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [e.get('performed') for e in effects if e['action'] == 'add-text'] == [True, True]
+    rows = harvest_rows(db)
+    assert len(rows) == 2 and {r[0] for r in rows} == {'Fresh old item', half['unique_title']}

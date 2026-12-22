@@ -15,6 +15,7 @@ import re
 import shlex
 import sqlite3
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -206,12 +207,22 @@ def _pending(value):
 
 
 @contextlib.contextmanager
-def writers_stopped(inbox):
+def writers_stopped(inbox, wait=0):
     """Hold a worker's writer locks (those its worker, capture and organization take) while it
-    checks at start. select holds the same locks itself and runs `pending` under them."""
+    checks at start, waiting up to `wait` seconds for a brief holder (the embedding health probe
+    takes the producer lock for a few seconds) before BlockingIOError. select holds the same
+    locks itself, refusing at once, and runs `pending` under them."""
+    deadline = time.monotonic() + wait
     with open(f'{inbox}.worker.lock', 'a+b') as worker, open(f'{inbox}.producer.lock', 'a+b') as producer:
-        fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(producer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for lock in (worker, producer):
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.5)
         yield
 
 

@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+- Harvested DMK records get a title that says what the memory is about: the item's own optional
+  `title` (asked for in the harvest question), or its text's first sentence cut at a word near
+  90 characters. Session and request stay in the provenance. The key stays `<request>#<item>`;
+  when another record holds the title, the item is written under the earlier unique form. An
+  answer accepted before titles consolidates once, its earlier write acknowledged.
+- The worker's start waits up to 60 s for its writer locks, so a health probe briefly holding the
+  producer lock no longer loses the run (#152). `select` still refuses at once.
+
 ## [3.19.0] — 2026-12-22 (also covers 3.15.0 to 3.18.1)
 
 - DMK's scope governs every automatic writer (`scripts/dmk_scope.py`, docs/session-harvest.md).
