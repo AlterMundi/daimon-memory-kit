@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+- One selected runtime per host. `dmk_release.py select <tag>` points
+  `runtime/current` at a verified installed tag and keeps the one it replaced
+  as `runtime/previous`. `dmk_release.py selection`, which printed a systemd
+  drop-in per release, is removed: stacked drop-ins were how one host came to
+  run five runtimes at once.
+- `scripts/dmk_host.py`: a host's own values live in one `dmk.host/v1`
+  document. `render` writes each unit from it, naming `runtime/current`;
+  `census` counts, without a model, the runtime each consumer resolves to
+  through its own path and the files that define it, for the daily signal. A
+  selection that is not installed, a separate selector and an unresolvable
+  path are never healthy ([releases](docs/releases.md)).
+
 ## [3.14.0] — 2026-12-22
 
 - Session harvest is **dry-run only in code** in this release (arbiter split

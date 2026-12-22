@@ -6,8 +6,8 @@ default branch. 'build' turns the tagged commit into a reproducible archive,
 a file manifest and SHA256SUMS. 'install' selects a tag, never a branch: it
 downloads (or reads) those assets, verifies every checksum and file, and stages
 the tree read-only under <root>/runtime/<tag>. 'verify' re-checks an installed
-tree. 'selection' prints the systemd drop-in that would select an installed
-tag; it writes nothing and reloads nothing.
+tree. 'select' points <root>/runtime/current at an installed tag: every
+consumer names 'current', so one link is the selection for all of them.
 
 Standard library only, so an installed runtime can install its successor.
 """
@@ -326,24 +326,46 @@ def verify_tree(dest: Path, tag: str) -> dict:
             "files": len(manifest["files"]), "state": "verified"}
 
 
-RELEASE_PATH_RE = re.compile(r"\S*/daimon-memory-kit/(?:releases|runtime)/[^/\s]+/")
+CURRENT = "current"
+PREVIOUS = "previous"
 
 
-def selection(tag: str, root: Path, execstart: str) -> str:
-    """Return a drop-in that points an existing command at an installed tag."""
+def selected(root: Path, name: str = CURRENT) -> str | None:
+    """The tag a selection link names, or None when there is no such link."""
+    link = root / "runtime" / name
+    if not link.is_symlink():
+        return None
+    target = os.readlink(link)
+    if "/" in target or not TAG_RE.fullmatch(target):
+        raise ReleaseError(f"{link} does not name an installed tag: {target}")
+    return target
+
+
+def _point(runtime: Path, name: str, tag: str) -> None:
+    """Replace one selection link atomically."""
+    staged = runtime / f".{name}.{os.getpid()}"
+    if staged.is_symlink():
+        staged.unlink()
+    os.symlink(tag, staged)
+    os.replace(staged, runtime / name)
+
+
+def select(tag: str, root: Path) -> dict:
+    """Point runtime/current at a verified installed tag.
+
+    The tag it replaces stays reachable as runtime/previous, so going back is
+    one more select. Nothing else is written, and no unit is touched.
+    """
     check_tag(tag)
-    dest = root / "runtime" / tag
-    verify_tree(dest, tag)
-    if not RELEASE_PATH_RE.search(execstart):
-        raise ReleaseError("ExecStart does not reference a DMK release or runtime path")
-    command = RELEASE_PATH_RE.sub(lambda _m: f"{dest}/", execstart)
-    return "\n".join([
-        f"# Selects DaimonMemoryKit {tag}. Keep the previous drop-in for rollback.",
-        "[Service]",
-        "ExecStart=",
-        f"ExecStart={command}",
-        "",
-    ])
+    runtime = root / "runtime"
+    verified = verify_tree(runtime / tag, tag)
+    before = selected(root)
+    if before == tag:
+        return {**verified, "state": "already_selected", "previous": selected(root, PREVIOUS)}
+    if before is not None:
+        _point(runtime, PREVIOUS, before)
+    _point(runtime, CURRENT, tag)
+    return {**verified, "state": "selected", "previous": before}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -375,11 +397,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("tag")
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
 
-    p = sub.add_parser("selection", help="print a drop-in selecting an installed tag")
+    p = sub.add_parser("select", help="point runtime/current at an installed tag")
     p.add_argument("tag")
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
-    p.add_argument("--execstart", required=True,
-                   help="current command line (argv[] of systemctl show -p ExecStart)")
 
     args = parser.parse_args(argv)
     try:
@@ -395,8 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify":
             result = verify_tree(args.root.expanduser() / "runtime" / args.tag, args.tag)
         else:
-            sys.stdout.write(selection(args.tag, args.root.expanduser(), args.execstart))
-            return 0
+            result = select(args.tag, args.root.expanduser())
     except (ReleaseError, OSError, subprocess.CalledProcessError, tarfile.TarError,
             json.JSONDecodeError) as exc:
         print(f"dmk_release: {exc}", file=sys.stderr)
