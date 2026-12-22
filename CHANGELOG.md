@@ -4,9 +4,11 @@
   need not be a quotation of the sources (`source_ids` and the evidence carry the provenance). One
   check, `dmk_scope.title_hold`, judges the worker's selection, the ledger and the harvest.
 - A capture selection still invalid after two corrections no longer halts capture: its invalid
-  records are set aside with their reasons (kept in the job, counted under `set_aside` in the
-  worker status), the valid ones are applied and the cursor moves on; with none valid the batch
-  is omitted. A colliding add is set aside, never renamed. `repair_selection_titles.py` and
+  records and links are set aside with their reasons (kept in the job, counted under `set_aside`
+  in the worker status), the valid ones are applied and the cursor moves on. Only an `applied`
+  selection has records rescued: an invalid `omitted` stays omitted, an invalid `deferred` stays
+  deferred, a malformed one is set aside whole. The disposition is saved before it is acted on.
+  A collision is bound to the proposal's key and sources, so renaming it does not resolve it. `repair_selection_titles.py` and
   `repair_selection_shape.py`, which only acted on halted batches, are removed.
 
 ## [3.19.1] — 2026-12-22

@@ -175,7 +175,7 @@ learning). For update use supplied integer chapter_id and expected_revision;
 include memory:<id> if needed to preserve older supported meaning. Select at least
 one new source for any change. Title names the knowledge in your own words: a
 short phrase saying what the memory is about. It need not occur in the sources;
-source_ids carry the provenance.
+source_ids carry the provenance. It states nothing those sources do not support.
 Do not copy schema annotations into your response. An omitted/deferred outcome
 has empty records and links. Explain selection or omission in reason. Links refer
 only to supplied existing integer chapter IDs or keys selected in this decision.

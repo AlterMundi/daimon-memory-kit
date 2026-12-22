@@ -105,15 +105,31 @@ One rule (`dmk_scope.title_hold`) judges every writer's title: the capture worke
 selection, the ledger and the harvest. It refuses an empty title, control characters
 and a title dominated by paths, commands, references or hashes.
 
-A selection still invalid after two corrections no longer halts the batch. Each
-record is checked on its own: the valid records (and links among them) are applied,
-the invalid ones are set aside with their reason, and the cursor moves on. With no
-valid record the batch is omitted. The job file keeps the set-aside records, their
-reasons, the original selection and every correction step (`proposal.set_aside`,
-`navigation.steps`); the worker status counts them under `set_aside` with the batch
-and the reasons. An add whose title already exists stays a correction first and is set
-aside, never renamed, so deduplication holds. Nothing re-sends set-aside records by
-itself; a later run that sees the same matter in new sources proposes it again.
+Nothing checks a title's claims against its sources apart from the selector itself:
+the selection policy asks for a title that states nothing its selected sources do not
+support, and no further model call reviews it. What the code checks is the record:
+its `source_ids` must be supplied and new, its dependencies are added, its content is
+the quoted source blocks (not the title), DMK's scope judges it, and an add whose
+title already exists is a collision.
+
+A selection still invalid after two corrections no longer halts the batch. Its
+disposition is saved with the last diagnosis before anything acts on it, so a restart
+returns it without another model call:
+- an explicit `applied` selection: each record and each link is checked on its own;
+  the valid ones are applied and every invalid one is set aside with its own reason
+  (with no valid record the batch is omitted);
+- an invalid `omitted` stays omitted and an invalid `deferred` stays deferred, with
+  the selection set aside; nothing in it is applied;
+- a malformed selection (for example a non-array `links`) is set aside whole and the
+  batch is omitted.
+
+The job file keeps what was set aside, the reasons, the original selection and every
+correction step (`proposal.set_aside`, `navigation.steps`); the worker status counts
+them under `set_aside` with the batch and the reasons. A collision is bound to the
+proposal by its key and `source_ids`, not its wording: a renamed add with the same key
+or the same sources is the same collision. It is reconciled by an update of that
+record at its current revision, or by omission; otherwise it is set aside with that
+reason, never renamed. Nothing re-sends set-aside records by itself.
 
 ## Codex terminal hook deadlines
 

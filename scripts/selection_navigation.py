@@ -251,56 +251,95 @@ def _lookup(reader, request, state):
 
 
 SET_ASIDE_REASON = 'selection remained invalid after two corrections'
+INVALID = (ValueError, KeyError, TypeError)
 
 
-def _check(value, job, backend):
-    """The validation a final selection passes in advance(); ValueError names the first fault."""
+def _collisions(job, value, decision, backend):
+    """An add that collided with existing memory stays bound to that collision by its key and
+    source_ids, never by its wording: renaming it does not resolve it. It is reconciled by an
+    update of that record or by omission. A new collision is bound here, then refused."""
+    for record in value['records']:
+        for bound in job.get('bound_conflicts', []):
+            if record.get('operation') == 'add' and (
+                    record['key'] == bound['key'] or sorted(record['source_ids']) == bound['source_ids']):
+                raise ValueError(f"add {record['key']!r} repeats a proposal that collided with existing "
+                                 f"memory {bound['conflicts']}; update that record at its current revision "
+                                 'or omit it. A different title does not resolve the collision.')
+    if backend is None:
+        return
+    proposed = {r['key']: r for r in value['records']}
+    found = []
+    with backend.connect() as con:
+        for record in decision['records']:
+            if record.get('operation') == 'add':
+                rows = title_conflicts(con, dict(records=[record]))
+                if rows:
+                    found.append((record['key'], rows))
+    if found:
+        job['title_conflicts'] = [row for _, rows in found for row in rows]
+        for key, rows in found:
+            bound = dict(key=key, source_ids=sorted(proposed.get(key, {}).get('source_ids', [])),
+                         conflicts=[row['id'] for row in rows])
+            if bound not in job.setdefault('bound_conflicts', []):
+                job['bound_conflicts'].append(bound)
+        raise ValueError('Add title already exists. Read the listed original and reconcile; '
+                         'do not rename to bypass duplication.')
+
+
+def validate_final(job, value, backend):
+    """The validation every final selection passes; ValueError names the first fault."""
     sources = effective_sources(job)
     decision = selection.selected_decision(value, sources, job['navigation']['canon'],
         reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
     source_pages.validate_citations(value, sources)
-    if backend is not None:
-        with backend.connect() as con:
-            if title_conflicts(con, decision):  # dedup holds: a colliding add is set aside, never renamed
-                raise ValueError('Add title already exists in canonical memory')
+    _collisions(job, value, decision, backend)
+    return decision
 
 
-def set_aside_invalid(job, proposal, backend):
-    """The last selection once corrections run out: each record is checked on its own; the valid
-    ones (and links among them) are applied, the invalid ones are set aside with their reason in
-    the proposal (`set_aside`), kept with the job and its navigation, and reported in the status.
-    With nothing valid the batch is omitted, so the cursor moves on and no batch waits on it."""
+def set_aside_invalid(job, proposal, backend, diagnosis):
+    """The disposition of the last selection once corrections run out. Only an explicit `applied`
+    decision has records rescued: each record and each link is checked on its own; the valid ones
+    are applied and every invalid one is set aside with its own reason. An invalid `omitted`
+    stays omitted and an invalid `deferred` stays deferred, with the selection set aside; a
+    malformed selection is set aside whole and the batch is omitted. Everything set aside is kept
+    in the proposal (`set_aside`) and reported in the status."""
     value = proposal['selection']
-    records = value.get('records') if isinstance(value, dict) else None
+    outcome = value.get('outcome') if isinstance(value, dict) else None
     reason = value.get('reason') if isinstance(value, dict) else None
     if not isinstance(reason, str) or not reason.strip():
         reason = SET_ASIDE_REASON
-    kept, aside = [], []
-    for record in records if isinstance(records, list) else []:
-        try:
-            _check(dict(outcome='applied', reason=reason, records=[record], links=[]), job, backend)
-            kept.append(record)
-        except (ValueError, KeyError, TypeError) as error:
-            aside.append(dict(record=record, reason=str(error)))
-    keys = {r['key'] for r in kept}
-    links = [l for l in (value.get('links') if isinstance(value, dict) else None) or []
-             if isinstance(l, dict) and all(type(l.get(k)) is int or (isinstance(l.get(k), str) and l[k] in keys)
-                                            for k in ('source', 'target'))]
-    chosen = dict(outcome='omitted', reason=f'{SET_ASIDE_REASON}; its records are set aside',
-                  records=[], links=[])
-    for candidate in ([dict(outcome='applied', reason=reason, records=kept, links=links),
-                       dict(outcome='applied', reason=reason, records=kept, links=[])] if kept else []):
-        try:
-            _check(candidate, job, backend)
-            chosen = candidate
-            break
-        except (ValueError, KeyError, TypeError) as error:
-            failure = str(error)
+    records, links = (value.get('records'), value.get('links')) if isinstance(value, dict) else (None, None)
+    aside = []
+    chosen = None
+    if outcome == 'applied' and isinstance(records, list) and isinstance(links, list):
+        kept = []
+        for record in records:
+            try:
+                validate_final(job, dict(outcome='applied', reason=reason, records=[record], links=[]), backend)
+                kept.append(record)
+            except INVALID as error:
+                aside.append(dict(record=record, reason=str(error)))
+        joined = []
+        for link in links if kept else []:
+            try:
+                validate_final(job, dict(outcome='applied', reason=reason, records=kept, links=[link]), backend)
+                joined.append(link)
+            except INVALID as error:
+                aside.append(dict(link=link, reason=str(error)))
+        if kept:
+            try:
+                chosen = dict(outcome='applied', reason=reason, records=kept, links=joined)
+                validate_final(job, chosen, backend)
+            except INVALID as error:  # valid alone, not together: none is applied, all are kept
+                aside += [dict(record=r, reason=str(error)) for r in kept]
+                aside += [dict(link=l, reason=str(error)) for l in joined]
+                chosen = None
+        aside += [dict(link=l, reason='its records were set aside') for l in (links if not kept else [])]
     else:
-        if kept:  # the records pass alone but not together: none is applied, all are kept
-            aside += [dict(record=r, reason=failure) for r in kept]
-    if chosen['outcome'] == 'omitted' and not aside:
-        aside.append(dict(record=value, reason='no selectable records'))
+        aside.append(dict(selection=value, reason=diagnosis))
+    if chosen is None:
+        chosen = dict(outcome='deferred' if outcome == 'deferred' else 'omitted', records=[], links=[],
+                      reason=reason if outcome in {'deferred', 'omitted'} else f'{SET_ASIDE_REASON}; set aside')
     return dict(proposal, selection=chosen,
                 set_aside=dict(reason=SET_ASIDE_REASON, records=aside, original=value))
 
@@ -318,6 +357,8 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
         body_ref=binding['source_instance'],max_bytes=24000,retrieval=retrieval,backend=backend)
     dispatched = 0
     counted = False
+    if 'disposition' in state:
+        return state['disposition'], dispatched
     while True:
         if not state['steps'] or any(k in state['steps'][-1] for k in ('results','feedback')):
             if dispatched >= steps:
@@ -351,24 +392,19 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
         if (not isinstance(value,dict) or value.get('outcome') != 'lookup'
                 or step['request']['response_schema'] == selection.block_schema()):
             try:
-                decision = selection.selected_decision(value,effective_sources(job),state['canon'],
-                    reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
-                source_pages.validate_citations(value, effective_sources(job))
-                if backend is not None:
-                    with backend.connect() as con:
-                        conflicts = title_conflicts(con, decision)
-                    if conflicts:
-                        job['title_conflicts'] = conflicts
-                        raise ValueError('Add title already exists. Read the listed original and reconcile; do not rename to bypass duplication.')
-            except ValueError as error:
+                validate_final(job, value, backend)
+            except INVALID as error:
                 step['feedback'] = dict(selection_error=str(error),
                     instruction='Correct the selection using the supplied schema and evidence. '
                     'No facts have been changed or admitted. Reuse the successful reads; '
                     'do not change meaning merely to make a response pass validation.')
-                checkpoint(job_path,job)
                 if sum('feedback' in item for item in state['steps']) > 2:
-                    # Never a halt: the invalid records alone are set aside, the rest go on.
-                    return set_aside_invalid(job, step['proposal'], backend), dispatched
+                    # Never a halt. The disposition is persisted with the last diagnosis, before
+                    # it is acted on: a restart returns it, with no further model call.
+                    state['disposition'] = set_aside_invalid(job, step['proposal'], backend, str(error))
+                checkpoint(job_path,job)
+                if 'disposition' in state:
+                    return state['disposition'], dispatched
                 continue
             return step['proposal'], dispatched
         if set(value) != {'outcome','requests'} or not isinstance(value['requests'],list) or not 1 <= len(value['requests']) <= 8:

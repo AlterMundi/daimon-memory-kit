@@ -97,7 +97,7 @@ def test_a_colliding_add_is_set_aside_never_renamed(setup):
     calls = []
     result = process_once(memory, inbox, state, selector(calls), binding, retrieval='lexical')
     assert result['state'] == 'complete' and result['receipt']['state'] == 'omitted'
-    assert 'already exists' in result['set_aside']['reasons'][0] and chapters(memory) == ['Jo']
+    assert 'collided' in result['set_aside']['reasons'][0] and chapters(memory) == ['Jo']
 
 
 def test_the_worker_status_shows_what_was_set_aside(setup, monkeypatch):
@@ -111,3 +111,98 @@ def test_the_worker_status_shows_what_was_set_aside(setup, monkeypatch):
     assert aside['count'] == 1 and aside['receipts'][0]['batch'] == 1 and aside['receipts'][0]['phase'] == 'capture'
     assert result['status']['phases']['capture']['state'] == 'idle'
     assert observe(state)['set_aside'] == aside
+
+
+def sequence(calls, *selections):
+    """A proposer answering each call with the next selection built from the supplied sources."""
+    def propose(request, path):
+        calls.append(request)
+        sources = json.loads(request['messages'][1]['content'])['sources']
+        return {'selection': selections[min(len(calls), len(selections)) - 1](sources),
+                'dispatch': {'model': 'fixture', 'calls': 1}}
+    return propose
+
+
+@pytest.mark.parametrize('outcome', ['omitted', 'deferred'])
+def test_only_an_applied_decision_has_records_rescued(setup, outcome):
+    """SabioAstra #157: an invalid omitted or deferred selection never becomes applied."""
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    propose = sequence(calls, lambda s: dict(outcome=outcome, reason='Not now', records=[record(s)], links=[]))
+    result = process_once(memory, inbox, state, propose, binding, retrieval='lexical')
+    assert len(calls) == 3 and chapters(memory) == []
+    job = json.loads((state / 'batch-1.json').read_text())
+    assert job['proposal']['selection'] == dict(outcome=outcome, reason='Not now', records=[], links=[])
+    assert job['proposal']['set_aside']['records'][0]['selection']['records'][0]['key'] == 'jo'
+    if outcome == 'omitted':
+        assert result['state'] == 'complete' and result['receipt']['state'] == 'omitted'
+    else:
+        assert result['state'] == 'deferred' and not (state / 'index.json').exists()
+
+
+def test_a_deferral_without_arrays_stays_a_deferral(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    propose = sequence(calls, lambda s: dict(outcome='deferred', reason='Evidence is missing'))
+    result = process_once(memory, inbox, state, propose, binding, retrieval='lexical')
+    assert result['state'] == 'deferred' and result['reason'] == 'Evidence is missing' and len(calls) == 3
+    assert not (state / 'index.json').exists()
+
+
+@pytest.mark.parametrize('rename', [dict(title='Jo invented the telescope'),
+                                    dict(title='Jo invented the telescope', key='telescope')])
+def test_a_renamed_collision_is_not_accepted_without_reconciling(setup, rename):
+    """SabioAstra #157: after a collision with "Jo", the same proposal renamed is still the same
+    collision (bound by key or source_ids, not wording); it is set aside, never added."""
+    memory, inbox, state, _, binding, _, _ = setup
+    memory.add_text('episodes', 'Jo', 'Jo previously discussed clamps.')
+    calls = []
+    propose = sequence(calls, lambda s: dict(outcome='applied', reason='Encounter', records=[record(s)], links=[]),
+                       lambda s: dict(outcome='applied', reason='Encounter', records=[record(s, **rename)], links=[]))
+    result = process_once(memory, inbox, state, propose, binding, retrieval='lexical')
+    assert result['state'] == 'complete' and result['receipt']['state'] == 'omitted' and len(calls) == 3
+    assert chapters(memory) == ['Jo']
+    assert 'collided' in result['set_aside']['reasons'][0]
+
+
+def test_a_malformed_selection_is_set_aside_whole_and_capture_goes_on(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    propose = sequence(calls, lambda s: dict(outcome='applied', reason='Encounter', records=[record(s)], links=42))
+    result = process_once(memory, inbox, state, propose, binding, retrieval='lexical')
+    assert result['state'] == 'complete' and result['receipt']['state'] == 'omitted' and len(calls) == 3
+    kept = json.loads((state / 'batch-1.json').read_text())['proposal']['set_aside']['records']
+    assert kept[0]['selection']['links'] == 42 and kept[0]['reason']
+    assert process_once(memory, inbox, state, propose, binding, retrieval='lexical')['state'] == 'idle'
+    assert len(calls) == 3
+
+
+def test_an_invalid_link_is_set_aside_with_its_own_reason(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    link = dict(source='jo', target='ghost', link_type='related')
+    propose = sequence(calls, lambda s: dict(outcome='applied', reason='Encounter', records=[record(s)], links=[link]))
+    result = process_once(memory, inbox, state, propose, binding, retrieval='lexical')
+    assert result['receipt']['state'] == 'applied' and chapters(memory) == ['Jo'] and len(calls) == 3
+    kept = json.loads((state / 'batch-1.json').read_text())['proposal']['set_aside']['records']
+    assert kept == [dict(link=link, reason=kept[0]['reason'])] and 'link' in kept[0]['reason']
+
+
+def test_a_crash_after_the_third_diagnosis_makes_no_fourth_call(setup, monkeypatch):
+    import selection_navigation
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    propose = sequence(calls, lambda s: dict(outcome='applied', reason='Shape', records=[{}], links=[]))
+    original = selection_navigation.checkpoint
+
+    def crash(path, job):
+        original(path, job)
+        if sum('feedback' in step for step in job.get('navigation', {}).get('steps', [])) == 3:
+            raise RuntimeError('interrupted after the third diagnosis')
+
+    monkeypatch.setattr(selection_navigation, 'checkpoint', crash)
+    with pytest.raises(RuntimeError):
+        process_once(memory, inbox, state, propose, binding, retrieval='lexical')
+    monkeypatch.setattr(selection_navigation, 'checkpoint', original)
+    result = process_once(memory, inbox, state, propose, binding, retrieval='lexical')
+    assert len(calls) == 3 and result['state'] == 'complete' and result['set_aside']['reasons']
