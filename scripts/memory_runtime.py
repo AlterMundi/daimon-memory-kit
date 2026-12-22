@@ -384,6 +384,13 @@ def run_sleep_triage(value, inbox, binding, result, *, gateway_original=None,
                 receipt = dict(state="blocked", reason_code=failure.problem["code"],
                                error_type=type(error).__name__,
                                alert_id=alerts.report(incident, "selection", failure, reopen=True))
+                if attempt is not None and isinstance(attempt.get("problem"), dict):
+                    # `limit: daily_cap` is this host's own call cap, not the provider's;
+                    # `retry_after` (epoch seconds) is when the next ordinary run sends it again.
+                    receipt.update({k: attempt["problem"][k] for k in ("limit", "retry_after")
+                                    if k in attempt["problem"]})
+                    if sleep_triage.temporary(attempt):
+                        receipt["retried_by_next_run"] = True
             else:
                 alerts.resolve(local_operation)
                 if receipt["classified_pages"]:

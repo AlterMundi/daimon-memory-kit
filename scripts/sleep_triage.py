@@ -48,6 +48,10 @@ ROUTES = {
 }
 MAX_PACKETS = 2048
 MAX_REJECTIONS = 256
+# A refusal that certainly did no work and passes by itself: the next ordinary run sends the
+# request again (after `retry_after` when known), with no person. Other failures keep needing a
+# decision: uncertain effects (remote completion unknown) and invalid requests.
+TEMPORARY = frozenset({'rate_limited', 'service_unavailable', 'transport_error'})
 PAGE_BYTES = 12000
 PIECE_CHARS = 1800
 
@@ -212,11 +216,13 @@ class CredentialRequired(ValueError):
 
 
 class PoolProblem(ValueError):
-    """A pool-call outcome other than complete; `sent` is False when nothing reached the provider."""
+    """A pool-call outcome other than complete; `sent` is False when nothing reached the provider.
+    `limit` names the pool's own refusal (`daily_cap`, this host's daily call cap, renewed at
+    00:00 UTC) apart from a provider limit; `resets_at` is the answer's `resetsAt`."""
 
-    def __init__(self, code, sent):
+    def __init__(self, code, sent, limit=None, resets_at=None):
         super().__init__(code)
-        self.code, self.sent = code, sent
+        self.code, self.sent, self.limit, self.resets_at = code, sent, limit, resets_at
 
 
 def provider(settings):
@@ -267,7 +273,9 @@ def pool_transport(path, *, connect=socket.socket):
         if answer.get('state') == 'rejected':
             code = {'invalid_request': 'invalid_request', 'daily_cap': 'rate_limited',
                     'pool_unavailable': 'rate_limited', 'rate_limited': 'rate_limited'}.get(answer.get('code'))
-            raise PoolProblem(code or 'provider_error', code is None)
+            resets = answer.get('resetsAt')
+            raise PoolProblem(code or 'provider_error', code is None, limit=answer.get('code') if code else None,
+                              resets_at=resets if type(resets) is int and resets > 0 else None)
         if answer.get('state') != 'complete':
             raise PoolProblem('timeout' if answer.get('code') == 'timeout' else 'provider_error', True)
         usage = answer.get('usage') if isinstance(answer.get('usage'), dict) else {}
@@ -282,20 +290,54 @@ def pool_transport(path, *, connect=socket.socket):
     return send
 
 
-def problem_for(error):
+def problem_for(error, now=None):
     if isinstance(error, PoolProblem):
-        return dict(code=error.code, http_status=None, action=ACTIONS[error.code], provider='claude-pool',
-                    remote_completion='unknown' if error.sent else 'rejected')
+        problem = dict(code=error.code, http_status=None, action=ACTIONS[error.code], provider='claude-pool',
+                       remote_completion='unknown' if error.sent else 'rejected')
+        if error.limit and error.limit != error.code:
+            problem['limit'] = error.limit
+        retry_after = error.resets_at
+        if retry_after is None and error.limit == 'daily_cap':  # the host's cap counts UTC days
+            retry_after = (int(time.time() if now is None else now) // 86400 + 1) * 86400
+        if retry_after is not None:
+            problem['retry_after'] = retry_after
+        return problem
     return classify(error)
+
+
+def temporary(receipt):
+    """True for a retained refusal that certainly did no work and passes by itself."""
+    problem = receipt.get('problem') if isinstance(receipt, dict) else None
+    return (receipt.get('state') == 'failed' and isinstance(problem, dict)
+            and problem.get('remote_completion') == 'rejected' and problem.get('code') in TEMPORARY)
+
+
+def set_aside(path, receipt):
+    """Keep a temporary refusal before its request is sent again: one file per request, with the
+    count and the latest (MAX_REJECTIONS bounds only decisions, never these)."""
+    archive = path.parent / 'rejections' / 'temporary'
+    archive.mkdir(mode=0o700, parents=True, exist_ok=True)
+    kept = archive / (receipt['request_sha256'] + '.json')
+    count = json.loads(kept.read_text())['count'] if kept.exists() else 0
+    checkpoint(kept, dict(count=count + 1, latest=receipt))
 
 
 def dispatch(request, path, api_key, *, opener=urllib.request.urlopen, transport=None):
     request_hash = sha(wire(request).encode())
     if path.exists():
         receipt = json.loads(path.read_text())
-        if receipt['request_sha256'] != request_hash or receipt['state'] != 'complete':
+        if receipt['request_sha256'] == request_hash and temporary(receipt):
+            wait = receipt['problem'].get('retry_after')
+            if type(wait) is int and time.time() < wait:
+                raise ValueError(f"{receipt['problem']['code']}: retried by the first run after {wait}")
+            if transport is None and not api_key:
+                raise CredentialRequired('an OpenAI API credential is required for Decisions')
+            set_aside(path, receipt)  # one new attempt in this run; a new refusal ends the run
+            path.unlink()
+        elif receipt['request_sha256'] != request_hash or receipt['state'] != 'complete':
             raise ValueError('retained dispatch needs explicit reconciliation; no automatic retry')
-        return receipt
+        else:
+            return receipt
     if transport is None and not api_key:
         raise CredentialRequired('an OpenAI API credential is required for Decisions')
     checkpoint(path, dict(state='started', request_sha256=request_hash))

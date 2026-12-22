@@ -74,24 +74,91 @@ def test_pool_provider_classifies_without_a_key(context, tmp_path, pool):
                                              'cache_creation_input_tokens': 5, 'cached_input_tokens': 40}
 
 
-def test_pool_rejection_is_retained_and_released_only_by_explicit_retry(context, tmp_path, pool):
+def test_the_hosts_daily_cap_is_retried_by_the_first_run_after_it_renews(context, tmp_path, pool, monkeypatch):
+    """A refusal that did no work and passes by itself is not a dead end: the next ordinary run
+    after the renewal (00:00 UTC for the host's daily cap) sends it again, with no person."""
     binding, source, event = context
     append(source, turn('visit', 'Renata visited.'))
     capture(binding, event)
     server, settings = pool({'state': 'rejected', 'code': 'daily_cap'})
     root = tmp_path / 'triage'
+    noon = 1798027200  # 2026-12-23T12:00:00Z
+    monkeypatch.setattr(sleep_triage.time, 'time', lambda: noon)
     with pytest.raises(ValueError, match='rate_limited'):
         sleep_triage.run(binding, root, after=0, decisions=settings)
     retained = json.loads((root / 'dispatch.json').read_text())
-    assert retained['state'] == 'failed'
-    assert retained['problem']['remote_completion'] == 'rejected' and retained['problem']['provider'] == 'claude-pool'
+    assert retained['state'] == 'failed' and retained['problem']['remote_completion'] == 'rejected'
+    assert retained['problem']['limit'] == 'daily_cap'  # this host's own cap, not the provider's
+    assert retained['problem']['retry_after'] == 1798070400  # 2026-12-24T00:00:00Z
+    with pytest.raises(ValueError, match='retried by the first run after 1798070400'):
+        sleep_triage.run(binding, root, decisions=settings)
+    assert len(server.requests) == 1
+    monkeypatch.setattr(sleep_triage.time, 'time', lambda: 1798070401)
+    result = sleep_triage.run(binding, root, decisions=settings)  # ordinary run, no --retry-request
+    assert result['classified_pages'] == 1 and len(server.requests) == 2
+    kept, = (root / 'rejections' / 'temporary').glob('*.json')
+    assert json.loads(kept.read_text()) == dict(count=1, latest=retained)
+    assert list((root / 'rejections').glob('*.json')) == []  # decisions only, unchanged
+
+
+def test_a_known_reset_time_is_respected_and_repeated_refusals_never_reach_the_limit(context, tmp_path, pool, monkeypatch):
+    binding, source, event = context
+    append(source, turn('visit', 'Renata visited.'))
+    capture(binding, event)
+    monkeypatch.setattr(sleep_triage, 'MAX_REJECTIONS', 1)
+    server, settings = pool({'state': 'rejected', 'code': 'rate_limited', 'resetsAt': 1798030000},
+                            {'state': 'rejected', 'code': 'pool_unavailable'},
+                            {'state': 'rejected', 'code': 'pool_unavailable'})
+    root = tmp_path / 'triage'
+    monkeypatch.setattr(sleep_triage.time, 'time', lambda: 1798027200)
+    with pytest.raises(ValueError, match='rate_limited'):
+        sleep_triage.run(binding, root, after=0, decisions=settings)
+    assert json.loads((root / 'dispatch.json').read_text())['problem']['retry_after'] == 1798030000
+    with pytest.raises(ValueError, match='retried by the first run after'):
+        sleep_triage.run(binding, root, decisions=settings)
+    monkeypatch.setattr(sleep_triage.time, 'time', lambda: 1798030001)
+    for sent in (2, 3):  # one attempt per run, never a loop inside it
+        with pytest.raises(ValueError, match='rate_limited'):
+            sleep_triage.run(binding, root, decisions=settings)
+        assert len(server.requests) == sent
+    assert sleep_triage.run(binding, root, decisions=settings)['classified_pages'] == 1
+    kept, = (root / 'rejections' / 'temporary').glob('*.json')
+    assert json.loads(kept.read_text())['count'] == 3
+
+
+def test_an_invalid_request_still_needs_a_decision(context, tmp_path, pool):
+    binding, source, event = context
+    append(source, turn('visit', 'Renata visited.'))
+    capture(binding, event)
+    server, settings = pool({'state': 'rejected', 'code': 'invalid_request'})
+    root = tmp_path / 'triage'
+    with pytest.raises(ValueError, match='invalid_request'):
+        sleep_triage.run(binding, root, after=0, decisions=settings)
     with pytest.raises(ValueError, match='no automatic retry'):
         sleep_triage.run(binding, root, decisions=settings)
     assert len(server.requests) == 1
-    result = sleep_triage.run(binding, root, decisions=settings,
-                              retry=(retained['request_sha256'], 'Daily cap reset'))
-    assert result['classified_pages'] == 1 and len(server.requests) == 2
+    retained = json.loads((root / 'dispatch.json').read_text())
+    assert sleep_triage.run(binding, root, decisions=settings,
+                            retry=(retained['request_sha256'], 'request corrected'))['classified_pages'] == 1
     assert len(list((root / 'rejections').glob('*.json'))) == 1
+
+
+def test_every_retained_dispatch_follows_the_one_rule(tmp_path):
+    """dispatch.json and context-dispatch.json share dispatch(): the rule lives there."""
+    request = {'model': 'm', 'questions': [], 'input': [{'content': [{'data': {}}]}]}
+    path = tmp_path / 'context-dispatch.json'
+    calls = []
+
+    def refuse(request):
+        calls.append(1)
+        raise sleep_triage.PoolProblem('service_unavailable' if len(calls) == 1 else 'timeout', len(calls) > 1)
+    for expected in ('service_unavailable', 'timeout'):
+        with pytest.raises(ValueError, match=expected):
+            sleep_triage.dispatch(request, path, None, transport=refuse)
+    assert len(calls) == 2  # the temporary refusal was sent again; the uncertain one is not
+    with pytest.raises(ValueError, match='no automatic retry'):
+        sleep_triage.dispatch(request, path, None, transport=refuse)
+    assert len(calls) == 2
 
 
 def test_uncertain_pool_failure_is_never_retried(context, tmp_path, pool):
