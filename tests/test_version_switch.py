@@ -10,6 +10,7 @@ so no network request is possible. HOME is a temporary directory. The worker pro
 from the effective ExecStart the user's service manager reports (a fixture service manager,
 tests/version_switch_support/fake_busctl.py), not passed in.
 """
+import gc
 import hashlib
 import io
 import json
@@ -93,10 +94,12 @@ def body(setup, tmp_path, monkeypatch, runtime, systemd_units):  # noqa: F811
 
 
 def select(b, tag, **kwargs):
+    gc.collect()  # the writers of this process are done: close their connections, as at rest
     return dmk_release.select(tag, b['runtime'].parent, **kwargs)
 
 
 def snapshot(b):
+    gc.collect()  # close this process's finished connections first (that checkpoints their WAL)
     files = [p for p in sorted(Path(b['state']).rglob('*')) if p.is_file()]
     files += [Path(b['memory'].DB_PATH), Path(b['inbox'].path)]
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
@@ -207,8 +210,11 @@ def test_discovery_reads_the_effective_command_and_refuses_what_it_cannot_resolv
         'b-unrelated.service': [['/bin/sh', '-c', 'echo "unterminated \\']],  # never parsed as a shell line
         'c-status.service': [['/usr/bin/python3', script, 'status', '--profile', str(other)]],
         'd-elsewhere.service': [['/usr/bin/python3', '/opt/x/scripts/memory_runtime.py', 'run', '--profile', str(other)]]})
-    assert dmk_release.worker_profiles(root) == [profile]
-    for argv, reason in (([script, 'run', '--profile', '$PROFILE'], 'not an absolute path'),
+    assert dmk_release.worker_profiles(root) == {profile: 'a-worker.service'}
+    for argv, reason in ((['${DMK_ROOT}/runtime/current/scripts/memory_runtime.py', 'run', '--profile', str(profile)],
+                          'memory_runtime.py path is not an absolute path'),
+                         (['scripts/memory_runtime.py', 'run', '--profile', str(profile)], 'memory_runtime.py path'),
+                         ([script, 'run', '--profile', '$PROFILE'], 'the profile is not an absolute path'),
                          ([script, 'run'], 'no single --profile'),
                          ([script, 'run', '--profile', str(tmp_path / 'gone.json')], 'does not exist')):
         systemd_units({'a-worker.service': [['/usr/bin/python3', *argv]]})
@@ -224,17 +230,21 @@ def test_discovery_reads_the_effective_command_and_refuses_what_it_cannot_resolv
     ('job beyond the cursor', 'unexplained capture work beyond the next sequence'),
     ('malformed job', 'the capture job is not valid JSON'),
     ('unreadable job', 'the capture job could not be read'),
-    ('malformed cursor', 'the capture cursor is malformed'),
+    ('null cursor', 'the capture cursor is malformed'),
+    ('cursor without after', 'the capture cursor is malformed'),
+    ('cursor with null after', 'the capture cursor is malformed'),
     ('job named outside a sequence', 'a capture job file is named outside any sequence'),
     ('history neither complete nor committed', 'a capture job at or before the cursor is neither complete')])
 def test_present_but_unrecognized_work_is_never_absence(body, case, reason):
     b = body
     state, job = b['state'], b['state'] / 'batch-1.json'
-    if case.startswith('history'):
+    if case.startswith('history') or case.startswith('cursor'):
         assert portable_producer.process_once(b['memory'], b['inbox'], state, b['propose'], b['context'])['state'] == 'complete'
         job.write_text(json.dumps(dict(json.loads(job.read_text()), state='prepared')))
-        with b['memory'].connect() as con:  # and the pool holds no committed event for it
+        con = b['memory'].connect()  # and the pool holds no committed event for it
+        with con:
             con.execute('DELETE FROM capture_events')
+        con.close()
     else:
         interrupt(b['memory'], b['inbox'], state, b['propose'], b['context'])
     if case == 'null job':
@@ -246,8 +256,17 @@ def test_present_but_unrecognized_work_is_never_absence(body, case, reason):
     elif case == 'unreadable job':
         job.unlink()
         job.mkdir()
-    elif case == 'malformed cursor':
+    elif case == 'null cursor':
         (state / 'index.json').write_text('null')
+    elif case.startswith('cursor'):  # the cursor of a completed capture; jobs, receipts, owner untouched
+        index = json.loads((state / 'index.json').read_text())
+        if case == 'cursor without after':
+            del index['after']
+        else:
+            index['after'] = None
+        (state / 'index.json').write_text(json.dumps(index))
+        with pytest.raises(ValueError, match='capture cursor is malformed'):  # the writer's own reader agrees
+            portable_producer.process_once(b['memory'], b['inbox'], state, b['propose'], b['context'])
     elif case == 'job named outside a sequence':
         job.rename(state / 'batch-01.json')
     point(b['runtime'], NEW)
@@ -262,6 +281,9 @@ def test_completed_history_and_retained_evidence_are_not_pending(body):
                  'batch-1-title-conflict-0.json'):
         (b['state'] / name).write_text('null')
     (b['state'] / 'batch-1-title-repair-0').mkdir()
+    index = json.loads((b['state'] / 'index.json').read_text())  # a partial source window: after behind sequence
+    (b['state'] / 'index.json').write_text(json.dumps(dict(index, after=0, window_group='0' * 64,
+                                                            window_progress={'source': 1})))
     point(b['runtime'], NEW)
     assert select(b, 'v3.18.1', check_only=True)['state'] == 'switch_allowed'
 
@@ -299,14 +321,17 @@ def test_the_check_never_writes_even_with_odd_paths(tmp_path, monkeypatch, write
     for con in held:  # a writer holding each file open keeps its -wal and -shm
         con.execute('SELECT count(*) FROM sqlite_master').fetchone()
 
-    def files():  # every name, and every file's bytes (a reader's -shm read marks aside)
-        return {str(p.relative_to(tmp_path)): None if p.is_dir() or p.name.endswith('-shm') else
+    def files():  # every name, and every file's bytes
+        return {str(p.relative_to(tmp_path)): None if p.is_dir() else
                 hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(tmp_path.rglob('*'))}
     before = files()
     assert any(name.endswith('-wal') for name in before) is writers_open, [n for n in before if 'wal' in n or 'shm' in n]
     items, problems = version_switch.pending(value)
     assert files() == before
-    assert (items, problems) == ([dict(path='capture', sequence=1, state='unfinished', version='this')], [])
+    if writers_open:  # it does not read through another process's journal files: it refuses
+        assert items == [] and problems == ['the pool is open in another process; stop it and check again']
+    else:
+        assert (items, problems) == ([dict(path='capture', sequence=1, state='unfinished', version='this')], [])
     for con in held:
         con.close()
 
@@ -336,3 +361,66 @@ def test_at_rest_the_switch_and_the_way_back_pass_before_and_after_a_complete_wr
     assert select(b, 'v3.18.1', check_only=True)['state'] == 'switch_allowed'
     assert select(b, 'v3.18.1')['state'] == 'selected'
     assert select(b, NEW)['state'] == 'selected'
+
+
+def test_a_running_writer_refuses_and_the_locks_cover_the_whole_switch(body, monkeypatch):
+    """SabioAstra's first timing case: v3.18.1's producer answered between the check's listing and
+    its inbox read, and the check said clear. select now holds the writer locks from discovery
+    through the switch of the link, so that producer cannot start; a held lock refuses."""
+    import fcntl
+    b = body
+    point(b['runtime'], 'v3.18.1')
+    inbox = json.loads(b['profile'].read_text())['inbox']
+    with open(inbox + '.worker.lock', 'a+b') as running:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        message = refused(b, NEW)
+    assert 'a writer is running' in message and 'systemctl --user stop hmk-memory-worker.service first' in message
+    check, point_link = dmk_release.switch_check, dmk_release._point
+    seen = []
+
+    def during_check(*args):
+        late = command([sys.executable, str(SUPPORT / 'old_driver.py'), str(b['runtime'] / 'v3.18.1' / 'scripts'),
+                        str(b['profile']), 'capture', 'answered'], b['home'])
+        seen.append(late.returncode)
+        return check(*args)
+
+    def during_switch(runtime, name, tag):
+        for suffix in ('.worker.lock', '.producer.lock'):
+            with open(inbox + suffix, 'a+b') as lock, pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        point_link(runtime, name, tag)
+    monkeypatch.setattr(dmk_release, 'switch_check', during_check)
+    monkeypatch.setattr(dmk_release, '_point', during_switch)
+    assert select(b, NEW)['state'] == 'selected'
+    assert seen and seen[0] != 0 and not (b['state'] / 'batch-1.json').exists()  # the producer could not start
+
+
+def test_the_check_refuses_rather_than_read_through_another_process(tmp_path):
+    """SabioAstra's WAL cases. Opened immutable, the check creates no journal file; a -wal present
+    at the start, or appearing during the read, refuses instead of reading through it."""
+    import sqlite3
+    import version_switch
+    db = tmp_path / 'pool #?%.db'
+    con = sqlite3.connect(db)
+    con.execute('PRAGMA journal_mode=WAL')
+    con.execute('CREATE TABLE t(x)')
+    con.commit()
+    con.close()
+    count = lambda c: c.execute('SELECT count(*) FROM t').fetchone()[0]  # noqa: E731
+    assert version_switch._query(db, 'pool', count) == 0 and sorted(os.listdir(tmp_path)) == [db.name]
+    writer = sqlite3.connect(db)
+    writer.execute('INSERT INTO t VALUES (1)')
+    writer.commit()  # open from the start, with its -wal
+    with pytest.raises(version_switch.Unreadable, match='open in another process'):
+        version_switch._query(db, 'pool', count)
+    writer.close()
+    late = []
+
+    def opened_during(c):
+        late.append(sqlite3.connect(db))
+        late[0].execute('INSERT INTO t VALUES (2)')
+        late[0].commit()
+        return count(c)
+    with pytest.raises(version_switch.Unreadable, match='opened in another process during the check'):
+        version_switch._query(db, 'pool', opened_during)
+    late[0].close()

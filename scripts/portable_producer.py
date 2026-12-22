@@ -121,6 +121,30 @@ def bounded_window(groups, progress, target, ceiling):
     return window, target
 
 
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def capture_cursor(index):
+    """index.json as process_once consumes it; ValueError, naming no content, if malformed.
+
+    The version check (version_switch) uses this same function, so the two cannot drift. A
+    partial source window (after behind sequence, window_* fields) is valid.
+    """
+    paging = index.get('window_paging') if isinstance(index, dict) else None
+    if not (isinstance(index, dict) and isinstance(index.get('owner'), dict)
+            and _count(index.get('after')) and _count(index.get('sequence'))
+            and isinstance(index.get('source_revisions'), dict)
+            and all(_count(v) for v in index['source_revisions'].values())
+            and isinstance(index.get('window_group', ''), str)
+            and isinstance(index.get('window_progress', {}), dict)
+            and all(_count(v) for v in index.get('window_progress', {}).values())
+            and (paging is None or (isinstance(paging, dict) and paging.get('schema') == source_pages.SCHEMA
+                                    and _count(paging.get('page_bytes'))))):
+        raise ValueError('capture cursor is malformed')
+    return index
+
+
 def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                  navigation_steps=4, retrieval='hybrid', source_budget_bytes=64000,
                  source_max_bytes=None, source_page_bytes=None, notice_sender=None, _fault=None, snapshot_policy=None):
@@ -166,8 +190,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if stored is None:
                 con.execute('INSERT INTO producer_owner VALUES(?)', (wire(owner),))
         index_path = state_dir/'index.json'
-        index = json.loads(index_path.read_text()) if index_path.exists() else {
-            'owner':owner,'after':0,'sequence':0,'source_revisions':{}}
+        index = capture_cursor(json.loads(index_path.read_text()) if index_path.exists() else {
+            'owner':owner,'after':0,'sequence':0,'source_revisions':{}})
         if index['owner'] != owner:
             raise ValueError('producer index binding differs')
         sequence = index['sequence']+1

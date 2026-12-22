@@ -527,8 +527,13 @@ def main(argv=None):
             result = reconcile(value, args.request, args.reason)
         elif args.command in {"pending", "run"}:
             # The version switch check (version_switch), read-only. `pending` reports any
-            # unfinished work; the worker refuses to start on work it did not begin.
-            result = version_switch.inspect(value, args.profile.resolve())
+            # unfinished work (select runs it holding the writer locks); the worker refuses to
+            # start on work it did not begin, checking under its own locks.
+            if args.command == "run":
+                with version_switch.writers_stopped(value["inbox"]):
+                    result = version_switch.inspect(value, args.profile.resolve())
+            else:
+                result = version_switch.inspect(value, args.profile.resolve())
             foreign = result["problems"] or any(i["version"] != "this" for i in result["items"])
             if args.command == "pending" or foreign:
                 print(json.dumps(result))

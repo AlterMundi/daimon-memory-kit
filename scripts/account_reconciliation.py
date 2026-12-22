@@ -156,6 +156,16 @@ def _fresh(memory,job):
         return False
 
 
+def organization_cursor(index):
+    """organization-index.json as process_once consumes it; ValueError, naming no content, if
+    malformed. Shared with the version check (version_switch)."""
+    if not (isinstance(index, dict) and isinstance(index.get('owner'), dict)
+            and type(index.get('after')) is int and index['after'] >= 0
+            and isinstance(index.get('held', {}), dict)):
+        raise ValueError('organization cursor is malformed')
+    return index
+
+
 def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budget_bytes=64000,max_revisions=1,_fault=None,snapshot_policy=None):
     """Repair one account through the existing ledger and assertion reviewer.
 
@@ -182,7 +192,7 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
             raise ValueError('organization binding differs from producer')
         stream='organization:'+digest(owner)
         index_path=state_dir/'organization-index.json'
-        index=json.loads(index_path.read_text()) if index_path.exists() else dict(owner=owner,after=0)
+        index=organization_cursor(json.loads(index_path.read_text()) if index_path.exists() else dict(owner=owner,after=0))
         if index['owner']!=owner:
             raise ValueError('organization checkpoint binding differs')
         sequence=index['after']+1

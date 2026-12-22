@@ -14,6 +14,8 @@ Standard library only, so an installed runtime can install its successor.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import gzip
 import hashlib
 import io
@@ -375,12 +377,15 @@ def _unit_path(name: str) -> str:
 
 def _worker_profile(root: Path, argv: list[str]) -> Path | str | None:
     """The profile of a `<root>/.../memory_runtime.py run` command; a reason when it cannot be
-    resolved; None when the command is not a worker of this install."""
+    resolved; None only when the command is provably not a worker of this install."""
     roots = {root.absolute(), root.resolve()}
     for at, word in enumerate(argv):
-        if Path(word).name != "memory_runtime.py" or not any(
-                Path(p).is_relative_to(r) for p in (os.path.abspath(word), os.path.realpath(word)) for r in roots):
+        if Path(word).name != "memory_runtime.py":
             continue
+        if "$" in word or not Path(word).is_absolute():
+            return "its memory_runtime.py path is not an absolute path before the command runs"
+        if not any(Path(p).is_relative_to(r) for p in (os.path.abspath(word), os.path.realpath(word)) for r in roots):
+            continue  # a provably different install
         rest = argv[at + 1:]
         if "run" not in rest:
             return None
@@ -401,12 +406,13 @@ def _worker_profile(root: Path, argv: list[str]) -> Path | str | None:
     return None
 
 
-def worker_profiles(root: Path) -> list[Path]:
-    """The worker profiles configured for this install: every user service whose effective
-    ExecStart runs this root's `memory_runtime.py run`. Refuses if the service manager cannot be
-    asked, or a worker's profile cannot be resolved: only a proven absence counts as none."""
+def worker_profiles(root: Path) -> dict[Path, str]:
+    """The worker profiles configured for this install, each with the user service that runs it:
+    every service whose effective ExecStart runs this root's `memory_runtime.py run`. Refuses if
+    the service manager cannot be asked, or a worker's script or profile cannot be resolved: only
+    a proven absence counts as none."""
     if shutil.which(BUSCTL[0]) is None and shutil.which("systemctl") is None:
-        return []  # no systemd on this host, so no unit can run a worker
+        return {}  # no systemd on this host, so no unit can run a worker
     paths = {}
     for unit in _systemd("call", *SYSTEMD, "org.freedesktop.systemd1.Manager",
                          "ListUnitsByPatterns", "asas", "0", "1", "*.service")[0]:
@@ -416,16 +422,47 @@ def worker_profiles(root: Path) -> list[Path]:
         name = Path(unit_file).name
         if not name.endswith("@.service"):  # a template runs only as a loaded instance
             paths.setdefault(name, _unit_path(name))
-    found = []
+    found = {}
     for name, path in sorted(paths.items()):
         for command in _systemd("get-property", SYSTEMD[0], path, "org.freedesktop.systemd1.Service", "ExecStart"):
             profile = _worker_profile(root, command[1])
             if isinstance(profile, str):
-                raise ReleaseError(f"worker unit {name} runs this install's memory_runtime.py but its profile "
-                                   f"cannot be resolved: {profile}; not switching")
+                raise ReleaseError(f"worker unit {name} runs a memory_runtime.py that cannot be resolved for this "
+                                   f"install: {profile}; not switching")
             if profile is not None:
-                found.append(profile)
-    return list(dict.fromkeys(found))
+                found.setdefault(profile, name)
+    return found
+
+
+@contextlib.contextmanager
+def writers_stopped(profiles: dict[Path, str | None]):
+    """Hold each worker's writer locks, `<inbox>.worker.lock` and `<inbox>.producer.lock`: the
+    locks its worker, capture and organization take. Refuses if one is held. Taking a lock may
+    create its empty lock file; nothing else is written. Writers that do not take these locks
+    (the session harvest, a person's own writes) are the operator's to stop."""
+    with contextlib.ExitStack() as held:
+        for profile, unit in profiles.items():
+            try:
+                inbox = json.loads(Path(profile).read_text())["inbox"]
+            except FileNotFoundError:
+                raise ReleaseError(f"not switching: configured worker profile {profile} is missing") from None
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ReleaseError(f"not switching: worker profile {profile} cannot be read") from None
+            for suffix in (".worker.lock", ".producer.lock"):
+                try:
+                    lock = held.enter_context(open(str(inbox) + suffix, "a+b"))
+                except FileNotFoundError:
+                    break  # no inbox directory: no writer of this profile can run
+                except OSError as error:
+                    raise ReleaseError(f"not switching: the writer lock of {profile} cannot be taken "
+                                       f"({type(error).__name__})") from None
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    stop = f"systemctl --user stop {unit}" if unit else "stop it"
+                    raise ReleaseError(f"not switching: a writer is running for {profile}: {stop} first "
+                                       "(and its timer, if any), then select again") from None
+        yield
 
 
 def switch_check(root: Path, tag: str, profiles: list[Path]) -> None:
@@ -458,22 +495,27 @@ def select(tag: str, root: Path, worker_profiles_: list[Path] | None = None, che
 
     The tag it replaces stays reachable as runtime/previous, so going back is
     one more select. Nothing else is written, and no unit is touched. Every
-    configured worker (worker_profiles, plus any given) must be at rest first.
+    configured worker (worker_profiles, plus any given) must be at rest: its writer
+    locks are held through discovery, the check and the switch of the link.
     """
     check_tag(tag)
     runtime = root / "runtime"
     verified = verify_tree(runtime / tag, tag)
     before = selected(root)
-    profiles = list(dict.fromkeys([*worker_profiles(root), *(worker_profiles_ or [])]))
-    if before != tag:
-        switch_check(root, tag, profiles)
-    if check_only:
-        return {**verified, "state": "switch_allowed", "current": before, "worker_profiles": [str(p) for p in profiles]}
-    if before == tag:
+    if before == tag and not check_only:
         return {**verified, "state": "already_selected", "previous": selected(root, PREVIOUS)}
-    if before is not None:
-        _point(runtime, PREVIOUS, before)
-    _point(runtime, CURRENT, tag)
+    profiles = {**{Path(p): None for p in worker_profiles_ or []}, **worker_profiles(root)}
+    with writers_stopped(profiles):
+        if set(worker_profiles(root)) - set(profiles):
+            raise ReleaseError("not switching: a worker was configured during the check; select again")
+        if before != tag:
+            switch_check(root, tag, list(profiles))
+        if check_only:
+            return {**verified, "state": "switch_allowed", "current": before,
+                    "worker_profiles": [str(p) for p in profiles]}
+        if before is not None:
+            _point(runtime, PREVIOUS, before)
+        _point(runtime, CURRENT, tag)
     return {**verified, "state": "selected", "previous": before}
 
 

@@ -11,19 +11,34 @@ Worker profiles are found by asking the user's service manager (`busctl --user`,
 D-Bus interface) for every service's effective `ExecStart`: drop-ins applied, specifiers such as
 `%h` expanded, as exact argument lists. No unit file or command line is parsed. A service whose
 command runs this root's `memory_runtime.py run` is a worker; its profile is the value of
-`--profile <path>` or `--profile=<path>`. If the service manager cannot be asked, or a worker's
-profile cannot be resolved (missing, relative, an environment variable, unreadable), select
-refuses and says so: a worker that cannot be seen is not proof that none exists. Hosts without
+`--profile <path>` or `--profile=<path>`. Only a `memory_runtime.py` provably under another root
+is ignored. If the service manager cannot be asked, or a worker's script or profile cannot be
+resolved (relative, an unexpanded `${VAR}`, missing, unreadable), select refuses and says so: a worker that cannot be seen is not proof that none exists. Hosts without
 systemd have no units to ask. `--worker-profile` adds profiles; it never replaces discovery. The check is the newer
 side's `memory_runtime.py pending --profile <path>` (scripts/version_switch.py), so a switch back
 to a version without the check is checked too.
 
-It only reads, and only a proven absence counts as nothing. Database and inbox are opened by URI
-built from the path, so `#`, `?`, `%` and spaces stay part of the name. At rest (no `-wal`) they
-are opened immutable, because even a read-only open of a WAL database creates `-wal` and `-shm`;
-while their writers hold them open they are read through those files like any reader. A file that
-is present but cannot be read, or changes during the read, refuses as unreadable. Nothing is
-created or changed, and recall keeps working.
+**Exclusion.** Select takes each worker's writer locks, `<inbox>.worker.lock` and
+`<inbox>.producer.lock` (the locks its worker, capture and organization take, in this version and
+in v3.18), and holds them from discovery through the check and the switch of the link. If one is
+held, select refuses: a writer is running, stop it first, with the unit to stop. Taking a lock
+may create its empty lock file; databases, jobs and cursors are never written. Writers that do
+not take these locks (the session harvest and its Sueño watch, a person's own writes, the capture
+hooks) are not excluded: stopping them is the operator's step before select (install order,
+step 1). The check does not promise to detect their changes.
+
+**It only reads, and only a proven absence counts as nothing.** Database and inbox are opened
+by URI built from the path, so `#`, `?`, `%` and spaces stay part of the name, and opened
+immutable, which creates no journal files (even a read-only open of a WAL database creates `-wal`
+and `-shm`). Immutable is valid only while no `-wal` or `-journal` exists, so the check refuses
+when one exists, before or after the read: the file is open in another process, or one that
+stopped left it. A file that is present but cannot be read refuses as unreadable. Cursors are
+validated by the writers' own cursor readers (`portable_producer.capture_cursor`,
+`account_reconciliation.organization_cursor`), so the check and the writers cannot drift; a
+present but invalid cursor is never replaced by a default. Recall keeps working.
+
+`memory_runtime.py pending` run by itself takes no locks: it is the check select runs under its
+locks. The worker runs the same check at start under its own locks.
 
 Select refuses when:
 
@@ -34,7 +49,7 @@ Select refuses when:
 - a cursor is malformed, a job lies beyond the next sequence (for example `batch-2.json` with no
   cursor), or a job at or before the cursor is neither complete nor committed in the pool;
 - the inbox, the cursors and the pool do not match each other;
-- a configured profile is missing.
+- a configured profile is missing, or a writer of a configured worker is running.
 
 The refusal gives counts and states, never content. It says where the work comes from, when that
 is known, and the ordinary run of a compatible installed version, `<python>

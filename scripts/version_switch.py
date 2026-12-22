@@ -7,6 +7,8 @@ jobs (no recorded writer); anything else is of unknown origin and refused as inc
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -69,43 +71,31 @@ def _listing(directory):
         raise Unreadable('the state directory could not be listed') from None
 
 
-def _sides(path):
-    return tuple(_present(f'{path}{side}', 'database journal') for side in ('-wal', '-shm', '-journal'))
-
-
 def _query(path, what, read):
     """Run read(connection) on a SQLite file without creating or changing any file.
 
-    The URI is built from the path (as scripts/memoryctl.py does), so '#', '?' and '%' stay part
-    of the name. At rest (no journal files) the file is opened immutable, since even a read-only
-    open of a WAL database creates its -wal and -shm; while its writers hold it open (-wal and
-    -shm present) it is read through them like any reader. Anything else, or a change during the
-    read, is reported as unreadable, not as absent.
+    Callers hold the writers' locks (select, worker start). The URI is built from the path (as
+    scripts/memoryctl.py does), so '#', '?' and '%' stay part of the name. The file is opened
+    immutable, which creates no journal files and is valid only while none exists: even a
+    read-only open of a WAL database creates -wal and -shm. A -wal or -journal means another
+    process has the file open, so the check refuses rather than read through it.
     """
     path = Path(path).resolve()
+    journals = [f'{path}{side}' for side in ('-wal', '-journal')]
+    if any(_present(j, what) for j in journals):
+        raise Unreadable(f'the {what} is open in another process; stop it and check again')
     try:
-        before = _sides(path)
-        if before == (False, False, False):
-            mode = 'mode=ro&immutable=1'
-        elif before == (True, True, False):
-            mode = 'mode=ro'
-        else:
-            raise Unreadable(f'the {what} is between writes')
-        identity = os.stat(path)
-        con = sqlite3.connect(path.as_uri() + '?' + mode, uri=True)
+        con = sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)
         try:
             con.row_factory = sqlite3.Row
-            con.execute('PRAGMA query_only=ON')
             result = read(con)
         finally:
             con.close()
-        after = os.stat(path)
-        if _sides(path) != before or any(getattr(identity, f) != getattr(after, f)
-                                         for f in ('st_ino', 'st_size', 'st_mtime_ns')):
-            raise Unreadable(f'the {what} changed while it was read')
-        return result
-    except (sqlite3.Error, OSError):
+    except sqlite3.Error:
         raise Unreadable(f'the {what} could not be read') from None
+    if any(_present(j, what) for j in journals):
+        raise Unreadable(f'the {what} was opened in another process during the check; stop it and check again')
+    return result
 
 
 def _table(con, name):
@@ -177,13 +167,16 @@ def _pending(value):
             ('capture', 'index.json', 'sequence', 'portable:'),
             ('organization', 'organization-index.json', 'after', 'organization:')):
         index = _read(state_dir / index_name, f'{path} cursor')
-        if index is ABSENT:
+        if index is not ABSENT:  # present: valid by the writer's own reader, or refused
+            try:
+                (portable_producer.capture_cursor if path == 'capture' else account_reconciliation.organization_cursor)(index)
+            except ValueError:
+                problems.append(f'the {path} cursor is malformed')
+                continue
+        else:
             index = {'owner': owner, counter: 0}
-        after = index.get(counter) if isinstance(index, dict) else None
-        if type(after) is not int or after < 0:
-            problems.append(f'the {path} cursor is malformed')
-            continue
-        if index.get('owner') != owner:
+        after = index[counter]
+        if index['owner'] != owner:
             problems.append(f'the {path} cursor belongs to another pool or state directory')
             continue
         cursor, events, committed = _query(database, 'pool', lambda con: _ledger(con, stream + digest(owner), after))
@@ -211,6 +204,16 @@ def _pending(value):
                  else 'staged' if events else 'unfinished')
         items.append(dict(path=path, sequence=sequence, state=state, version=_version(path, job)))
     return items, problems
+
+
+@contextlib.contextmanager
+def writers_stopped(inbox):
+    """Hold a worker's writer locks (those its worker, capture and organization take) while it
+    checks at start. select holds the same locks itself and runs `pending` under them."""
+    with open(f'{inbox}.worker.lock', 'a+b') as worker, open(f'{inbox}.producer.lock', 'a+b') as producer:
+        fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(producer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
 
 
 def _run(scripts, profile_path):
