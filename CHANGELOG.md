@@ -2,6 +2,17 @@
 
 ## [3.14.0] — 2026-12-22
 
+- Session harvest is **dry-run only in code** in this release (arbiter split
+  of #138). `plan` refuses a `live` profile. `requests`, `ingest` and
+  `consolidate --apply` are refused (exit 3) before anything is read or
+  written. No profile key, flag or option re-enables them; `expire`,
+  `status` and a dry `consolidate` still work, to reconcile questions an
+  earlier release left pending. The new-core inventory below is therefore
+  dry-run only. Harvest ingest returns in its own release, on the core
+  ingress `harvest` routine path. The attributed writer of this release is
+  the native create-only add and the UID-conditional update (#136), used by
+  DaimonApp's `dmk_curate` route; it calls `memoryctl.py` directly with the
+  binding's database and never goes through `scripts/dmk`.
 - Session harvest: a numeric topic override with thousands of leading zeroes
   (`t000…2`) no longer raises Python's integer-digit `ValueError`; sign and
   redundant zeroes are removed and significant digits bounded before

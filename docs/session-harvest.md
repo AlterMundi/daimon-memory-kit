@@ -10,6 +10,23 @@ What it leaves untouched: the capture worker, sleep triage, memory ownership,
 existing records and every other being's sessions. It adds no model call of its
 own; the only model work is the answer each conversation gives in its own turn.
 
+## In v3.14.0: dry run only
+
+This release ships the inventory and the plan, not the ingest. Under the
+arbiter's split of #138 the harvest is **dry-run only, in code**:
+
+- `plan` refuses a `live` profile;
+- `requests`, `ingest` and `consolidate --apply` are refused (exit 3) before anything is read or
+  written.
+
+No profile key, flag or option turns them back on. `expire`, `status` and a dry
+`consolidate` (the effects of answers an earlier release recorded) still work,
+so pending questions from an earlier release can be reconciled. Harvest ingest
+returns in its own release, on the core ingress `harvest` routine path: it
+reads the answering harness from the core's record and calls the bound DMK
+runtime directly, never a workspace wrapper. The steps below describe the full
+flow as designed; steps 2 to 4 do not run in this release.
+
 ## Flow
 
 1. **Plan** (model-free, `session_harvest.py plan`). Reads the owner's Gateway

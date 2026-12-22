@@ -18,11 +18,16 @@ profile owner's own Gateway store and the owner's own new-core entries
 Commands (all take --profile PATH):
 
   plan         inventory deltas, apply budgets and write tonight's plan/report
-  requests     print the controller calls for the planned requests (JSON lines)
-  ingest       record one answer for a planned request and advance its cursor
-  expire       stop waiting for a pending request (a late answer is still accepted)
-  consolidate  route ingested answers; --apply performs the effects
+               (dry-run profiles only in this release)
+  requests     refused in this release (exit 3)
+  ingest       refused in this release (exit 3)
+  expire       stop waiting for a pending request recorded by an earlier release
+  consolidate  list the effects of answers recorded by an earlier release;
+               --apply is refused in this release (exit 3)
   status       print cursors and the latest night summary
+
+In this release (v3.14.0) the harvest is dry-run only, in code: no profile key,
+flag or option ingests an answer or writes an effect (arbiter split of #138).
 """
 from __future__ import annotations
 
@@ -869,7 +874,7 @@ def quota_state(profile):
     return dict(state='sufficient', remaining_fraction=remaining, minimum=minimum)
 
 
-def plan(profile, *, now=None):
+def _plan(profile, *, now=None):
     now = now or now_utc()
     _, cursor_path, _, nights = state_paths(profile)
     cursors = load_cursors(cursor_path)['sessions']
@@ -1014,7 +1019,7 @@ def revalidate(profile, planned):
     return valid, withheld
 
 
-def controller_calls(profile, planned, *, parent_instruction, now=None, withheld=None):
+def _controller_calls(profile, planned, *, parent_instruction, now=None, withheld=None):
     """Controller calls for the sleep conversation's own turn to send, revalidated against the current profile."""
     now = now or now_utc()
     window = profile.get('window', {})
@@ -1078,7 +1083,7 @@ def parse_answer(raw):
     return clean
 
 
-def ingest(profile, request, raw_answer, *, now=None):
+def _ingest(profile, request, raw_answer, *, now=None):
     now = now or now_utc()
     _, cursor_path, answers, _ = state_paths(profile)
     state = load_cursors(cursor_path)
@@ -1205,7 +1210,7 @@ def proposal_body(item, provenance):
     return '\n'.join(lines) + '\n'
 
 
-def consolidate(profile, *, apply=False, runner=subprocess.run):
+def _consolidate(profile, *, apply=False, runner=subprocess.run):
     _, _, answers, _ = state_paths(profile)
     effects = []
     if not answers.exists():
@@ -1278,6 +1283,38 @@ def night_report(result, profile):
     return '\n'.join(lines)
 
 
+class HarvestDisabled(RuntimeError):
+    """v3.14.0 ships the harvest in dry run only (arbiter split of #138)."""
+
+
+DISABLED = ('the session harvest is dry-run only in this release: answers are not ingested and nothing is '
+            'written, so no question is planned live or emitted. Harvest ingest returns on the core '
+            'ingress `harvest` path in a later release.')
+
+
+def plan(profile, *, now=None):
+    """Tonight's plan and report. A live profile is refused: it would record pending
+    questions that this release can never ingest."""
+    if profile.get('mode') != 'dry-run':
+        raise HarvestDisabled(DISABLED)
+    return _plan(profile, now=now)
+
+
+def controller_calls(profile, planned, *, parent_instruction, now=None, withheld=None):
+    raise HarvestDisabled(DISABLED)
+
+
+def ingest(profile, request, raw_answer, *, now=None):
+    raise HarvestDisabled(DISABLED)
+
+
+def consolidate(profile, *, apply=False, runner=subprocess.run):
+    """The effects ingested answers would have; applying them is refused."""
+    if apply:
+        raise HarvestDisabled(DISABLED)
+    return _consolidate(profile, apply=False, runner=runner)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -1295,6 +1332,16 @@ def main(argv=None):
             p.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
     profile = load_profile(args.profile)
+    try:
+        return command(args, profile)
+    except HarvestDisabled as refused:
+        print(f'session_harvest: {refused}', file=sys.stderr)
+        return 3
+
+
+def command(args, profile):
+    if args.command in {'requests', 'ingest'} or (args.command == 'consolidate' and args.apply):
+        raise HarvestDisabled(DISABLED)  # before anything is read or written
     if args.command == 'plan':
         result = plan(profile)
         print(json.dumps(dict(requests=len(result['requests']), skipped=len(result['skipped']),
