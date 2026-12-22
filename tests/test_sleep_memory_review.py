@@ -14,7 +14,7 @@ from tests.test_sleep_triage import fake_decisions
 
 def test_review_survives_source_loss_and_replays_exactly(mc, context, tmp_path):
     binding, log, event = context
-    append(log, turn('episode', 'Renata came to visit and we planted the first olive tree.'))
+    append(log, turn('episode', 'Mara came to visit and we planted the first olive tree.'))
     capture(binding, event)
     triage = tmp_path / 'triage'
     sleep_triage.run(binding, triage, after=0, api_key='fixture', opener=fake_decisions)
@@ -22,14 +22,14 @@ def test_review_survives_source_loss_and_replays_exactly(mc, context, tmp_path):
     log.unlink()
 
     candidate = review.read_candidate(binding, triage, packet.stem, 0)
-    assert candidate['source']['text'].startswith('Renata')
+    assert candidate['source']['text'].startswith('Mara')
     assert candidate['probability'] == 0.9
     decision = dict(
         outcome='applied', reason='Distinct human report of a shared milestone',
         selection_version='fixture-review/v1',
         records=[dict(operation='add', key='episode', shelf='episodes',
                       title='The first olive tree', engram_type='episodic',
-                      raw='Nicolás reported that Renata visited and they planted their first olive tree.')],
+                      raw='The human reported that Mara visited and they planted their first olive tree.')],
     )
     ledger = CaptureLedger(mc)
     with pytest.raises(ValueError, match='exact candidate'):
@@ -57,7 +57,7 @@ def test_review_survives_source_loss_and_replays_exactly(mc, context, tmp_path):
 
 def test_compare_rescores_retained_pages_and_reports_no_text(context, tmp_path):
     binding, log, event = context
-    append(log, turn('episode', 'Renata came to visit and we planted the first olive tree.'))
+    append(log, turn('episode', 'Mara came to visit and we planted the first olive tree.'))
     capture(binding, event)
     triage = tmp_path / 'triage'
     sleep_triage.run(binding, triage, after=0, api_key='fixture', opener=fake_decisions)
@@ -71,8 +71,8 @@ def test_compare_rescores_retained_pages_and_reports_no_text(context, tmp_path):
 
     report = review.compare(binding, triage, transport, limit=5)
     assert sent and sent[0]['model'] == 'claude-haiku-5-5'
-    assert 'Renata' in json.dumps(sent[0])
-    assert 'Renata' not in json.dumps(report)
+    assert 'Mara' in json.dumps(sent[0])
+    assert 'Mara' not in json.dumps(report)
     assert report['pages'] == 1 and report['previous_model'] == 'gpt-6-luna'
     memory = report['routes']['memory']
     assert memory['agreement_at_0.5'] == 0 and memory['previous_only_at_0.8'] == memory['questions']
