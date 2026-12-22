@@ -8,6 +8,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import sqlite3
 from pathlib import Path
 import time
 
@@ -54,6 +55,31 @@ class CanonicalContextChanged(ValueError):
     """A concurrent canonical write invalidated the selection's read evidence."""
 
 
+# Failures of the surroundings, retried as before; every other refusal is the answer's.
+SURROUNDINGS = {'CanonicalContextChanged', 'native_revision_conflict', 'OperationalError', 'DatabaseError',
+                'OSError', 'TimeoutError', 'MemoryError', 'KeyboardInterrupt', 'SnapshotCapacityError'}
+REFUSAL_CODES = {'CanonicalEvidenceConflict': 'identical_evidence', 'CanonicalTitleConflict': 'title_conflict'}
+
+
+def surroundings(error):
+    if isinstance(error, SystemExit):
+        return 'revision conflict' in str(error)
+    return isinstance(error, (sqlite3.Error, OSError, MemoryError)) or type(error).__name__ in SURROUNDINGS
+
+
+def _refused(memory, job, job_path, code, detail):
+    """The writer refused the answer: the same exit as any refusal of it (a correction, or the
+    batch set aside), with the proposal dropped so the selection continues."""
+    if code == 'title_conflict':
+        with memory.connect() as con:
+            job['title_conflicts'] = title_conflicts(con, job['decision'])
+    selection_navigation.refuse(job, code, detail)
+    for key in ('proposal', 'decision', 'decision_for', 'decision_hash'):
+        job.pop(key, None)
+    job['state'] = 'prepared'
+    checkpoint(job_path, job)
+
+
 def _code_hash():
     return digest([Path(selection.__file__).read_text(),
                    Path(selection.source_decision.__code__.co_filename).read_text(),
@@ -86,7 +112,7 @@ def _refresh_changed_context(memory, job, job_path):
             return
         row = con.execute('SELECT state,reason,payload_json,decision_hash FROM capture_events WHERE stream_id=? AND sequence=?',
             ('portable:'+digest(job['owner']),job['sequence'])).fetchone()
-    if row is None or row['state'] != 'failed' or row['reason'] not in {'CanonicalContextChanged', 'CanonicalTitleConflict'}:
+    if row is None or row['state'] != 'failed' or row['reason'] in SURROUNDINGS - {'CanonicalContextChanged'}:
         return
     if 'proposal' not in job:
         return  # Already reopened; do not discard the new attempt on each call.
@@ -95,15 +121,9 @@ def _refresh_changed_context(memory, job, job_path):
     event = json.loads(row['payload_json'])
     if event['content'] != wire(job['inputs']) or event['event_id'] != 'portable-batch:'+job['input_hash']:
         raise ValueError('failed source event does not match frozen producer input')
-    if row['reason'] == 'CanonicalTitleConflict':
-        if job.get('title_reconciliations', 0) >= 2:
-            raise ValueError('title reconciliation remains pending after two attempts; inspect retained work')
-        with memory.connect() as con:
-            decision = selection.selected_decision(job['proposal']['selection'],
-                selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]),
-                reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
-            job['title_conflicts'] = title_conflicts(con, decision)
-        job['title_reconciliations'] = job.get('title_reconciliations', 0)+1
+    if row['reason'] != 'CanonicalContextChanged':  # the writer refused the answer
+        _refused(memory, job, job_path, REFUSAL_CODES.get(row['reason'], 'ledger_refused'), row['reason'])
+        return
     job.setdefault('prior_attempts',[]).append(dict(reason=row['reason'],
         proposal=job.pop('proposal'),navigation=job.pop('navigation',{})))
     job['context_attempt'] = job.get('context_attempt',0)+1
@@ -204,8 +224,14 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if digest(job['inputs']) != job['input_hash']:
                 raise ValueError('producer inputs changed')
         elif (due := next((e for e in set_aside_entries(state_dir) if e['state'] == 'retry'), None)):
-            # The worker's own cycle selects a set-aside batch again, from its archived job.
+            # The worker's own cycle selects a set-aside batch again, from its archived job, once
+            # that job is shown to hold the inputs the ledger recorded for the batch.
             original = json.loads((state_dir/due['job']).read_text())
+            if not _archived_intact(memory, original, due):
+                _mark(state_dir, due['sequence'], state='refused', reason='archived_input_changed')
+                return {'state':'pending','reason':'archived inputs of a set-aside batch changed; not used',
+                        'reason_code':'archived_input_changed','processed_through':index['after'],
+                        'proposer_invoked':False}
             inputs = dict(original['inputs'], reselection=dict(of=due['sequence'], selection=len(due['selections'])+1))
             request = dict(messages=selection.block_messages(original['inputs']['sources'],[],inputs['context']),
                            response_schema=selection_navigation.response_schema())
@@ -447,9 +473,16 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 raise ValueError('retained producer artifact differs')
         try:
             receipt = ledger.assess(staged['event_key'],decision,_validator=preserve,_source_excerpts=True)
-        except (CanonicalContextChanged, CanonicalTitleConflict) as error:
-            return {'state':'pending','reason':('canonical title conflict; reconcile current original' if isinstance(error, CanonicalTitleConflict)
-                else 'canonical context changed; next invocation refreshes evidence'),
+        except CanonicalContextChanged:
+            return {'state':'pending','reason':'canonical context changed; next invocation refreshes evidence',
+                'processed_through':index['after'],'proposer_invoked':proposer_invoked,
+                'event_key':staged['event_key']}
+        except (Exception, SystemExit) as error:
+            if surroundings(error):
+                raise  # not the answer's fault: retried as before
+            _refused(memory, job, job_path, REFUSAL_CODES.get(type(error).__name__, 'ledger_refused'), str(error))
+            return {'state':'pending','reason':'the writer refused the selection; it is corrected or set aside',
+                'reason_code':job['navigation']['steps'][-1]['feedback']['reason'],
                 'processed_through':index['after'],'proposer_invoked':proposer_invoked,
                 'event_key':staged['event_key']}
         if decision['outcome'] == 'applied' and artifacts.load_learning(memory,bundle['artifact_id']) != originals:
@@ -496,6 +529,23 @@ def set_aside_entries(state_dir):
     return list(json.loads(path.read_text())['batches'].values()) if path.exists() else []
 
 
+def _archived_intact(memory, original, entry):
+    """The archived job's inputs hash to the recorded batch, whose event the ledger holds."""
+    key = digest(['portable:'+digest(original['owner']), 'portable-batch:'+digest(original['inputs']),
+                  digest(original['inputs']['revisions'])])
+    with memory.connect() as con:
+        held = con.execute('SELECT 1 FROM capture_events WHERE event_key=?', (key,)).fetchone()
+    return digest(original['inputs']) == entry['input_hash'] and key == entry['event_key'] and bool(held)
+
+
+def _mark(state_dir, origin, **fields):
+    path = Path(state_dir)/'set-aside.json'
+    batches = json.loads(path.read_text())['batches'] if path.exists() else {}
+    batches[str(origin)].update(fields)
+    checkpoint(path, dict(schema='dmk.capture-set-aside/v1', batches=batches))
+    return batches[str(origin)]
+
+
 def record_set_aside(state_dir, job):
     """Record a completed batch that was set aside, or a selection-again of one. Idempotent."""
     path = Path(state_dir)/'set-aside.json'
@@ -511,8 +561,10 @@ def record_set_aside(state_dir, job):
     if aside:
         entry.update(reason=aside['reason'], at=time.time_ns(),
                      state='set_aside' if again else 'retry')  # one retry by the worker itself
-    else:
-        entry.update(state='reselected', admitted_by=job['sequence'])
+    else:  # selected again and decided: applied (admitted) or omitted by the selector
+        entry.update(state='reselected', outcome=job['receipt']['state'])
+        if job['receipt']['state'] == 'applied':
+            entry['admitted_by'] = job['sequence']
     batches[origin] = entry
     checkpoint(path, dict(schema='dmk.capture-set-aside/v1', batches=batches))
     return entry
@@ -534,6 +586,14 @@ def reselect(inbox, state_dir, sequence, reason):
         entry['state'] = 'retry'
         checkpoint(path, dict(schema='dmk.capture-set-aside/v1', batches=batches))
         return entry
+
+
+def set_aside_view(state_dir):
+    """What could not be learned, as status and reports show it: batch, state and a reason code
+    from selection_navigation.REASONS, never text from an answer."""
+    return [dict(sequence=e['sequence'], state=e['state'], selections=e['selections'],
+                 reason=e.get('reason') if e.get('reason') in selection_navigation.REASONS else 'invalid_selection')
+            for e in set_aside_entries(state_dir) if e['state'] != 'reselected']
 
 
 def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, notice_sender=None, _fault=None, kind='capture', snapshot_policy=None):
@@ -618,61 +678,6 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         state['after'] = row['sequence']
         checkpoint(path,state)
         return dict(state='complete',processed=processed,indexed_through=state['after'],space=cfg)
-
-
-def reconcile_failed_title(memory, inbox, state_dir):
-    """Explicitly reopen a proven failed title collision, retaining its event.
-
-    No inference, source advancement or canonical writes. In particular a pending
-    or committed event cannot be reclassified as an uncommitted failed selection.
-    This also qualifies the older ledger's generic ValueError on an actual clash.
-    """
-    state_dir = Path(state_dir).absolute()
-    with open(str(inbox.path)+'.worker.lock', 'a+b') as worker_lock, open(str(inbox.path)+'.producer.lock', 'a+b') as lock:
-        fcntl.flock(worker_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        index_path = state_dir/'index.json'
-        with inbox.connect() as con:
-            owner_row = con.execute('SELECT value FROM producer_owner').fetchone()
-        if owner_row is None:
-            raise ValueError('established producer owner required')
-        owner = json.loads(owner_row[0])
-        index = json.loads(index_path.read_text()) if index_path.exists() else dict(owner=owner, sequence=0)
-        path = state_dir/f"batch-{index['sequence']+1}.json"
-        job = json.loads(path.read_text())
-        if (job['owner'] != owner or job['owner'] != index['owner'] or job['owner']['database'] != str(Path(memory.DB_PATH).resolve())
-                or job['owner']['state_dir'] != str(state_dir)
-                or job['owner']['capture_binding'] != digest(json.loads(inbox.binding))
-                or digest(job['inputs']) != job['input_hash']):
-            raise ValueError('failed job owner or input differs')
-        for revision in job['inputs']['revisions'].values():
-            if artifacts.sha(inbox.restore(revision['revision'])) != revision['sha256']:
-                raise ValueError('failed job source bytes differ')
-        with memory.connect() as con:
-            row = con.execute('SELECT * FROM capture_events WHERE stream_id=? AND sequence=?',
-                ('portable:'+digest(job['owner']), job['sequence'])).fetchone()
-            if (row is None or row['state'] != 'failed' or row['reason'] not in {'ValueError','CanonicalTitleConflict'}
-                    or not job.get('decision_hash') or row['decision_hash'] != job['decision_hash']):
-                raise ValueError('only the exact failed title decision can be reopened')
-            event = json.loads(row['payload_json'])
-            if event['content'] != wire(job['inputs']) or event['event_id'] != 'portable-batch:'+job['input_hash']:
-                raise ValueError('failed source event differs')
-            decision = selection.selected_decision(job['proposal']['selection'],
-                selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]))
-            conflicts = title_conflicts(con, decision)
-        if not conflicts:
-            raise ValueError('no title collision demonstrated; preserve failed work')
-        archive = state_dir/f"batch-{job['sequence']}-title-conflict-{digest(job)}.json"
-        checkpoint(archive, job)
-        job.setdefault('prior_attempts',[]).append(dict(reason='verified_title_conflict',
-            proposal=job.pop('proposal'), navigation=job.pop('navigation',{})))
-        job.pop('decision_hash', None)
-        job.pop('decision', None)
-        job.update(state='prepared', code_hash=_code_hash(), title_conflicts=conflicts,
-            context_attempt=job.get('context_attempt',0)+1)
-        checkpoint(path, job)
-        return dict(state='reconciliation_prepared', preserved_job=str(archive),
-            event_key=row['event_key'], cursor_advanced=False, model_calls=0)
 
 
 def reprepare_pending(memory, inbox, state_dir, reason, *, preserve_navigation=False,

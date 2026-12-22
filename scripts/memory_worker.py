@@ -14,7 +14,7 @@ import time
 from capturectl import digest
 from codex_coordinator import checkpoint
 from consolidationctl import reconciliation_plan
-from portable_producer import process_once, maintain_index_once, set_aside_entries
+from portable_producer import process_once, maintain_index_once, set_aside_view
 from provider_status import ACTIONS, Alerts, ProviderProblem
 from sqlite_snapshot import verified_snapshot
 from snapshot_store import SnapshotCapacityError
@@ -177,11 +177,6 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                     reported['receipts'].append(dict(phase=phase,event_key=event_key,held=result['held_from_dmk'],
                         reason_code=result.get('reason_code') or 'record_held_outside_dmk_scope'))
                     reported['count']+=result['held_from_dmk']
-            # Batches that could not be learned stay visible here until selected again.
-            aside=[{k:e.get(k) for k in ('sequence','state','reason','selections')}
-                   for e in set_aside_entries(state_dir) if e['state']!='reselected']
-            if aside:
-                status['set_aside']=aside
             status.update(steps=len(outcomes),updated_ns=time.time_ns())
             checkpoint(path,status)
             if result['state'] in {'idle','pending','deferred'}:
@@ -193,6 +188,10 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                         held.discard(downstream)
             elif phase=='organization' and status['phases'].get('index',{}).get('state')=='idle':
                 held.discard('index')
+        # What could not be learned, derived from set-aside.json alone, after every phase ran.
+        status.pop('set_aside',None)
+        if set_aside_view(state_dir):
+            status['set_aside']=set_aside_view(state_dir)
         states=[status['phases'].get(p,{}).get('state') for p in PHASES]
         status.update(state='idle' if states==['idle']*len(PHASES) else 'pending',
                       phase=None,updated_ns=time.time_ns(),budget_exhausted=len(outcomes)==max_steps)

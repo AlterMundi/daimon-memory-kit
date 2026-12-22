@@ -8,7 +8,10 @@
 - A capture selection still invalid after two corrections no longer halts capture: the whole batch
   is set aside (committed as omitted with its reason, listed in `set-aside.json` by reference),
   the worker selects it again once by itself, and after that it stays visible (worker status,
-  harvest night report with `capture_worker_state`) until `memory_runtime.py reselect`.
+  harvest night report with `capture_worker_state`) until `memory_runtime.py reselect`. Every
+  refusal caused by the answer, up to the ledger's, takes this one exit; failures of the
+  surroundings retry as before. Status and report show only reason codes. A retry checks the
+  archived inputs against the recorded batch first. `reconcile_failed_title` is removed.
   `repair_selection_titles.py` and `repair_selection_shape.py`, which only acted on halted
   batches, are removed.
 

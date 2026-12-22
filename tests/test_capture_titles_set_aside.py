@@ -81,7 +81,7 @@ def test_an_add_to_a_shelf_that_does_not_exist_is_refused_not_a_crash(setup):
     memory, inbox, state, _, binding, _, _ = setup
     calls = []
     result = again(memory, inbox, state, answers(calls, applied(lambda s: record(s, shelf='nowhere'))), binding)
-    assert result['state'] == 'complete' and 'shelf' in result['set_aside'] and len(calls) == 3
+    assert result['state'] == 'complete' and result['set_aside'] == 'missing_shelf' and len(calls) == 3
 
 
 # Identity: the writer, on the evidence in its final form.
@@ -114,8 +114,9 @@ def test_an_add_with_the_evidence_of_a_current_record_is_refused_naming_it(setup
     calls = []
     result = again(memory, inbox, state, answers(calls, build), binding)
     assert result['state'] == 'complete' and result['receipt']['state'] == 'omitted'
-    assert f'current record {existing}' in result['set_aside'] and 'revise' in result['set_aside']
-    assert chapters(memory) == ['Jo']
+    assert result['set_aside'] == 'identical_evidence' and chapters(memory) == ['Jo']
+    feedback = json.loads((state / 'batch-1.json').read_text())['navigation']['steps'][-1]['feedback']
+    assert f'current record {existing}' in feedback['selection_error']  # named to the selector only
 
 
 def test_two_names_of_the_same_memory_give_the_same_evidence():
@@ -138,7 +139,8 @@ def test_the_writer_alone_refuses_identical_evidence_even_unvalidated(setup, mon
     monkeypatch.setattr(selection_navigation, 'identical_evidence', lambda con, record: None)
     result = again(memory, inbox, state, answers([], applied(lambda s: record(s, key='scope', title='Telescope'))),
                    binding)
-    assert result['state'] == 'pending' and chapters(memory) == ['Jo']
+    assert result['state'] == 'pending' and result['reason_code'] == 'identical_evidence'
+    assert chapters(memory) == ['Jo']
     with memory.connect() as con:
         assert capturectl.identical_evidence(con, dict(operation='add', raw=raw))
 
@@ -220,7 +222,7 @@ def test_retry_once_then_visible_then_selected_again(setup, monkeypatch):
     assert result['state'] == 'complete' and result['receipt']['state'] == 'applied'
     assert chapters(memory) == ['Clamp technique'] and result['processed_through'] == 1
     entry, = set_aside_entries(state)
-    assert entry['state'] == 'reselected' and entry['admitted_by'] == 3
+    assert entry['state'] == 'reselected' and entry['admitted_by'] == 3 and entry['outcome'] == 'applied'
     assert run(memory, inbox, state, answers(calls, good), binding, organize=lambda: dict(state='idle'))['status'].get('set_aside') is None
     with pytest.raises(ValueError, match='no batch set aside'):
         reselect(inbox, state, 1, 'again')
@@ -274,3 +276,169 @@ def test_the_night_report_says_what_could_not_be_learned(setup, tmp_path):
     report = session_harvest.night_report(result, profile)
     assert '## Could not be learned (capture batches set aside)' in report
     assert 'batch 1: ' in report and 'the worker selects it again' in report
+
+
+# SabioAstra on #159: every refusal of the answer takes one exit; the surroundings retry.
+
+@pytest.mark.parametrize('requests', [42, True, None, 'x', {}])
+def test_a_malformed_lookup_is_refused_before_anything_reads_it_history_included(setup, requests):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    bad = answers(calls, lambda s: dict(outcome='lookup', requests=requests))
+    for _ in range(3):
+        result = again(memory, inbox, state, bad, binding, navigation_steps=1)
+    assert result['state'] == 'complete' and result['set_aside'] == 'malformed_answer' and len(calls) == 3
+
+
+def read_then(memory, final):
+    """A proposer that reads the first record completely, then answers `final(sources, cid, uid)`."""
+    cid = memory.add_text('episodes', 'Earlier', 'An earlier account of the clamp.')
+    uid = memory._read_chapter(cid)['record_uid']
+    def build(calls):
+        def propose(request, path):
+            calls.append(request)
+            sources = json.loads(request['messages'][1]['content'])['sources']
+            if len(calls) == 1:
+                return {'selection': dict(outcome='lookup', requests=[dict(action='read', query='', record_uid=uid,
+                                                                             offset=0, expected_revision=1)])}
+            return {'selection': final(sources, cid, uid)}
+        return propose
+    return build
+
+
+@pytest.mark.parametrize('early', [True, False])
+def test_two_adds_naming_one_memory_two_ways_are_identical_evidence(setup, monkeypatch, early):
+    memory, inbox, state, _, binding, _, _ = setup
+    if not early:  # the writer alone, inside its transaction
+        monkeypatch.setattr(selection_navigation, 'identical_evidence', lambda con, record: None)
+    def final(s, cid, uid):
+        return dict(outcome='applied', reason='Encounter', links=[], records=[
+            record(s, key='a', title='One', source_ids=[f'memory:{cid}', s[0]['id']]),
+            record(s, key='b', title='Two', source_ids=[f'memory:{uid}', s[0]['id']])])
+    calls = []
+    propose = read_then(memory, final)(calls)
+    for _ in range(6):
+        result = again(memory, inbox, state, propose, binding)
+        if result['state'] == 'complete':
+            break
+    assert result['set_aside'] == 'identical_evidence' and chapters(memory) == ['Earlier']
+    assert set_aside_entries(state)[0]['reason'] == 'identical_evidence'  # named as such, not a title
+
+
+def test_a_self_link_that_vanishes_leaves_no_empty_applied(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    final = lambda s, cid, uid: dict(outcome='applied', reason='Link', records=[],
+                                     links=[dict(source=cid, target=cid, link_type='related')])
+    result = again(memory, inbox, state, read_then(memory, final)(calls), binding)
+    assert result['state'] == 'complete' and result['set_aside'] == 'invalid_selection' and len(calls) == 4
+
+
+def test_a_missing_shelf_cannot_hide_behind_a_merge(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    both = applied(lambda s: record(s, key='a', title='Kept'), lambda s: record(s, key='b', title='Hidden', shelf='nowhere'))
+    result = again(memory, inbox, state, answers(calls, both), binding)
+    assert result['set_aside'] == 'missing_shelf' and chapters(memory) == []
+
+
+@pytest.mark.parametrize('tamper', ['inputs', 'inputs and hash'])
+def test_a_changed_archive_is_never_selected_again(setup, tamper, monkeypatch):
+    monkeypatch.setattr('memory_worker.maintain_index_once', lambda *a, **k: dict(state='idle'))
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    again(memory, inbox, state, answers(calls, MALFORMED['null']), binding)
+    path = state / 'batch-1.json'
+    job = json.loads(path.read_text())
+    job['inputs']['sources'][0]['content'] = 'Substituted text.'
+    if tamper == 'inputs and hash':
+        job['input_hash'] = capturectl.digest(job['inputs'])
+    path.write_text(json.dumps(job))
+    good = applied(lambda s: record(s, title='Clamp technique'))
+    result = again(memory, inbox, state, answers(calls, good), binding)
+    assert result['reason_code'] == 'archived_input_changed' and len(calls) == 3 and chapters(memory) == []
+    assert set_aside_entries(state)[0]['state'] == 'refused'
+    assert again(memory, inbox, state, answers(calls, good), binding)['state'] == 'idle' and chapters(memory) == []
+    status = run(memory, inbox, state, answers(calls, good), binding, organize=lambda: dict(state='idle'))['status']
+    assert status['set_aside'] == [dict(sequence=1, state='refused', selections=[1], reason='archived_input_changed')]
+
+
+def test_status_agrees_after_a_retry_in_the_same_cycle_and_never_shows_the_answer(setup, monkeypatch, tmp_path):
+    import session_harvest
+    monkeypatch.setattr('memory_worker.maintain_index_once', lambda *a, **k: dict(state='idle'))
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    leaky = lambda s: dict(outcome='applied', reason='x', links=[], records=[dict(record(s), SECRET_FIELD_NAME='x')])
+    omit = lambda s: dict(outcome='omitted', reason='Nothing durable', records=[], links=[])
+    status = run(memory, inbox, state, answers(calls, leaky, leaky, leaky, omit), binding,
+                 organize=lambda: dict(state='idle'), max_steps=8)['status']
+    entry, = set_aside_entries(state)
+    assert entry['state'] == 'reselected' and entry['outcome'] == 'omitted' and 'admitted_by' not in entry
+    assert 'set_aside' not in status and 'SECRET_FIELD_NAME' not in json.dumps(status)
+    with memory.connect() as con:
+        assert [r[0] for r in con.execute('SELECT state FROM capture_events ORDER BY sequence')] == ['omitted', 'omitted']
+    calls.clear()
+    inbox.observe('session-a', {'hook_event_name': 'Stop'}, b'')  # nothing new to select
+    leak_again = run(memory, inbox, state, answers(calls, leaky), binding, organize=lambda: dict(state='idle'))['status']
+    assert 'SECRET_FIELD_NAME' not in json.dumps(leak_again)
+    report = session_harvest.night_report(dict(being='f', planned_at='2026-12-23T03:00', mode='live', quota=dict(state='ok'),
+                                               requests=[], deferred_by_quota=[], skipped=[]),
+                                          dict(budget={}, state_dir=str(tmp_path), capture_worker_state=str(state)))
+    assert 'SECRET_FIELD_NAME' not in report
+
+
+GENERATED_BAD = [None, 0, -1, 2.5, True, '', 'x', [], [None], {}, {'a': [{}]}, 'lookup', 'applied']
+
+
+def generated_answers(seed):
+    """Deterministic random answers: a valid one with up to three fields replaced at random depths."""
+    import random
+    rng = random.Random(seed)
+    def build(s):
+        base = rng.choice([
+            dict(outcome='applied', reason='E', links=[dict(source='jo', target='b', link_type='r')],
+                 records=[record(s), record(s, key='b', title='Second', source_ids=[s[0]['id'], s[0]['id']])]),
+            dict(outcome='omitted', reason='Nothing', records=[], links=[]),
+            dict(outcome='lookup', requests=[dict(action='search', query='Jo', record_uid='', offset=0, expected_revision=0)])])
+        value = copy.deepcopy(base)
+        for _ in range(rng.randint(0, 3)):
+            target, key = None, None
+            node = value
+            for _ in range(rng.randint(1, 3)):
+                if isinstance(node, dict) and node:
+                    target, key = node, rng.choice(sorted(node))
+                elif isinstance(node, list) and node:
+                    target, key = node, rng.randrange(len(node))
+                else:
+                    break
+                node = target[key]
+            if target is None:
+                value = rng.choice(GENERATED_BAD)
+                break
+            target[key] = copy.deepcopy(rng.choice(GENERATED_BAD))
+        return value
+    return build
+
+
+@pytest.mark.parametrize('seed', range(60))
+def test_any_generated_answer_ends_the_batch_and_the_next_batch_goes_through(setup, seed):
+    """Through the whole path to the ledger: the batch ends applied, omitted, deferred or set
+    aside, nothing raises, and (unless it validly deferred) the next batch is processed."""
+    memory, inbox, state, _, binding, _, raw = setup
+    calls = []
+    propose = answers(calls, generated_answers(seed))
+    for _ in range(12):
+        result = again(memory, inbox, state, propose, binding, navigation_steps=2)
+        if result['state'] != 'pending':
+            break
+    assert result['state'] in {'complete', 'deferred'}, result
+    if result['state'] == 'deferred':
+        return
+    assert result['receipt']['state'] in {'applied', 'omitted'} and len(calls) <= 3 * 4
+    inbox.observe('session-a', {'hook_event_name': 'Stop'}, raw + raw.replace(b'June 3', b'June 9'))
+    good = answers([], applied(lambda s: record(s, key='n', title='Next lesson', source_ids=[s[-1]['id']])))
+    for _ in range(3):  # a set-aside batch is selected again once first
+        nxt = again(memory, inbox, state, good, binding)
+        if nxt['state'] == 'complete' and nxt['processed_through'] == 2:
+            break
+    assert nxt['processed_through'] == 2

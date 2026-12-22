@@ -72,11 +72,9 @@ def _repeated_lookups(state):
     repeated_rounds = 0
     canon = {(record['record_uid'], record['revision']) for record in state['canon']}
     for step in state['steps']:
-        selection = step.get('proposal', {}).get('selection')
-        selection = selection if isinstance(selection, dict) else {}
-        requests = selection.get('requests', [])
+        requests = step['proposal']['selection']['requests'] if 'proposal' in step and is_lookup(step) else []
         results = step.get('results', [])
-        if selection.get('outcome') != 'lookup' or not requests or len(requests) != len(results):
+        if not requests or len(requests) != len(results):
             repeated_rounds = 0
             continue
 
@@ -254,57 +252,95 @@ def _lookup(reader, request, state):
 # A model answer is data: any failure to read it is its fault, never the worker's.
 ANSWER_FAULTS = (ValueError, TypeError, KeyError, AttributeError)
 LOOKUP_FIELDS = {'action': str, 'query': str, 'record_uid': str, 'offset': int, 'expected_revision': int}
+# The only reasons shown outside the job (status, report, ledger): never text from the answer.
+REASONS = {'malformed_answer', 'invalid_selection', 'missing_shelf', 'title_conflict',
+           'identical_evidence', 'ledger_refused', 'archived_input_changed'}
+SET_ASIDE_REASON = 'the selection remained invalid after two corrections'
+
+
+class Refused(ValueError):
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code = code
 
 
 def lookup_check(value):
     """A lookup answer is one to eight closed requests; anything else is refused whole."""
     requests = value.get('requests')
     if set(value) != {'outcome', 'requests'} or not isinstance(requests, list) or not 1 <= len(requests) <= 8:
-        raise ValueError('lookup requires one to eight read requests')
+        raise Refused('malformed_answer', 'lookup requires one to eight read requests')
     for request in requests:
         if (not isinstance(request, dict) or set(request) != set(LOOKUP_FIELDS)
                 or any(type(request[k]) is not t for k, t in LOOKUP_FIELDS.items())
                 or request['offset'] < 0 or request['expected_revision'] < 0):
-            raise ValueError('closed navigation request required')
+            raise Refused('malformed_answer', 'closed navigation request required')
         if request['action'] == 'source_before' and (request['query'] or request['offset']
                                                       or request['expected_revision']):
-            raise ValueError('source context navigation requires a supplied anchor and zero offsets')
+            raise Refused('malformed_answer', 'source context navigation requires a supplied anchor and zero offsets')
+
+
+def is_lookup(step):
+    """The step's answer is a well-formed lookup (the only kind navigation reads further)."""
+    value = step.get('proposal', {}).get('selection')
+    if (not isinstance(value, dict) or value.get('outcome') != 'lookup'
+            or step.get('request', {}).get('response_schema') == selection.block_schema()):
+        return False
+    try:
+        lookup_check(value)
+        return True
+    except Refused:
+        return False
 
 
 def final_check(job, value, backend):
-    """A final answer passes the selection contract; with the pool bound, its adds name existing
-    shelves and the writer's identity rule (capturectl.identical_evidence) refuses no record."""
-    decision = selection.selected_decision(value, effective_sources(job), job['navigation']['canon'],
-        reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
-    source_pages.validate_citations(value, effective_sources(job))
+    """A final answer passes the selection contract, as proposed and as combined: an applied one
+    still selects something, its adds name existing shelves (checked before records merge) and
+    no add takes an existing title or, by the writer's rule (capturectl.identical_evidence),
+    the evidence of a current record. Two records of one selection with one evidence are the
+    writer's to refuse, like any concurrent write."""
+    try:
+        decision = selection.selected_decision(value, effective_sources(job), job['navigation']['canon'],
+            reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
+        source_pages.validate_citations(value, effective_sources(job))
+    except ValueError as error:
+        raise Refused('invalid_selection', str(error)) from None
+    except ANSWER_FAULTS as error:
+        raise Refused('malformed_answer', type(error).__name__) from None
+    if decision['outcome'] == 'applied' and not (decision['records'] or decision['links']):
+        raise Refused('invalid_selection', 'nothing remains selected once the selection is combined')
     if backend is None:
         return
     with backend.connect() as con:
-        for record in decision['records']:
+        for record in value['records']:
             if record['operation'] == 'add' and not con.execute(
                     'SELECT 1 FROM shelves WHERE name=?', (record['shelf'],)).fetchone():
-                raise ValueError(f"add {record['key']!r} names a shelf that does not exist")
+                raise Refused('missing_shelf', f"add {record['key']!r} names a shelf that does not exist")
+        for record in decision['records']:  # the writer's own rule, asked early for a correction
             same = identical_evidence(con, record)
             if same:
-                raise ValueError(f"{record['key']!r} has the same evidence as current record {same['id']} "
-                                 f"({same['record_uid']}); revise that record instead of adding another")
+                raise Refused('identical_evidence', f"{record['key']!r} has the same evidence as current "
+                              f"record {same['id']}; revise that record")
         conflicts = title_conflicts(con, decision)
     if conflicts:
         job['title_conflicts'] = conflicts
-        raise ValueError('Add title already exists. Read the listed original and reconcile; do not rename to bypass duplication.')
+        raise Refused('title_conflict', 'Add title already exists. Read the listed original and reconcile; '
+                      'do not rename to bypass duplication.')
 
 
-def set_aside(diagnosis):
-    """The disposition of a batch still invalid after its corrections: omitted, with the reason.
-    The original stays where it is (this job and the inbox revisions it names); the producer
-    lists the batch in set-aside.json, the worker selects it again once by itself, and
-    `memory_runtime.py reselect` selects it again after that."""
-    return dict(selection=dict(outcome='omitted', records=[], links=[],
-                               reason=f'Set aside: {SET_ASIDE_REASON} ({diagnosis})'[:2000]),
-                set_aside=dict(reason=diagnosis))
-
-
-SET_ASIDE_REASON = 'the selection remained invalid after two corrections'
+def refuse(job, code, detail):
+    """The one exit for every refusal caused by the answer, from its shape to the writer: a
+    correction (the detail goes to the selector only), or once two corrections are spent the
+    whole batch set aside with the code. The caller checkpoints the job."""
+    state = job['navigation']
+    state['steps'][-1]['feedback'] = dict(selection_error=detail, reason=code,
+        instruction='Correct the selection using the supplied schema and evidence. '
+        'No facts have been changed or admitted. Reuse the successful reads; '
+        'do not change meaning merely to make a response pass validation.')
+    if sum('feedback' in item for item in state['steps']) > 2:
+        # Saved with this diagnosis before anything acts on it: a restart takes the same exit.
+        state['disposition'] = dict(selection=dict(outcome='omitted', records=[], links=[],
+                                                   reason=f'Set aside: {SET_ASIDE_REASON} ({code})'),
+                                    set_aside=dict(reason=code))
 
 
 def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybrid', source_reader=None, backend=None):
@@ -352,22 +388,12 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
             dispatched += 1
             checkpoint(job_path,job)
         value = step['proposal']['selection']
-        lookup = (isinstance(value, dict) and value.get('outcome') == 'lookup'
-                  and step['request']['response_schema'] != selection.block_schema())
+        lookup = isinstance(value, dict) and value.get('outcome') == 'lookup' and \
+            step['request']['response_schema'] != selection.block_schema()
         try:  # the answer as a whole is valid or it is not; nothing reads it until it is
-            if lookup:
-                lookup_check(value)
-            else:
-                final_check(job, value, backend)
-        except ANSWER_FAULTS as error:
-            step['feedback'] = dict(selection_error=str(error) or type(error).__name__,
-                instruction='Correct the selection using the supplied schema and evidence. '
-                'No facts have been changed or admitted. Reuse the successful reads; '
-                'do not change meaning merely to make a response pass validation.')
-            if sum('feedback' in item for item in state['steps']) > 2:
-                # Never a halt: the whole batch is set aside, saved with this diagnosis before
-                # anything acts on it, so a restart takes the same exit with no model call.
-                state['disposition'] = set_aside(step['feedback']['selection_error'])
+            lookup_check(value) if lookup else final_check(job, value, backend)
+        except Refused as error:
+            refuse(job, error.code, str(error))
             checkpoint(job_path,job)
             if 'disposition' in state:
                 return state['disposition'], dispatched

@@ -8,20 +8,8 @@ refused a duplicate. The failed source event and all subsequent input survived.
 Selection now checks actual add-title collisions before admitting a decision and
 returns navigation handles for the existing originals. The selector must read
 and reconcile them; it must not rename a duplicate to evade the guard. The writer
-still checks inside its transaction for concurrent races. A typed failed collision
-can refresh evidence with bounded reconciliation; originals and prior attempts
-remain. Repeated invalid responses stay visibly pending.
-
-For an older retained generic failure, the explicit Python API
-`portable_producer.reconcile_failed_title(memory, inbox, state_dir)` verifies the
-established owner, frozen inputs, restored source hashes, failed ledger event and
-matching decision, and demonstrates a current title collision. It archives the
-exact old job and prepares reconciliation of that same event. It advances no
-cursor and invokes no model. Pending/uncertain and terminal events are refused.
-Use the installed release and owner-bound loader, after a verified canonical and
-inbox snapshot. Configuration rollback must retain later memories, source input,
-failed attempts and current producer state; never restore an old inbox over them.
-A code rollback cannot silently reinterpret a prepared job's fingerprint.
+still checks inside its transaction for concurrent races; its refusal takes the
+same exit as any refusal of the answer (see below).
 
 Oliva's earlier read-only SQLite error no longer reproduced on October 17: its
 normal SQLite writer had recovered the rollback journal before this inspection.
@@ -114,11 +102,24 @@ are not identity. The selection runs the same function before the commit, so the
 selector gets the refusal as a correction. An add naming a shelf that does not exist
 is refused the same way.
 
+Every refusal caused by the answer, from its shape to the writer, takes one exit
+(`selection_navigation.refuse`): its shape (a lookup's requests included, also when
+navigation history is read), the selection contract, the selection as combined (an
+`applied` that selects nothing once merged, an add naming a missing shelf even if a
+merge would hide it), a title collision, identical evidence (against a current record,
+or between two records of one selection, which the writer refuses) and any other refusal by the ledger. Failures
+of the surroundings are listed in `portable_producer.SURROUNDINGS` (a concurrent
+canonical change, a busy or failing database, disk, memory) and retry as before.
+The selector gets the detail; everything outside the job (status, night report,
+ledger reason) shows only a code from `selection_navigation.REASONS` and the batch.
+
 A selection is valid as a whole or not at all. One still invalid after two corrections
 sets the whole batch aside: the batch is committed as omitted with the reason, the
 cursor moves, and `set-aside.json` in the worker's state names the archived job and its
 source event (no copy). The worker's next cycle selects it again once, from the same
-inputs, without moving the source cursor; if that selection is invalid too, the batch
+inputs, without moving the source cursor, after checking that the archived job still
+hashes to the recorded batch whose event the ledger holds (a changed archive is marked
+`refused`, shown, and never used); if that selection is invalid too, the batch
 stays set aside, listed in the worker status (`set_aside`) and in the harvest night
 report when the harvest profile names `capture_worker_state`. It is selected again with
 

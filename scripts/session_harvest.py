@@ -1787,14 +1787,14 @@ def night_report(result, profile):
     if result.get('notes'):
         lines += ['## Notes', ''] + [f'- {note}' for note in result['notes']] + ['']
     if profile.get('capture_worker_state'):  # what the capture worker could not learn, and why
-        aside = Path(profile['capture_worker_state']) / 'set-aside.json'
-        batches = [b for b in (json.loads(aside.read_text())['batches'].values() if aside.exists() else [])
-                   if b['state'] != 'reselected']
+        from portable_producer import set_aside_view
+        batches = set_aside_view(profile['capture_worker_state'])
         if batches:
             lines += ['## Could not be learned (capture batches set aside)', '']
             lines += [f"- batch {b['sequence']}: {b['reason']} ("
-                      + ('the worker selects it again' if b['state'] == 'retry'
-                         else f"set aside; `memory_runtime.py reselect --sequence {b['sequence']}` selects it again")
+                      + {'retry': 'the worker selects it again',
+                         'refused': 'its archived input changed; not used'}.get(
+                          b['state'], f"set aside; `memory_runtime.py reselect --sequence {b['sequence']}` selects it again")
                       + ')' for b in batches] + ['']
     notes_dir = Path(profile['state_dir']) / 'project-notes'
     topics = sorted(notes_dir.glob('*.md')) if notes_dir.exists() else []
