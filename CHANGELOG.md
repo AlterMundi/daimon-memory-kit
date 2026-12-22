@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.19.1] — 2026-12-22
+
 - Harvested DMK records get a title that says what the memory is about: the item's own optional
   `title` (asked for in the harvest question), or its text's first sentence cut at a word near
   90 characters. Session and request stay in the provenance.
@@ -8,7 +10,10 @@
   writes with it, so a retry after a lost checkpoint acknowledges its own write even after a
   later title or content correction. `--create-only` is unchanged. Harvest values are passed as
   `--option=value` (a title may start with `-`), a failing item no longer stops the others, and
-  the effect reports the title really stored.
+  the effect reports the title really stored. The event is found as the record carries it now
+  or as its first revision carried it, so an `update` that changed it does not duplicate (known
+  limit: #154). Control characters are removed when an answer is accepted, and any failure to
+  start or run the writer holds only that item.
 - The worker's start waits up to 60 s for its writer locks, so a health probe briefly holding the
   producer lock no longer loses the run (#152). `select` still refuses at once.
 
