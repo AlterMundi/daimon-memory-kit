@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.19.0] — 2026-12-22 (also covers 3.15.0 to 3.18.1)
+
 - DMK's scope governs every automatic writer (`scripts/dmk_scope.py`, docs/session-harvest.md).
   The worker wrote project detail because the scope had reached only the harvest.
   - One `SCOPE` text, used by the harvest, the worker's capture and organization, and sleep
