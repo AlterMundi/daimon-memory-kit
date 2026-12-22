@@ -187,3 +187,25 @@ def test_cli_create_and_update_receipts(mc):
                               "--shelf", "episodes", "--title", "Receipt", "--raw", "x"], env=_env(mc),
                              capture_output=True, text=True)
     assert refused.returncode != 0
+
+
+def test_once_writes_one_record_per_source_event_and_titles_may_repeat(mc):
+    """`add-text --once`: the source event is the identity, decided in the writer's transaction;
+    `--create-only` keeps refusing a present title for its callers."""
+    meta = lambda event: dict(source_event_id=event, source_version='fixture/v1', mode='reported')  # noqa: E731
+    a = mc.create_once('library', 'Same title', 'First text.', metadata=meta('r#1'))
+    b = mc.create_once('library', 'Same title', 'Second text.', metadata=meta('r#2'))
+    assert a['created'] and b['created'] and a['record_uid'] != b['record_uid']
+    again = mc.create_once('library', 'Another title', 'First text.\r\n', metadata=meta('r#1'))
+    assert (again['created'], again['record_uid'], again['title']) == (False, a['record_uid'], 'Same title')
+    mc.update_chapter(None, record_uid=a['record_uid'], content='First text, corrected.')
+    corrected = mc.create_once('library', 'Same title', 'First text.', metadata=meta('r#1'))
+    assert not corrected['created'] and corrected['revision'] == 2  # compared with its first revision
+    for raw, metadata in (('Other text.', meta('r#1')), ('First text.', dict(meta('r#1'), mode='inferred'))):
+        with pytest.raises(SystemExit, match='native record conflict'):
+            mc.create_once('library', 'Same title', raw, metadata=metadata)
+    mc.add_text('library', 'Copy', 'Second text.', metadata=meta('r#2'), replace=False)
+    with pytest.raises(SystemExit, match='2 records carry this source event'):
+        mc.create_once('library', 'Same title', 'Second text.', metadata=meta('r#2'))
+    with pytest.raises(SystemExit, match='native record conflict'):
+        mc.create_text('library', 'Same title', 'Third text.')

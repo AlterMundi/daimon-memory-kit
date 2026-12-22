@@ -104,7 +104,7 @@ is never resolved against the consolidating process's working directory.
 
 **The writer is the bound runtime, called directly.** `routing.dmk.memoryctl`
 is the absolute path of the runtime's `scripts/memoryctl.py`. It runs as
-`python -B memoryctl.py add-text --create-only ...`, with `HMK_DB_PATH` and
+`python -B memoryctl.py add-text --once ...`, with `HMK_DB_PATH` and
 `HMK_AGENT_MEMORY_BASE` set to the binding's pool, whatever the environment
 names. As in the workspace wrapper since #142, every pool variable
 (`HMK_DB_PATH`, `HERMES_DB_PATH`, `HMK_AGENT_MEMORY_BASE`, `AGENT_MEMORY_BASE`,
@@ -121,20 +121,21 @@ characters. A title dominated by technical words is replaced by the derived
 one. Session, request and date live in the record's provenance, not in the
 title. The title is fixed when the answer is accepted.
 
-**The key is `<request>#<item>`, not the title** (`source_event_id`). The
-write is create-only by title, so when another item's record already holds
-the title, the item is written under the unique form `<Kind> from session
-<session> (<date>) · request <request> #<n>` instead. Two items with the same
-title both land, each once.
+**The identity is the source event `<request>#<item>`, not the title**
+(`source_event_id`). `memoryctl add-text --once` decides inside its own write
+transaction, by an exact lookup of that event. None: the record is created
+(titles may repeat). One whose first revision (the write itself, from its
+history when it was corrected since) has the same shelf, text and provenance:
+acknowledged, whatever later corrections changed in its title or content. One
+that differs, or more than one: held for the owner, never overwritten.
+`--create-only` keeps its meaning (one record per title) for its other
+callers. Every value is passed as `--option=value`, so a title that starts
+with `-` is a title. The effect reports the title really stored.
 
-**A retry after a lost checkpoint** is acknowledged only when the record under
-the item's title (or its unique form) has the writer-normalized text and
-exactly the provenance the item supplied: every field, `reported_at` included,
-and no other field. An absent `source_instance` must be absent there too. A
-record with the item's key that differs is held and never overwritten. An
-answer accepted before titles existed (no `title` in its items) consolidates
-with a derived title; a record it already wrote under the unique form is
-acknowledged, not written again.
+A write that fails for one item holds that item, reported and still pending,
+and the other items go on. An answer accepted before titles existed (no
+`title` in its items) consolidates with a derived title; a record it already
+wrote under its earlier title is that item's write and is acknowledged.
 
 ## Flow
 

@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import subprocess
+import sys
 import re
 import os
 import sqlite3
@@ -128,11 +129,11 @@ def test_answers_route_with_provenance_and_withhold_secrets(profile):
     dmk = effects[0]
     assert dmk['action'] == 'add-text'
     assert dmk['argv'][1:4] == ['-B', profile['routing']['dmk']['memoryctl'], 'add-text']  # the runtime, directly
-    metadata = json.loads(dmk['argv'][dmk['argv'].index('--metadata-json') + 1])
+    metadata = json.loads(next(a for a in dmk['argv'] if a.startswith('--metadata-json='))[len('--metadata-json='):])
     assert metadata['source_version'] == 'dmk-session-harvest/v1' and 'session:core:corecodex:100:2~1' in metadata['evidence']
     assert metadata['source_event_id'] == f"{general['request_id']}#1" and metadata['mode'] == 'reported'
-    assert '--create-only' in dmk['argv'] and general['request_id'] not in dmk['title']  # says what, not where
-    assert dmk['title'] == record['items'][0]['title'] and general['request_id'] in dmk['unique_title']
+    assert '--once' in dmk['argv'] and general['request_id'] not in dmk['title']  # says what, not where
+    assert dmk['title'] == record['items'][0]['title'] and f"--title={dmk['title']}" in dmk['argv']
     import native_records
     assert native_records.metadata(metadata) == metadata  # DMK accepts its own harvest's provenance
     assert '--if-revision' not in dmk['argv']  # always a new record, never an overwrite
@@ -2054,48 +2055,88 @@ def test_a_harvested_title_says_what_the_memory_is_about():
     assert spaced['title'] == 'One line'
 
 
-def test_two_items_with_one_title_both_land_and_a_retry_writes_neither_twice(core_profile, tmp_path):
-    """The title is not the key: create-only falls back to the unique <request>#<item> form when
-    another item's record holds the title, and a retry after lost checkpoints acknowledges both."""
+def test_identity_is_the_source_event_whatever_the_title_or_a_later_correction(core_profile, tmp_path):
+    """SabioAstra on #153: retries after a lost checkpoint duplicated when the record's title was
+    corrected, when its content was corrected (revision 2), and an emoji title was held for
+    ever. The writer decides by source_event_id, against the record's first revision; titles may
+    repeat; the effect reports the title really stored."""
     db, memoryctl, run = real_pool(tmp_path)
     core_profile['routing']['dmk'].update(memoryctl=memoryctl)
     asked = codex_request(core_profile)
-    two = ('<harvest>{"items":[{"kind":"lesson","text":"Check the real result. Once.","destination":"dmk",'
-           '"why_durable":"it holds","title":"Check the real result"},{"kind":"lesson","text":"Check the real '
-           'result. Twice.","destination":"dmk","why_durable":"it holds","title":"Check the real result"}]}</harvest>')
-    harvest.ingest(core_profile, asked['request_id'], two, now=NOW)
-    harvest.consolidate(core_profile, apply=True, runner=run)
+    items = [dict(kind='lesson', destination='dmk', why_durable='it holds', text=t, title=title)
+             for t, title in (('Check the real result. Once.', 'Check the real result'),
+                              ('Check the real result. Twice.', 'Check the real result'),
+                              ('Plant early.', '🌱'))]
+    harvest.ingest(core_profile, asked['request_id'], '<harvest>' + json.dumps(dict(items=items)) + '</harvest>', now=NOW)
+    first = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [e.get('performed') for e in first if e['action'] == 'add-text'] == [True] * 3
     rows = harvest_rows(db)
-    assert [r[0] for r in rows][0] == 'Check the real result' and asked['request_id'] in rows[1][0]
-    assert [json.loads(r[4])['source_event_id'] for r in rows] == [f"{asked['request_id']}#1", f"{asked['request_id']}#2"]
-    lose_checkpoint(Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json")
+    assert [r[0] for r in rows] == ['Check the real result', 'Check the real result', '🌱']
+    answer_file = Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json"
+    # Later corrections: the first record's title, the second record's content (revision 2).
+    for argv in (['update', f'--record-uid={rows[0][2]}', '--title=Verify before declaring done'],
+                 ['update', f'--record-uid={rows[1][2]}', '--raw=Check the real result, corrected.']):
+        run([sys.executable, '-B', memoryctl, *argv], check=True, capture_output=True, text=True)
+    lose_checkpoint(answer_file)
     again = harvest.consolidate(core_profile, apply=True, runner=run)
-    assert [e.get('performed') for e in again if e['action'] == 'add-text'] == [True, True]
-    assert harvest_rows(db) == rows
+    assert [e.get('performed') for e in again if e['action'] == 'add-text'] == [True] * 3
+    assert len(harvest_rows(db)) == 3  # acknowledged, none written twice
+    assert [e['title'] for e in again if e['action'] == 'add-text'][0] == 'Verify before declaring done'
+    assert harvest_rows(db)[1][3] == 'Check the real result, corrected.'  # the correction stands
 
 
-def test_an_answer_accepted_before_titles_still_consolidates_once(core_profile, tmp_path):
-    """An answer accepted by v3.19.0 has items without a title: it consolidates with a title
-    derived from its text, and a write v3.19.0 made under the earlier form, its checkpoint lost,
-    is acknowledged rather than written again."""
+def test_a_write_v3_19_0_made_under_its_title_form_is_acknowledged(core_profile, tmp_path):
+    """An answer accepted by v3.19.0 (items without a title) consolidates with a derived title; a
+    record v3.19.0 already wrote for it under its old title form, checkpoint lost, is that write."""
     db, memoryctl, run = real_pool(tmp_path)
     core_profile['routing']['dmk'].update(memoryctl=memoryctl)
     asked = codex_request(core_profile)
-    two = ('<harvest>{"items":[{"kind":"lesson","text":"Fresh old item. More.","destination":"dmk","why_durable":'
-           '"it holds"},{"kind":"lesson","text":"Half written old item. More.","destination":"dmk","why_durable":'
-           '"it holds"}]}</harvest>')
-    harvest.ingest(core_profile, asked['request_id'], two, now=NOW)
+    harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('Fresh old item. More.'), now=NOW)
     answer_file = Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json"
     answer = json.loads(answer_file.read_text())
-    for item in answer['items']:
-        item.pop('title')  # as v3.19.0 accepted it
+    answer['items'][0].pop('title')  # as v3.19.0 accepted it
     answer_file.write_text(json.dumps(answer))
-    fresh, half = [e for e in harvest.consolidate(core_profile) if e['action'] == 'add-text']
-    assert fresh['legacy'] and half['legacy'] and fresh['title'] == 'Fresh old item'
-    argv = list(half['argv'])  # v3.19.0 wrote the second under its title form; no checkpoint followed
-    argv[argv.index('--title') + 1] = half['unique_title']
-    run(argv, check=True, capture_output=True, text=True, env=harvest.pool_env(half))
+    [effect] = [e for e in harvest.consolidate(core_profile) if e['action'] == 'add-text']
+    assert effect['title'] == 'Fresh old item'
+    old = [a for a in effect['argv'] if not a.startswith('--title=') and a != '--once']  # v3.19.0's write
+    old[old.index('add-text') + 1:old.index('add-text') + 1] = ['--create-only', '--title',
+                                                                f"Lesson from session x (2026-12-22) · request {asked['request_id']} #1"]
+    run(old, check=True, capture_output=True, text=True)
+    effects = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [(e.get('performed'), e['title']) for e in effects if e['action'] == 'add-text'] == [
+        (True, f"Lesson from session x (2026-12-22) · request {asked['request_id']} #1")]
+    assert len(harvest_rows(db)) == 1
+
+
+def test_one_failing_write_does_not_stop_the_others(core_profile, tmp_path):
+    """A writer failure on one item holds that item, pending, and the others are written."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    asked = codex_request(core_profile)
+    items = [dict(kind='lesson', destination='dmk', why_durable='it holds', text=t) for t in ('First one.', 'Second one.')]
+    harvest.ingest(core_profile, asked['request_id'], '<harvest>' + json.dumps(dict(items=items)) + '</harvest>', now=NOW)
+
+    def failing(argv, **kw):
+        if 'First one.' in ' '.join(argv):
+            raise subprocess.CalledProcessError(2, argv, stderr='usage: memoryctl.py\nwriter refused\n')
+        return run(argv, **kw)
+    effects = [e for e in harvest.consolidate(core_profile, apply=True, runner=failing) if e['action'] != 'append-log']
+    assert [(e['action'], e.get('performed')) for e in effects] == [('hold', None), ('add-text', True)]
+    assert 'writer refused' in effects[0]['reason'] and 'stays pending' in effects[0]['reason']
+    assert json.loads((Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json").read_text())['consolidated'] == [1]
+    later = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [e.get('performed') for e in later if e['action'] == 'add-text'] == [True]
+    assert sorted(r[0] for r in harvest_rows(db)) == ['First one', 'Second one']
+
+
+def test_a_title_starting_with_a_dash_is_written(core_profile, tmp_path):
+    """`-Escuchar` was read by the writer as an option and stopped the whole harvest."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    asked = codex_request(core_profile)
+    items = [dict(kind='lesson', destination='dmk', why_durable='it holds', text=t, title=title)
+             for t, title in (('Listen first.', '-Escuchar'), ('Then answer.', 'Then answer'))]
+    harvest.ingest(core_profile, asked['request_id'], '<harvest>' + json.dumps(dict(items=items)) + '</harvest>', now=NOW)
     effects = harvest.consolidate(core_profile, apply=True, runner=run)
     assert [e.get('performed') for e in effects if e['action'] == 'add-text'] == [True, True]
-    rows = harvest_rows(db)
-    assert len(rows) == 2 and {r[0] for r in rows} == {'Fresh old item', half['unique_title']}
+    assert [r[0] for r in harvest_rows(db)] == ['-Escuchar', 'Then answer']
