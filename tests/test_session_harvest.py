@@ -47,8 +47,7 @@ def profile(tmp_path):
                                   codex=[str(tmp_path / 'codex' / 'sessions')]),
             entries=[dict(entry=str(states / 'daimon-coreclaude' / 'entry.json'), conversation='100:1'),
                      dict(entry=str(states / 'daimon-corecodex'), conversation='100:2'),
-                     dict(entry=str(states / 'daimon-coreagy'), name='agy', conversation='100:3'),
-                     dict(entry=str(states / 'daimon-integradora'), conversation='100:4')])],
+                     dict(entry=str(states / 'daimon-coreagy'), name='agy', conversation='100:3')])],
         budget=dict(max_sessions_per_night=6, min_completed_turns=2),
         window=dict(hold_hours=6),
         routing=dict(
@@ -215,10 +214,9 @@ def test_core_entries_are_the_whole_plan(core_profile, tmp_path):
     assert 'only 1 new turn' in reasons[('agy', 'CoreAgy')]
     assert plan['sources']['coreclaude'] == dict(sessions=2, completed_turns=4)
     assert set(plan['sources']) == {'coreclaude', 'corecodex', 'agy'}  # no Gateway source exists
-    assert any(n.startswith('integradora: no entry at') for n in plan['notes'])  # future entry: a note, not a failure
-    assert len(plan['notes']) == 1  # every registered transcript was found
+    assert plan['notes'] == []  # every registered transcript was found
     report = (Path(core_profile['state_dir']) / 'nights' / '2026-12-05' / 'report.md').read_text()
-    assert '## Sources' in report and 'integradora: no entry' in report and 'CoreCodex' in report
+    assert '## Sources' in report and 'CoreCodex' in report
 
 
 def test_core_session_cursor_advances_and_the_same_delta_is_asked_once(core_profile):
@@ -234,20 +232,29 @@ def test_core_session_cursor_advances_and_the_same_delta_is_asked_once(core_prof
     assert 'CoreCodex' not in {r['title'] for r in later['requests'] + later['skipped']}
 
 
-def test_an_unnamed_topic_is_not_asked_and_foreign_or_unreadable_entries_are_notes(core_profile, tmp_path):
+def test_an_unnamed_topic_is_not_asked_and_a_foreign_entry_is_a_note(core_profile, tmp_path):
     core = core_profile['inventory'][0]
     core['entries'] = [e for e in core['entries'] if e['conversation'] != '100:2']  # to stop, remove the pair
     foreign = make_entry(tmp_path / 'state', 'foreign', 'core-codex.sql', ('200:1', 'Foreign'), 'codex',
-                         being='another-being')
-    broken = tmp_path / 'state' / 'daimon-broken'
-    write(broken / 'entry.json', '{"dir": ')
-    core['entries'] += [dict(entry=str(foreign), conversation='200:1'), dict(entry=str(broken), conversation='200:2')]
+                         being='another-being', flag_store=flag_path(tmp_path))
+    core['entries'] += [dict(entry=str(foreign), conversation='200:1')]
     plan = harvest.plan(core_profile, now=NOW)
     assert 'CoreCodex' not in {r['title'] for r in plan['requests'] + plan['skipped']}  # not named: not read
     assert 'Foreign' not in {r['title'] for r in plan['requests'] + plan['skipped']}
     assert any(n.startswith('foreign: entry belongs to another-being') for n in plan['notes'])
-    assert any(n.startswith('broken: unreadable') for n in plan['notes'])
-    assert 'CoreClaude' in {r['title'] for r in plan['requests']}  # the rest of the night goes on
+    assert 'CoreClaude' in {r['title'] for r in plan['requests']}
+
+
+def test_one_unreadable_entry_json_holds_every_pair_tonight(core_profile, tmp_path):
+    broken = tmp_path / 'state' / 'daimon-broken'
+    write(broken / 'entry.json', '{"dir": ')
+    core_profile['inventory'][0]['entries'].append(dict(entry=str(broken), conversation='200:2'))
+    plan = harvest.plan(core_profile, now=NOW)
+    assert plan['requests'] == []
+    assert {s['source'] for s in plan['skipped']} == {'coreclaude', 'corecodex', 'agy', 'broken'}
+    assert all(s['reason'].startswith('held: profile_evidence_unreadable:broken') for s in plan['skipped'])
+    report = (Path(core_profile['state_dir']) / 'nights' / '2026-12-05' / 'report.md').read_text()
+    assert 'profile_evidence_unreadable:broken' in report
 
 
 def test_missing_native_transcript_is_noted_but_does_not_block(core_profile):
@@ -350,9 +357,8 @@ def test_entry_of_the_wrong_json_shape_is_a_note(core_profile, tmp_path):
         core_profile['inventory'][0]['entries'].append(dict(entry=str(tmp_path / 'state' / f'daimon-{name}'),
                                                             conversation=f'200:{len(name)}'))
     plan = harvest.plan(core_profile, now=NOW)
-    assert any(n.startswith('array: unreadable') for n in plan['notes'])
-    assert any(n.startswith('dirless: unreadable') for n in plan['notes'])
-    assert 'CoreClaude' in asked_titles(plan)
+    assert asked_titles(plan) == []
+    assert all('profile_evidence_unreadable:array,dirless' in s['reason'] for s in plan['skipped'])
 
 
 def add_codex_turn(tmp_path, ordinal, at_ms):
@@ -499,17 +505,12 @@ def test_core_question_without_flag_integration_is_held(core_profile, tmp_path):
         entry.pop('flag_store')
         entry_path.write_text(json.dumps(entry))
     plan = harvest.plan(core_profile, now=NOW)
-    assert asked_titles(plan) == []
-    assert any(s['title'] == 'CoreCodex' and 'no engine flag configured' in s['reason'] for s in plan['skipped'])
+    assert asked_titles(plan) == []  # an entry.json without its flag store loses a declaration: all held
+    assert all(s['reason'].startswith('held: profile_evidence_unreadable:') for s in plan['skipped'])
 
 
 @pytest.mark.parametrize('damage', ['remove-store', 'empty-store'])
 def test_entry_without_a_readable_session_is_not_asked(core_profile, tmp_path, damage):
-    for name in ('coreclaude', 'coreagy'):  # only the CoreCodex entry names the flag store
-        entry_path = tmp_path / 'state' / f'daimon-{name}' / 'entry.json'
-        entry = json.loads(entry_path.read_text())
-        entry.pop('flag_store')
-        entry_path.write_text(json.dumps(entry))
     database = tmp_path / 'state' / 'daimon-corecodex' / 'core' / 'core.sqlite'
     if damage == 'remove-store':
         database.unlink()
@@ -1348,7 +1349,6 @@ def path_input_mutators(core_profile, tmp_path):
         'cli --profile': lambda bad: ['plan', '--profile', bad],
         'cli --answer-file': answer_file,
         'profile state_dir': set_profile(lambda p, bad: p.update(state_dir=bad)),
-        'profile inventory[].flag_store': set_profile(lambda p, bad: p['inventory'][0].update(flag_store=bad)),
         'profile inventory[].transcript_roots[]':
             set_profile(lambda p, bad: p['inventory'][0]['transcript_roots'].update(claude=[bad])),
         'profile inventory[].entries[].entry': set_profile(lambda p, bad: entry(0).update(entry=bad)),
@@ -1836,3 +1836,151 @@ def test_collect_and_plan_decode_only_the_named_pair(core_profile, tmp_path, mon
     monkeypatch.undo()
     assert found['state'] == 'answered'
     assert decoded and not any(marker in str(text) or '100:7~1' in str(text) for text in decoded)
+
+
+# Owner's decision after SabioAstra's pairs r2 (sabioastra-dmk-140-pairs-r2.md): decide() is monotonic.
+# Each pair needs positive evidence from its own flag store; one lost entry.json holds every pair.
+
+def own_flag_stores(tmp_path):
+    """Each entry gets its own engine flag store, all agreeing at first (100:1..3 new)."""
+    stores = {}
+    for entry in ('coreclaude', 'corecodex', 'coreagy'):
+        stores[entry] = make_flag_store(tmp_path / 'flags' / f'{entry}.sqlite',
+                                        [('100:1', 'new'), ('100:2', 'new'), ('100:3', 'new')])
+        rewrite_entry(tmp_path / 'state' / f'daimon-{entry}' / 'entry.json', flag_store=str(stores[entry]))
+    return stores
+
+
+def entry_json(tmp_path, entry):
+    return tmp_path / 'state' / f'daimon-{entry}' / 'entry.json'
+
+
+@pytest.mark.parametrize('loss', ['unparseable', 'without-dir'])
+def test_losing_a_sibling_declaration_never_releases_a_disagreement(core_profile, tmp_path, capsys, loss):
+    """SabioAstra pairs r2, as reported: CoreClaude's flag says old for 100:2, CoreCodex's own says new.
+    Only CoreClaude's entry.json alternates between readable and lost; the same request never passes."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    stores = own_flag_stores(tmp_path)
+    asked = one_question(core_profile)
+    rid = asked['request_id']
+    put_docs(core_store(core_profile), harvest_original(rid),
+             *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format('after the disagreement')))
+    sibling = entry_json(tmp_path, 'coreclaude')
+    readable = sibling.read_text()
+    lost = '{"dir": ' if loss == 'unparseable' else json.dumps(
+        {k: v for k, v in json.loads(readable).items() if k != 'dir'})
+    set_owner(stores['coreclaude'], '100:2', 'old')
+    path = save_profile(core_profile, tmp_path)
+    for text in (readable, lost, readable, lost):
+        sibling.write_text(text)
+        fresh = dict(core_profile, state_dir=str(tmp_path / 'fresh'), mode='dry-run')
+        assert 'CoreCodex' not in asked_titles(harvest.plan(fresh, now=NOW))
+        capsys.readouterr()
+        assert harvest.main(['ingress', '--profile', path, '--request-id', rid]) == 4
+        assert harvest.collect_answer(core_profile, rid)['state'] == 'held'
+    # An answer accepted while the stores agreed is held through the same sequence.
+    sibling.write_text(readable)
+    set_owner(stores['coreclaude'], '100:2', 'new')
+    assert harvest.collect_answer(core_profile, rid)['state'] == 'answered'
+    set_owner(stores['coreclaude'], '100:2', 'old')
+    for text in (readable, lost, readable, lost):
+        sibling.write_text(text)
+        assert [e['action'] for e in harvest.consolidate(core_profile, apply=True, runner=run)] == ['hold']
+        assert harvest_rows(db) == []
+    sibling.write_text(readable)
+    set_owner(stores['coreclaude'], '100:2', 'new')  # the disagreement clears: exactly one row, once
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    assert len(harvest_rows(db)) == 1
+
+
+@pytest.mark.parametrize('case', ['own-flag-path-removed', 'own-store-has-no-row', 'only-a-foreign-entry-says-new'])
+def test_only_the_pairs_own_flag_store_authorizes(core_profile, tmp_path, case):
+    stores = own_flag_stores(tmp_path)
+    codex = entry_json(tmp_path, 'corecodex')
+    if case == 'own-flag-path-removed':  # the siblings' stores still say new
+        codex.write_text(json.dumps({k: v for k, v in json.loads(codex.read_text()).items() if k != 'flag_store'}))
+    elif case == 'own-store-has-no-row':  # no row: the old engine by default, whatever the siblings say
+        set_owner(stores['corecodex'], '100:2', None)
+    else:  # SabioAstra: CoreCodex names no flag store; the only one saying new is another being's entry's
+        codex.write_text(json.dumps({k: v for k, v in json.loads(codex.read_text()).items() if k != 'flag_store'}))
+        foreign_store = make_flag_store(tmp_path / 'flags' / 'foreign.sqlite', [('100:2', 'new')])
+        foreign = make_entry(tmp_path / 'state', 'foreign', 'core-codex.sql', ('200:1', 'Foreign'), 'codex',
+                             being='another-being', flag_store=foreign_store)
+        core_profile['inventory'][0]['entries'] = [e for e in core_profile['inventory'][0]['entries']
+                                                   if e['conversation'] == '100:2']
+        core_profile['inventory'][0]['entries'].append(dict(entry=str(foreign), conversation='200:1'))
+    decision = harvest.eligibility(core_profile)[1]['corecodex']
+    assert decision is not None
+    assert 'CoreCodex' not in asked_titles(harvest.plan(dict(core_profile, mode='dry-run'), now=NOW))
+
+
+def declaration_losses(tmp_path, entry):
+    """Every way one declaration of `entry` can be lost or corrupted."""
+    path = entry_json(tmp_path, entry)
+    def drop(field):
+        def apply():
+            value = json.loads(path.read_text())
+            if field == 'conversation.id':
+                value['conversation'].pop('id')
+            else:
+                value.pop(field)
+            path.write_text(json.dumps(value))
+        return apply
+    def store():
+        return Path(json.loads(path.read_text())['dir']) / 'core.sqlite'
+    def flags():
+        return Path(json.loads(path.read_text())['flag_store'])
+    def drop_record():
+        with closing(sqlite3.connect(store())) as con:
+            con.execute("DELETE FROM docs WHERE kind='conversation'")
+            con.commit()
+    return {
+        'entry.json removed': lambda: path.unlink(),
+        'entry.json unparseable': lambda: path.write_text('{"dir": '),
+        'entry.json not an object': lambda: path.write_text('[]'),
+        'entry.json without dir': drop('dir'),
+        'entry.json without flag_store': drop('flag_store'),
+        'entry.json without conversation.id': drop('conversation.id'),
+        'entry.json without being': drop('being'),
+        'entry.json of another being': lambda: rewrite_entry(path, being='another-being'),
+        'core store removed': lambda: store().unlink(),
+        'core store corrupt': lambda: store().write_bytes(b'not a database' * 100),
+        'conversation record removed': drop_record,
+        'flag store removed': lambda: flags().unlink(),
+        'flag store corrupt': lambda: flags().write_bytes(b'not a database' * 100),
+    }
+
+
+@pytest.mark.parametrize('case', ['flag-disagrees', 'two-homes', 'home-differs', 'arbiter-true', 'record-missing',
+                                  'own-flag-old'])
+def test_decide_is_monotonic_losing_any_declaration_keeps_the_hold(core_profile, tmp_path, case):
+    """Property: with a contradiction about 100:2, removing or corrupting any single declaration of any
+    named entry can only add holds; 100:2 stays held every time."""
+    import shutil
+    stores = own_flag_stores(tmp_path)
+    if case == 'flag-disagrees':
+        set_owner(stores['coreclaude'], '100:2', 'old')
+    elif case == 'own-flag-old':
+        set_owner(stores['corecodex'], '100:2', 'old')
+    else:
+        contradiction(core_profile, tmp_path, case)
+    held_before = harvest.eligibility(core_profile)[1]
+    assert held_before['corecodex'] is not None
+    snapshot = tmp_path / 'snapshot'
+    for part in ('state', 'flags'):
+        shutil.copytree(tmp_path / part, snapshot / part)
+    checked = 0
+    for entry in ('coreclaude', 'corecodex', 'coreagy'):
+        for what, lose in declaration_losses(tmp_path, entry).items():
+            lose()
+            after = harvest.eligibility(core_profile)[1]
+            assert after['corecodex'] is not None, (case, entry, what)
+            # Monotonic for every pair: nothing held before is released.
+            assert all(after[name] is not None for name, reason in held_before.items() if reason), (entry, what)
+            for part in ('state', 'flags'):
+                shutil.rmtree(tmp_path / part)
+                shutil.copytree(snapshot / part, tmp_path / part)
+            checked += 1
+    assert checked == 3 * 13

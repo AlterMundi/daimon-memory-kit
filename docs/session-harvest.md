@@ -75,7 +75,7 @@ is never decoded or cut at a query or fragment. A transcript root is
 The inputs (`PATH_INPUTS` in `scripts/session_harvest.py`) are:
 
 - the CLI `--profile` and `--answer-file`;
-- from the profile: `state_dir`, `flag_store`, `transcript_roots`, each core
+- from the profile: `state_dir`, `transcript_roots`, each core
   `entries[].entry` and its `transcript_roots`, `quota.status_file`,
   `routing.dmk.binding` /
   `labels` / `memoryctl`, the skills and context outboxes, and experiment logs;
@@ -184,12 +184,11 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
   "state_dir": "/private/state/session-harvest",
   "inventory": [{
     "kind": "core-entries", "owner": "compaii",
-    "flag_store": "/private/engine-flag/flag.sqlite",
     "transcript_roots": {"claude": ["/private/claude/seat-a/config/projects",
                                     "/private/claude/seat-b/config/projects"],
                          "codex": ["/private/codex/sessions"]},
     "entries": [{"entry": "/private/state/daimon-rewrite/entry.json", "conversation": "100:483421"},
-                {"entry": "/private/state/daimon-integradora", "name": "integradora", "conversation": "100:500000"}]
+                {"entry": "/private/state/daimon-ratios", "name": "ratios", "conversation": "100:490563"}]
   }],
   "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2, "initial_lookback_days": 7},
   "window": {"hold_hours": 6},
@@ -255,7 +254,7 @@ For each registered new-core entry the harvest:
   pages, and a read-only open could create the missing file. The harvest
   never writes to the store or beside it. To dry-run on a copy, copy the
   store and its WAL and checkpoint the copy.
-- reads, from the entry's `flag_store` and the source's `flag_store`, which
+- reads, from the `flag_store` each named entry.json names, which
   engine serves the conversation (the engine flag `owners` table), with the
   same opener and rules.
 - after the decision, takes each core `session` document of the pair's
@@ -286,23 +285,27 @@ with its session and completed-turn counts, and every note.
 
 ### Who is asked: declared, not discovered
 
-Eligibility is declared; sessions only answer. One function (`decide`) makes
-the decision for each named pair, and it receives no sessions. It reads four
-declarations:
+Eligibility is declared; sessions only answer. One function, `decide`, makes
+the decision for each named pair. It receives no sessions, and it is
+**monotonic**: removing or corrupting any declaration can only add holds,
+never remove them. It reads four declarations:
 - the profile's pair;
 - the home each named `entry.json` declares;
 - that home's conversation record in the entry's own store;
-- the engine flags (every store the profile and its named entries name).
+- the engine flag store each `entry.json` names.
 
-Any contradiction holds the pair:
-- the entry is missing, unreadable or another being's;
+If any named `entry.json` is absent, unparseable or lacks `dir`,
+`conversation.id`, `flag_store` or `being`, every pair is held that night as
+`profile_evidence_unreadable:<entry>`. Name a pair only once its entry
+exists.
+
+Otherwise any contradiction holds the pair:
+- the entry is another being's, or its store cannot be read;
 - the declared home differs from the pair;
-- two named entries declare the same home (a declared home counts even if its
-  store cannot be read; an entry whose home cannot be read counts as its
-  pair's home);
-- the conversation record is missing, or its document `id` is not the home;
-- `arbiter` is true or not stated;
-- a flag does not say `new`, cannot be read, or the stores disagree.
+- two named entries declare the same home, whatever their stores;
+- the record is missing, its `id` is not the home, or `arbiter` is not `false`;
+- the pair's own flag store does not say `new`. Another entry's flag never
+  authorizes, but any declared store that is unreadable or not `new` holds.
 
 Only after the decision are the pair's sessions read, and only the pair's
 conversation is ever decoded: `plan` and `collect` filter in the query, so
@@ -320,7 +323,7 @@ that pair. A held request stays pending, with the reason under
 eligible again. A renewal, a harness change or a late reply keeps the request.
 
 Example: CompAII's harvested Topics, each named with its conversation key,
-plus the Integradora's future entry (a note until it exists). A Topic that is
+once its entry exists (a named entry that is missing holds every pair). A Topic that is
 not named, such as the reviewers or the sleep Topic, is neither asked nor
 read.
 
@@ -337,8 +340,7 @@ read.
      "entries": [
        {"entry": "/home/debian/.local/state/daimon-rewrite/entry.json", "conversation": "<Rewrite key>"},
        {"entry": "/home/debian/.local/state/daimon-ratios/entry.json", "conversation": "<Ratios key>"},
-       {"entry": "/home/debian/.local/state/daimon-brainstorm/entry.json", "conversation": "<BrainStorm key>"},
-       {"entry": "/home/debian/.local/state/daimon-integradora/entry.json", "conversation": "<Integradora key>"}
+       {"entry": "/home/debian/.local/state/daimon-brainstorm/entry.json", "conversation": "<BrainStorm key>"}
      ]}
   ],
   "budget": {"max_sessions_per_night": 6, "min_completed_turns": 2},

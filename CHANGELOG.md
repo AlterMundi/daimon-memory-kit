@@ -107,6 +107,12 @@
     record, `arbiter` true or unstated, or a flag that does not say `new`
     holds the pair in `plan`, `ingress`, `collect` and `consolidate`.
   - "No session to answer yet" is a state after the decision.
+  - `decide` is monotonic: losing or corrupting a declaration only adds
+    holds. A pair needs positive `new` from its own entry's flag store;
+    another entry's or another being's flag never authorizes. One absent,
+    unparseable or incomplete named entry.json holds every pair that night
+    (`profile_evidence_unreadable:<entry>`). The inventory-level `flag_store`
+    is retired.
   - Unreadable evidence never removes a contradiction: a declared home counts
     for the duplicate check even when its store cannot be read, and a record
     counts only when its document `id` is the home. `plan` and `collect`
