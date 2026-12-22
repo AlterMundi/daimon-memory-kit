@@ -327,7 +327,7 @@ The receiving Alerts projection reports it under the accepted
    projects directory of the serving body, for example
    `/home/agent/.claude-body/projects`. A body served through a Claude account
    pool names the pool root instead, for example
-   `/home/debian/.local/state/claude-altermundi`, whose slots hold
+   `/home/USER/.local/state/ACCOUNT-POOL`, whose slots hold
    `<slot>/config/projects/<project>/<session>.jsonl`. The pool may move a
    session to another slot by copying its transcript. Each run therefore
    locates the session by ID across the slots. Every copy must be a regular,
