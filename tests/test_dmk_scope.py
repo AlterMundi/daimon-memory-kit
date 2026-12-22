@@ -285,3 +285,18 @@ def test_project_items_without_any_update_are_all_flagged(core_profile, pool):
                                        destination='project')))
     report = harvest.night_report(harvest.plan(core_profile, now=NOW + dt.timedelta(days=1)), core_profile)
     assert '- project item not filed: #1 The relay keeps its queue in the core store.' in report
+
+
+@pytest.mark.parametrize('updates', ['later', [{'where': 'docs'}], [{'where': 'a', 'what': 'b', 'items': ['1']}]])
+def test_malformed_project_updates_are_treated_as_absent_and_flagged(core_profile, pool, updates):
+    db, run = pool
+    project = item(kind='project', text='Deploys need the relay drained first.', destination='project')
+    raw = '<harvest>' + json.dumps(dict(items=[item(**DURABLE), project], project_updates=updates)) + '</harvest>'
+    request = accepted(core_profile, raw)
+    saved = json.loads((Path(core_profile['state_dir']) / 'answers' / f"{request['request_id']}.json").read_text())
+    assert 'project_updates' not in saved and saved['project_updates_malformed']
+    effects = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [e['action'] for e in effects] == ['add-text', 'project-note'] and len(harvest_rows(db)) == 1
+    report = harvest.night_report(harvest.plan(core_profile, now=NOW + dt.timedelta(days=1)), core_profile)
+    assert f"- project_updates malformed: {saved['project_updates_malformed']}" in report
+    assert '- project item not filed: #2 Deploys need the relay drained first.' in report

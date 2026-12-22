@@ -68,7 +68,9 @@
     and lists `project_updates` (`where`, `what`, `items`) or "nothing to
     update". The answer record and the night report keep them verbatim, and
     the report flags a `project` item no update names as "project item not
-    filed". The script never writes project files.
+    filed". A malformed `project_updates` is treated as absent and flagged
+    ("project_updates malformed: <reason>"); the answer's items still go
+    through. The script never writes project files.
 
 - `scripts/dmk` (and its `hmk` alias) fixes runtime, workspace and pool on
   entry and refuses what it used to interpret. Before this, a workspace `.env`

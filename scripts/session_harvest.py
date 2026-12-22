@@ -907,6 +907,7 @@ MAX_PROJECT_UPDATES = 24
 def parse_project_updates(raw):
     """The answer's `project_updates`, verbatim (secret-like values withheld, lengths capped):
     a list of {where, what, items?}; [] for "nothing to update"; None when the answer gives none.
+    Raises ValueError when it is malformed; acceptance then treats it as absent and records why.
     The answering Topic updated its own project record; nothing here writes project files."""
     match = re.search(r'<harvest>(.*?)</harvest>', raw, re.S)
     value = json.loads(match.group(1)) if match else {}
@@ -964,7 +965,10 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
         raise ValueError('unknown or already answered harvest request')
     key, entry, pending = owner
     items = parse_answer(raw_answer)
-    updates = parse_project_updates(raw_answer)
+    try:
+        updates, malformed = parse_project_updates(raw_answer), None
+    except ValueError as error:  # treated as absent: the items still go through, the report says why
+        updates, malformed = None, str(error)
     harness = harness if isinstance(harness, str) and HARNESS_NAME.fullmatch(harness) else None
     try:
         owner, unattributable = pool_owner(profile), None
@@ -989,6 +993,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
                   consolidated=[])
     if updates is not None:
         record['project_updates'] = updates
+    if malformed:
+        record['project_updates_malformed'] = malformed
     if unattributable:
         record['attribution_hold'] = unattributable
     if answered_by:
@@ -1832,10 +1838,12 @@ def night_report(result, profile):
     for path in sorted(answers_dir.glob('*.json')) if answers_dir.exists() else []:
         answer = json.loads(path.read_text())
         unfiled = unfiled_project_items(answer)
-        if 'project_updates' not in answer and not unfiled:
+        if 'project_updates' not in answer and 'project_updates_malformed' not in answer and not unfiled:
             continue
         block = [f"### {answer.get('destination') or answer.get('session_id')} · request {answer['request_id'][:8]}", '']
         updates = answer.get('project_updates')
+        if answer.get('project_updates_malformed'):
+            block.append(f"- project_updates malformed: {answer['project_updates_malformed']}")
         if updates == []:
             block.append('- nothing to update')
         for update in updates or []:

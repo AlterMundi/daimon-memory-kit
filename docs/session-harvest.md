@@ -260,7 +260,9 @@ lists what it updated in the block as `project_updates`, each with `where`,
 `project_updates` verbatim in the answer record (secret-like values withheld)
 and shows them in the night report, under "Project updates, by Topic". A
 `project` item that no update names is flagged there as `project item not
-filed`.
+filed`. A malformed `project_updates` never refuses the answer. It is treated
+as absent: the items still go through, the report says `project_updates
+malformed: <reason>`, and every `project` item is flagged as not filed.
 
 ## The questionnaire
 
