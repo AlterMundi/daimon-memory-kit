@@ -257,7 +257,7 @@ def test_supervised_paired_slot_inherits_budget_and_projects_failure(context, tm
         credential_env='EXISTING_DECISIONS', max_age_seconds=93600, source_review_report=None))
     status = tmp_path/'worker-status.json'
     calls = []
-    result = dict(status=dict(state='idle'))
+    result = dict(status=dict(schema='hmk.worker-status/v1', state='idle'))
 
     def supervisor():
         status.write_text(json.dumps(result['status']))

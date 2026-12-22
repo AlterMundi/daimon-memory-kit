@@ -12,16 +12,8 @@ still checks inside its transaction for concurrent races. A typed failed collisi
 can refresh evidence with bounded reconciliation; originals and prior attempts
 remain. Repeated invalid responses stay visibly pending.
 
-For an older retained generic failure, the explicit Python API
-`portable_producer.reconcile_failed_title(memory, inbox, state_dir)` verifies the
-established owner, frozen inputs, restored source hashes, failed ledger event and
-matching decision, and demonstrates a current title collision. It archives the
-exact old job and prepares reconciliation of that same event. It advances no
-cursor and invokes no model. Pending/uncertain and terminal events are refused.
-Use the installed release and owner-bound loader, after a verified canonical and
-inbox snapshot. Configuration rollback must retain later memories, source input,
-failed attempts and current producer state; never restore an old inbox over them.
-A code rollback cannot silently reinterpret a prepared job's fingerprint.
+An older version's generic failed title event has no repair tool any more: `set-aside`
+gets it out (see "When capture stops"); its original and fingerprints are kept.
 
 Oliva's earlier read-only SQLite error no longer reproduced on October 17: its
 normal SQLite writer had recovered the rollback journal before this inspection.
@@ -45,40 +37,17 @@ uncertain work, opaque-source attribution/preservation and unknown-type refusal.
 Receiving recovery, positive learning/recall and Alerts resolution must be recorded
 separately after actual execution. Passing these tests alone does not close them.
 
-## Explicit malformed-response repair
+## Retired repair tools
 
-A real Oliva receiving call completed with `finish_reason=stop`, but returned DSML
-markup rather than the required JSON. Its one explicit fresh semantic selection
-also returned an invalid response. A completed response is not a transport failure;
-transport retry is intentionally refused. Neither markup nor model text is executed.
-
-`repair_selection_response.py --profile ... --request ... --reason ...` verifies the
-current frozen job, owner, original source hashes and exact completed malformed
-response. It invokes the already-configured native OpenAI Codex review adapter once
-on those same selected messages plus the invalid response, without tools or native
-memory. The native adapter retains its qualified review transport label; the outer
-receipt identifies this as selection-response repair, not consolidation acceptance.
-
-This is an explicit operator repair, not automatic fallback for all future calls.
-It preserves the original request, response, authorization and job, stores a separate
-repair receipt, and resumes normal schema/source validation and navigation. Repeated
-invocation reuses the retained repair. Valid JSON, uncertain/unfinished dispatches,
-observed tool execution and foreign requests are refused. Failure stays pending;
-no unbounded prompt/provider retries or silent provider substitution is authorized.
-
-## Owner-local decision after an unconfirmed dispatch
-
-A bounded native call that failed or reached its deadline can have a provider
-reservation without a usable response or observed usage. If the receiving owner has independently reviewed
-the exact source, supply the resulting selection JSON to the existing repair
-command with `--local-decision <private-json>` and the retained request path.
-This stages that explicit decision for the ordinary producer. It never retries
-the dispatch or claims that the original provider call was billed or completed.
-
-The operation validates the original source binding, complete evidence,
-decision, and uncommitted navigation step. It retains the original request,
-reservation and reported failure alongside the separate local decision.
-Normal producer admission and index verification are still required.
+`repair_selection_response.py`, `repair_selection_titles.py`, `repair_selection_shape.py`,
+`portable_producer.reconcile_failed_title` and `portable_producer.reprepare_pending` were
+removed. Each rewrote or archived a retained head batch to recover one past failure (a
+malformed response, a refused or colliding title, missing empty arrays, an older generic
+title failure, a refused native request). With the title rule, writer identity, corrections
+and `set-aside` in place, every state they handled, including those an older version can
+leave, has an exit without them: the batch is corrected by the selector, or set aside, its
+original and fingerprints kept (#162 tracks reconsidering it). Their artifacts in an older
+state directory (`batch-N-title-repair-*`, `batch-N-superseded-*`) stay as history.
 
 ## Interrupted pre-write snapshots
 
@@ -114,52 +83,7 @@ the writer's transaction reopens the selection like a title collision. An add na
 shelf that does not exist is a correction too.
 
 A valid JSON selection can still exhaust its ordinary corrections because a proposed
-title is refused by that rule. Inspect the retained selection; do not clear its halt
-or keep invoking the generator. Transport retry does not repair a completed decision.
-
-For this specific failure, use the installed worker runtime and its original
-profile/model implementation:
-
-```
-python scripts/repair_selection_titles.py --profile <receiving-profile> \
-  --sequence <current-batch> --reason 'Repair refused titles only'
-```
-
-This explicit operation uses the configured native reviewer once, without tools
-or native memory. It verifies the owner, unchanged source revisions, producer
-implementation and current complete canonical evidence. Only refused titles
-may change; sources, record count/order, valid titles, decisions and links must
-remain identical. Dropping work or changing interpretation fails validation.
-The complete repaired proposal must pass the ordinary evidence contract and
-canonical-title collision check. Original navigation, halt, proposal, sources and
-review receipts remain retained, including unsuccessful results and costs.
-
-The command does not write canonical memory or advance the source cursor. Resume
-the same producer explicitly; it validates and admits the retained proposal using
-the normal checkpoint, event and indexing path. Replaying the command reuses the
-same review result. A rejected review remains pending without another model call;
-uncertain dispatches follow the existing no-implicit-retry transport contract.
-Other semantic failures require their own diagnosis; this is not a general
-permission to rewrite a failed selection. Record real admission and alert
-resolution separately from successful title repair.
-
-For a pending job pinned to an older producer, compose only the new repair command
-with that original runtime. Changing validator/navigation source changes its code
-identity; adopt the clearer validator diagnostic after the pending job completes,
-not by overwriting its code hash. Code rollback preserves newer journals and
-canonical memory.
-
-For a demonstrated add-title collision, the same command supports `--mode collision`.
-It reads each unambiguous conflicting canonical record completely and freezes that
-evidence alongside the original job. The native reviewer must judge whether the
-new material continues that same remembered matter. Only the exact add-to-update
-transformation is accepted: remove the add shelf, use the target's current ID and
-revision, and append its `memory:<integer ID>` reference. All other fields, links,
-selected sources and record order remain unchanged. The old original therefore
-survives in the updated record and revision history. Renaming to bypass duplication,
-dropping evidence and an unsupported continuity judgment remain pending for
-inspection. Ordinary revision checks still protect concurrent canonical changes.
-This mode does not admit a mere title match as proof of semantic continuity.
+title is refused by that rule; the head then stops visibly, and `set-aside` is its exit.
 
 ## When capture stops
 
@@ -247,25 +171,6 @@ of capturing an arbitrary source at shutdown is claimed. A future durable handof
 would need separate qualification for source movement/deletion and bounded
 retention; a pointer-only queue would not solve byte preservation.
 
-## Halted non-applied selection with missing empty arrays
-
-`repair_selection_shape.py --profile <existing-profile> --sequence <pending-batch>
---reason '<explicit reason>' handles one demonstrated formatting defect without a
-model: an explicit omitted/deferred result with a nonempty reason left out empty
-records/links arrays. It can only supply those absent empty arrays. Applied,
-lookup, nonempty/malformed arrays, unknown fields, wrong owners, changed source
-bytes and changed runtimes are refused. The original dispatch, navigation, halt,
-source inputs and decisions remain intact. Admission still runs the ordinary
-validator; the repair neither advances a cursor nor writes a memory by itself.
-Interrupted application and replay reuse the same retained authorization/proposal.
-
-Resume only that prepared batch through its original runtime; use a finite scoped
-worker invocation and forbid new model/embedding calls when only formatting
-recovery was authorized. Verify the omitted/deferred receipt and subsequent index
-separately. Do not restart an entire paid backlog to clear an observation notice.
-A human disposition of an unidentifiable old capture is a separate Alerts control,
-never an omitted selection or evidence that source bytes were preserved.
-
 ## Forward cursor after a host move
 
 A filesystem device/inode is host-local. Forward capture deliberately refuses a
@@ -332,13 +237,6 @@ and reuses `drain --max-steps` to process bounded windows. Ordinary forward
 activation still begins at the end of its selected file. No inference occurs
 during capture or drain.
 
-If a completed response has exactly one premature closing brace after its
-outcome and reason, `repair_selection_response.py --framing-only` can preserve
-the decision without another model call. It rejects duplicate keys, additional
-documents and changes to the source evidence. The original dispatch and any
-earlier uncertain reviewer remain retained. Normal producer admission remains
-authoritative.
-
 Selection navigation uses the existing reader with a 24,000-byte response
 limit per lookup. A single selection step can request at most eight lookups.
 The same revision and contiguous offsets remain required, including when a
@@ -359,15 +257,6 @@ final request with the same source window and completely read canonical evidence
 If that request is also too large, selection stays visibly pending without a new
 provider call. This applies to navigation growth; the initial source window is
 still governed by the selected worker's source budget.
-
-For an older pending job rejected by native bounded-turn admission before any
-provider reservation, the owner-local `reprepare_pending` API accepts
-`preserve_navigation=True` and `refused_navigation_request=Path(...)`. Verify the
-exact retained request and rejection first. The operation keeps the old request,
-receipt, full job and completed navigation, and replaces only the uncommitted
-final request with a compact selection. It refuses reservations, retries, usage,
-results and canonically staged work. Process the replacement through ordinary
-admission and verify indexing and alert resolution separately.
 
 When a selected progressive source window reaches its configured context
 ceiling, a requested earlier range can remain unread. The worker retains that

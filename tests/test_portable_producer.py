@@ -107,27 +107,6 @@ def test_early_prompt_resolves_from_later_snapshot_past_batch_boundary(setup):
     assert run(setup,limit=1)['proposer_invoked'] is False
 
 
-def test_explicit_reprepare_preserves_invalid_proposal_without_advancing(setup):
-    from portable_producer import reprepare_pending
-    memory,inbox,state,propose,binding,calls,raw=setup
-    def invalid(request,path):return {'selection':dict(outcome='applied',reason='bad',records=[{}],links=[])}
-    pending=process_once(memory,inbox,state,invalid,binding)
-    assert pending['state']=='pending' and 'two corrections' in pending['reason']
-    result=reprepare_pending(memory,inbox,state,'Fix invalid selection representation')
-    assert Path(result['preserved_job']).is_file() and not result['cursor_advanced']
-    assert run(setup)['state']=='complete'
-
-
-def test_reprepare_cannot_discard_an_uncertain_canonical_commit(setup):
-    from portable_producer import reprepare_pending
-    def crash(at):
-        if at=='after_canon_commit':raise RuntimeError('interrupted')
-    with pytest.raises(RuntimeError):run(setup,_fault=crash)
-    with pytest.raises(ValueError,match='staged work'):
-        reprepare_pending(setup[0],setup[1],setup[2],'must not reset')
-    assert run(setup)['state']=='complete'
-
-
 def test_one_processor_while_capture_continues_from_another_session(setup):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

@@ -7,13 +7,11 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
-import re
 from pathlib import Path
 import time
 
 from capturectl import CaptureLedger, CanonicalTitleConflict, CanonicalEvidenceConflict, title_conflicts, digest, wire
-from codex_coordinator import checkpoint, sync_directory
+from codex_coordinator import checkpoint
 import codex_projection as artifacts
 import portable_capture as selection
 import selection_navigation
@@ -21,6 +19,8 @@ import source_windows
 import source_pages
 from provider_status import Alerts, ProviderProblem, classify, embedding_service_operation
 import snapshot_store
+from state_files import (ABSENT, HEAD, REGISTRY, StateUnreadable, capture_cursor, read_state,  # noqa: F401
+                         _count)
 
 SCHEMA = 'hmk.portable-producer/v1'
 # The predecessor uses the same frozen inputs, source IDs, decision validation,
@@ -141,30 +141,6 @@ def bounded_window(groups, progress, target, ceiling):
     if required is not None and required <= ceiling:
         return source_windows.select(groups, progress, required), required
     return window, target
-
-
-def _count(value):
-    return type(value) is int and value >= 0
-
-
-def capture_cursor(index):
-    """index.json as process_once consumes it; ValueError, naming no content, if malformed.
-
-    The version check (version_switch) uses this same function, so the two cannot drift. A
-    partial source window (after behind sequence, window_* fields) is valid.
-    """
-    paging = index.get('window_paging') if isinstance(index, dict) else None
-    if not (isinstance(index, dict) and isinstance(index.get('owner'), dict)
-            and _count(index.get('after')) and _count(index.get('sequence'))
-            and isinstance(index.get('source_revisions'), dict)
-            and all(_count(v) for v in index['source_revisions'].values())
-            and isinstance(index.get('window_group', ''), str)
-            and isinstance(index.get('window_progress', {}), dict)
-            and all(_count(v) for v in index.get('window_progress', {}).values())
-            and (paging is None or (isinstance(paging, dict) and paging.get('schema') == source_pages.SCHEMA
-                                    and _count(paging.get('page_bytes'))))):
-        raise ValueError('capture cursor is malformed')
-    return index
 
 
 def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
@@ -530,91 +506,6 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 'source_progress':window['progress'] if window else None}
 
 
-REGISTRY = 'dmk.capture-set-aside/v1'
-HEAD = 'capture-head.json'
-
-
-class StateUnreadable(Exception):
-    """A state file a decision depends on exists or may exist but cannot be read now. Unknown is not
-    absent: nothing is decided from it, and the worker stops in place and alerts."""
-    def __init__(self, name):
-        super().__init__(f'{name} cannot be read now; nothing was decided from it')
-        self.name = name
-
-
-ABSENT = type('Absent', (), {'__repr__': lambda self: 'ABSENT', '__bool__': lambda self: False})()
-
-
-def _dict(value, **fields):
-    """A dict whose named fields are present with the given types (bool is not an int here)."""
-    return isinstance(value, dict) and all(
-        k in value and isinstance(value[k], t) and (t is bool or type(value[k]) is not bool) for k, t in fields.items())
-
-
-def _head_core(v):
-    return (type(v.get('waiting')) is bool and type(v.get('sequence')) is int and v['sequence'] >= 1
-            and _count(v.get('cycles')) and _count(v.get('since_ns')) and isinstance(v.get('reason'), str))
-
-
-def _job_shape(v):
-    return (_dict(v, owner=dict, inputs=dict, input_hash=str, code_hash=str, state=str)
-            and _count(v.get('sequence')) and isinstance(v['inputs'].get('revisions'), dict)
-            and isinstance(v.get('set_aside', {}), dict))
-
-
-def _registry_shape(v):
-    return (_dict(v, batches=dict) and v.get('schema') == REGISTRY
-            and all(_dict(e, state=str) and _count(e.get('sequence')) for e in v['batches'].values()))
-
-
-SHAPES = (  # each state file this module or the worker reads, and the shape it must have
-    (re.compile(r'index\.json'), lambda v: bool(capture_cursor(v))),
-    (re.compile(r'capture-head\.json'), lambda v: _head_core(v) and (v.get('error_type') is None or isinstance(v['error_type'], str))
-                                               and isinstance(v.get('stopped', {}), dict)),
-    (re.compile(r'batch-\d+\.json'), _job_shape),
-    (re.compile(r'source-group-after-\d+\.json'), lambda v: _dict(v, group=dict, hash=str)),
-    (re.compile(r'set-aside\.json'), _registry_shape),
-    (re.compile(r'embedding(-organization)?-index\.json'), lambda v: _dict(v, owner=dict, space=dict) and _count(v.get('after'))),
-    (re.compile(r'worker-status\.json'), lambda v: _dict(v, schema=str)),
-    (re.compile(r'[0-9a-f]{64}\.json'), lambda v: isinstance(v, dict)),  # a retained dispatch receipt
-)
-
-
-def read_state(path):
-    """The one reader of worker and set-aside state: ABSENT only when the file is proven missing
-    (FileNotFoundError), otherwise its value validated as that file's shape. Any other read error,
-    unparsable contents or a wrong shape (null, a list, a wrong field type) raises StateUnreadable:
-    unknown is not absent."""
-    path = Path(path)
-    shape = next((check for pattern, check in SHAPES if pattern.fullmatch(path.name)), None)
-    if shape is None:
-        raise ValueError(f'{path.name} is not a known state file')
-    try:
-        value = json.loads(path.read_text())
-    except FileNotFoundError:
-        return ABSENT
-    except (OSError, ValueError):
-        raise StateUnreadable(path.name) from None
-    try:
-        valid = shape(value)
-    except (ValueError, KeyError, TypeError, AttributeError):
-        valid = False
-    if not valid:
-        raise StateUnreadable(path.name)
-    return value
-
-
-def present(path):
-    """Whether a file exists: False only when proven absent; otherwise StateUnreadable."""
-    try:
-        os.stat(path)
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError:
-        raise StateUnreadable(Path(path).name) from None
-
-
 def set_aside_entries(state_dir):
     """The batches set aside on request (`set-aside.json`), oldest first. Each keeps what a later
     command to reconsider it would need, never a copy of it: the archived job and its source event,
@@ -795,150 +686,3 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         state['after'] = row['sequence']
         checkpoint(path,state)
         return dict(state='complete',processed=processed,indexed_through=state['after'],space=cfg)
-
-
-def reconcile_failed_title(memory, inbox, state_dir):
-    """Explicitly reopen a proven failed title collision, retaining its event.
-
-    No inference, source advancement or canonical writes. In particular a pending
-    or committed event cannot be reclassified as an uncommitted failed selection.
-    This also qualifies the older ledger's generic ValueError on an actual clash.
-    """
-    state_dir = Path(state_dir).absolute()
-    with open(str(inbox.path)+'.worker.lock', 'a+b') as worker_lock, open(str(inbox.path)+'.producer.lock', 'a+b') as lock:
-        fcntl.flock(worker_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        index_path = state_dir/'index.json'
-        with inbox.connect() as con:
-            owner_row = con.execute('SELECT value FROM producer_owner').fetchone()
-        if owner_row is None:
-            raise ValueError('established producer owner required')
-        owner = json.loads(owner_row[0])
-        index = read_state(index_path)
-        if index is ABSENT:
-            index = dict(owner=owner, sequence=0)
-        path = state_dir/f"batch-{index['sequence']+1}.json"
-        job = json.loads(path.read_text())
-        if (job['owner'] != owner or job['owner'] != index['owner'] or job['owner']['database'] != str(Path(memory.DB_PATH).resolve())
-                or job['owner']['state_dir'] != str(state_dir)
-                or job['owner']['capture_binding'] != digest(json.loads(inbox.binding))
-                or digest(job['inputs']) != job['input_hash']):
-            raise ValueError('failed job owner or input differs')
-        for revision in job['inputs']['revisions'].values():
-            if artifacts.sha(inbox.restore(revision['revision'])) != revision['sha256']:
-                raise ValueError('failed job source bytes differ')
-        with memory.connect() as con:
-            row = con.execute('SELECT * FROM capture_events WHERE stream_id=? AND sequence=?',
-                ('portable:'+digest(job['owner']), job['sequence'])).fetchone()
-            if (row is None or row['state'] != 'failed' or row['reason'] not in {'ValueError','CanonicalTitleConflict'}
-                    or not job.get('decision_hash') or row['decision_hash'] != job['decision_hash']):
-                raise ValueError('only the exact failed title decision can be reopened')
-            event = json.loads(row['payload_json'])
-            if event['content'] != wire(job['inputs']) or event['event_id'] != 'portable-batch:'+job['input_hash']:
-                raise ValueError('failed source event differs')
-            decision = selection.selected_decision(job['proposal']['selection'],
-                selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]))
-            conflicts = title_conflicts(con, decision)
-        if not conflicts:
-            raise ValueError('no title collision demonstrated; preserve failed work')
-        archive = state_dir/f"batch-{job['sequence']}-title-conflict-{digest(job)}.json"
-        checkpoint(archive, job)
-        job.setdefault('prior_attempts',[]).append(dict(reason='verified_title_conflict',
-            proposal=job.pop('proposal'), navigation=job.pop('navigation',{})))
-        job.pop('decision_hash', None)
-        job.pop('decision', None)
-        job.update(state='prepared', code_hash=_code_hash(), title_conflicts=conflicts,
-            context_attempt=job.get('context_attempt',0)+1)
-        checkpoint(path, job)
-        return dict(state='reconciliation_prepared', preserved_job=str(archive),
-            event_key=row['event_key'], cursor_advanced=False, model_calls=0)
-
-
-def reprepare_pending(memory, inbox, state_dir, reason, *, preserve_navigation=False,
-                      refused_navigation_request=None):
-    """Explicitly supersede a pre-stage proposal without dropping its sources.
-
-    This is for changed representation or an invalid pre-stage decision, not for
-    replacing committed memory. Dispatched attempts and exact jobs remain. A
-    staged event must resume through its original writer or an attributed repair.
-    """
-    if not isinstance(reason, str) or not reason.strip():
-        raise ValueError('explicit reconciliation reason required')
-    state_dir = Path(state_dir).absolute()
-    with open(str(inbox.path)+'.producer.lock','a+b') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-        index_path=state_dir/'index.json'
-        index=read_state(index_path)
-        sequence=1 if index is ABSENT else index['sequence']+1
-        path=state_dir/f'batch-{sequence}.json'
-        job=json.loads(path.read_text())
-        owner=job['owner']
-        if (owner['database'] != str(Path(memory.DB_PATH).resolve()) or
-                owner['state_dir'] != str(state_dir) or
-                owner['capture_binding'] != digest(json.loads(inbox.binding))):
-            raise ValueError('pending job binding differs')
-        with memory.connect() as con:
-            if con.execute("SELECT 1 FROM sqlite_master WHERE name='capture_events'").fetchone():
-                if con.execute('SELECT 1 FROM capture_events WHERE stream_id=? AND sequence=?',
-                    ('portable:'+digest(owner),sequence)).fetchone():
-                    raise ValueError('staged work cannot be replaced; resume its original decision')
-        if refused_navigation_request is not None:
-            if not preserve_navigation or job.get('proposal') or digest(job['inputs']) != job['input_hash']:
-                raise ValueError('refused navigation repair requires an unchanged, uncommitted job')
-            steps = job['navigation']['steps']
-            step = steps[-1]
-            if set(step) != {'request'} or any('proposal' not in item for item in steps[:-1]):
-                raise ValueError('only the last refused navigation request may be replaced')
-            work = state_dir/f"batch-{sequence}-dispatch-{job['created_ns']}"
-            if job.get('context_attempt'):
-                work /= f"context-{job['context_attempt']}"
-            work /= f"navigation-{len(steps)}"
-            request_path = Path(refused_navigation_request)
-            if request_path.parent != work/'requests':
-                raise ValueError('request does not belong to the last navigation step')
-            request = json.loads(request_path.read_text())
-            key = digest(request)
-            if (request_path.name != key+'.json' or present(work/'retries'/request_path.name)
-                    or present(work/'responses'/request_path.name)
-                    or any(request.get(k) != v for k, v in step['request'].items())):
-                raise ValueError('retained navigation request differs or has a retry')
-            receipt_path = work/'dispatches'/request_path.name
-            receipt = read_state(receipt_path)
-            if receipt is not ABSENT:
-                failure = receipt.get('native_failure', {})
-                if (receipt.get('request_sha256') != key or receipt.get('state') != 'failed'
-                        or receipt.get('provider_reservation') or receipt.get('provider_usage')
-                        or receipt.get('usage') or receipt.get('content') or receipt.get('native_response_content')
-                        or failure != {'code': 'admission_refused', 'stage': 'bounded_turn_start', 'rpc_code': -32602}):
-                    raise ValueError('native rejection before any provider reservation is required')
-            else:
-                roles = [message.get('role') for message in request['messages']]
-                # The native renderer rejects consecutive user turns before
-                # creating any dispatch receipt or starting a provider process.
-                if (request.get('format') not in {'hmk-selected-bounded-memory-operation/v1',
-                                                  'hmk-fictional-bounded-memory-operation/v1'}
-                        or request['response_schema'] != selection.block_schema()
-                        or roles not in (['system', 'user', 'user'], ['system', 'user', 'user', 'user'])):
-                    raise ValueError('an absent receipt alone does not establish native rejection')
-            replacement = selection_navigation.request_for(job, final_only=True)
-            if replacement == step['request']:
-                raise ValueError('bounded replacement must change the rejected request')
-        archive=state_dir/f"batch-{sequence}-superseded-{digest(job)}.json"
-        checkpoint(archive.with_suffix('.reason.json'),dict(reason=reason,job_hash=digest(job)))
-        if preserve_navigation:
-            if 'navigation' not in job or digest(job['inputs']) != job['input_hash']:
-                raise ValueError('verified frozen navigation is required')
-            checkpoint(archive,job)
-            if refused_navigation_request is not None:
-                step['request'] = replacement
-            job.pop('proposal',None)
-            job['code_hash'] = _code_hash()
-            job['state'] = 'prepared'
-            # Retain every response, including invalid ones. The new validator
-            # can process the saved final response before another dispatch.
-            # A code upgrade never resets the persisted correction budget.
-            checkpoint(path,job)
-            return {'state':'navigation_preserved','preserved_job':str(archive),'cursor_advanced':False}
-        os.replace(path,archive)
-        sync_directory(state_dir)
-        return {'state':'reprepare_required','preserved_job':str(archive),'cursor_advanced':False}

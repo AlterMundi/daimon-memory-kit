@@ -178,17 +178,10 @@ remains visibly pending. Transport failures, uncertain requests, truncated outpu
 and tool execution are not automatically retried by this path.
 
 The repaired response still passes ordinary navigation, schema and evidence
-validation before any canonical write. For an existing unresolved operation on
-an older model policy, use `repair_selection_response.py` with its original
-profile/request and an explicit reason, then resume normal validation. Do not
-overwrite the retained model-policy receipt to force an upgrade through pending
-work. Upgrade future model dispatch only after reconciling that work.
-
-For completed schema-valid selections halted on unsupported recognition titles,
-use the bounded [title recovery](capture-maintenance.md#halted-source-selection-titles).
-It retains originals and permits only invalid-title changes, followed by normal
-admission. Recording an issue is a continuation pointer, not recovery: finish
-available authorized repairs and verify the real pending operation and its alert.
+validation before any canonical write. Upgrade future model dispatch only after
+reconciling pending work. A selection that still cannot be admitted stops the head
+visibly; `set-aside` is its exit (the explicit repair tools were retired; see
+[capture maintenance](capture-maintenance.md#retired-repair-tools)).
 
 ## Semantic index recovery
 

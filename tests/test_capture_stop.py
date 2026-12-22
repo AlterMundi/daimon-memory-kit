@@ -393,15 +393,15 @@ def good(s):
 def unreadable(monkeypatch, name, times=None):
     """Reading the state file `name` fails (EIO), always or for the next `times` reads."""
     import pathlib
-    real, left = pathlib.Path.read_text, dict(n=times)
-    def read_text(self, *a, **k):
+    real, left = pathlib.Path.read_bytes, dict(n=times)
+    def read_bytes(self, *a, **k):
         if self.name == name and (left['n'] is None or left['n'] > 0):
             if left['n'] is not None:
                 left['n'] -= 1
             raise OSError(5, 'Input/output error')
         return real(self, *a, **k)
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
-    return lambda: monkeypatch.setattr(pathlib.Path, 'read_text', real)
+    monkeypatch.setattr(pathlib.Path, 'read_bytes', read_bytes)
+    return lambda: monkeypatch.setattr(pathlib.Path, 'read_bytes', real)
 
 
 def prepared_head(setup):
@@ -486,7 +486,7 @@ def test_a_worker_state_file_that_cannot_be_read_stops_capture_in_place_and_aler
     assert stopped['state'] == 'unreadable' and stopped['file'] == name and stopped['reason'] == 'state_unreadable'
     assert status['stopped'] == stopped and status['phases']['capture']['reason_code'] == 'state_unreadable'
     assert chapters(memory) == [] and not (state/'batch-2.json').exists()
-    assert {p.name: p.read_bytes() for p in state.glob('*.json') if p.name not in ('worker-status.json',)} \
+    assert {p.name: open(p, 'rb').read() for p in state.glob('*.json') if p.name not in ('worker-status.json',)} \
         .get(name) == files.get(name)  # never written over
     restore()
     status = cycle(memory, inbox, state, propose, binding)
@@ -731,3 +731,88 @@ def test_every_state_file_damaged_in_every_way_stops_capture_in_place(setup, mon
     status = cycle(memory, inbox, state, propose, binding)
     assert 'stopped' not in status or not status['stopped'].get('file')
     assert not [a for a in open_alerts(inbox) if a["stopped"].get("file")], (status["phases"], json.loads((state/"capture-head.json").read_text()))
+
+
+# SabioAstra r6 (1): every nested object that orders something is validated in the file's shape.
+# A wrong set-aside mark is never read as "skip this batch"; it stops capture in place.
+
+def _set(path, value):
+    def change(v):
+        target = v
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        return v
+    return change
+
+
+def _entry(field, value):
+    def change(v):
+        next(iter(v['batches'].values()))[field] = value
+        return v
+    return change
+
+
+NESTED = {
+    'batch-1.json': {
+        'mark empty': _set(['set_aside'], {}),
+        'mark wrong types': _set(['set_aside'], {'note': [], 'at': False}),
+        'mark without time': _set(['set_aside'], {'note': 'a note'}),
+        'mark blank note': _set(['set_aside'], {'note': ' ', 'at': 1}),
+        'mark zero time': _set(['set_aside'], {'note': 'a note', 'at': 0}),
+        'mark extra field': _set(['set_aside'], {'note': 'a note', 'at': 1, 'reselect': True}),
+        'mark null': _set(['set_aside'], None),
+        'proposal selection list': _set(['proposal'], {'selection': []}),
+        'proposal set_aside other': _set(['proposal'], {'selection': {}, 'set_aside': 'later'}),
+        'decision unknown outcome': _set(['decision'], {'outcome': 'maybe', 'records': [], 'links': []}),
+        'decision records not objects': _set(['decision'], {'outcome': 'applied', 'records': ['x'], 'links': []}),
+        'navigation steps text': _set(['navigation'], {'steps': 'x'}),
+        'revision wrong types': _set(['inputs', 'revisions'], {'k': {'revision': '1', 'sha256': ''}}),
+        'state unknown': _set(['state'], 'reselected'),
+    },
+    'capture-head.json': {
+        'stopped empty': _set(['stopped'], {}),
+        'stopped unknown state': _set(['stopped'], {'state': 'elsewhere', 'sequence': 1}),
+        'error_type blank': _set(['error_type'], ' '),
+        'sequence zero': _set(['sequence'], 0),
+    },
+    'set-aside.json': {
+        'entry note list': _entry('note', []),
+        'entry time text': _entry('at', '1'),
+        'entry state other': _entry('state', 'reselected'),
+        'entry without job': _entry('job', ''),
+        'entry key mismatch': lambda v: dict(v, batches={'9': next(iter(v['batches'].values()))}),
+    },
+    'index.json': {
+        'revision text': _set(['source_revisions'], {'k': '1'}),
+        'window progress text': _set(['window_progress'], {'k': 'x'}),
+    },
+    'source-group-after-0.json': {
+        'latest list': _set(['group', 'latest'], []),
+        'observations object': _set(['group', 'observations'], {}),
+    },
+}
+
+
+@pytest.mark.parametrize('name,case', [(n, c) for n, cases in NESTED.items() for c in cases])
+def test_every_nested_order_damaged_stops_capture_in_place(setup, monkeypatch, name, case):
+    memory, inbox, state, binding = world_with(setup, name, monkeypatch)
+    path = state/name
+    original = path.read_bytes()
+    others = {p.name: p.read_bytes() for p in state.glob('*.json') if p.name not in (name, 'worker-status.json')}
+    titles = chapters(memory)
+    path.write_bytes(json.dumps(NESTED[name][case](json.loads(original))).encode())
+    damaged = path.read_bytes()
+    propose = answers([], lambda s: dict(outcome='applied', reason='Encounter', links=[],
+                                         records=[record(s, key='later', title='A later lesson', source_ids=[s[-1]['id']])]))
+    status = cycle(memory, inbox, state, propose, binding)
+    stopped = [a['stopped'] for a in open_alerts(inbox) if a['stopped'].get('file')]
+    assert stopped and stopped[-1]['file'] == name and stopped[-1]['state'] == 'unreadable', status['phases']
+    assert chapters(memory) == titles  # nothing admitted, no batch skipped
+    assert path.read_bytes() == damaged  # never written over
+    for other, data in others.items():
+        if other != 'capture-head.json':
+            assert (state/other).read_bytes() == data, other
+    path.write_bytes(original)
+    status = cycle(memory, inbox, state, propose, binding)
+    assert not [a for a in open_alerts(inbox) if a['stopped'].get('file')], status['phases']

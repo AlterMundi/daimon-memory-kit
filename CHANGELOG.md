@@ -2,8 +2,8 @@
 
 - Capture titles follow the harvest's rule: a title names the knowledge in the author's words and
   need not be a quotation of the sources. One check, `dmk_scope.title_hold`, judges the worker's
-  selection, the ledger, the harvest and the title repair tool. An add naming a missing shelf is a
-  correction instead of a crash in the writer.
+  selection, the ledger and the harvest. An add naming a missing shelf is a correction instead of
+  a crash in the writer.
 - Capture identity is decided by the writer on the evidence in its final form: a record whose
   quoted evidence equals a current record's is refused, naming it; the way out is revising it.
   Title, key and how a source was named are not identity: `memory:<id>` and `memory:<UID>` of a
@@ -23,6 +23,15 @@
   alert naming it, never read as "none". A decided batch whose sources cannot be restored now
   finishes. A malformed lookup envelope is a correction; each lookup request is judged once by its
   reader. A final record without `kind` or `why_durable` is a correction, not a partial write.
+  Every worker and set-aside state file is read by one reader, `state_files.read_state`, which
+  returns ABSENT only for a missing file and otherwise a value validated as that file's shape,
+  nested objects included (a set-aside mark is exactly a non-empty note and a positive time);
+  anything else stops capture in place. A source scan test keeps state reads inside it.
+- Retired: `repair_selection_response.py`, `repair_selection_titles.py`,
+  `repair_selection_shape.py`, `portable_producer.reconcile_failed_title`,
+  `portable_producer.reprepare_pending` and the trial's `--reprepare-reason`. The title rule,
+  corrections and `set-aside` reach every state they repaired, including those an older version
+  leaves; a stopped batch is set aside, and cannot be reconsidered with a command today.
 
 - Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
   itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it

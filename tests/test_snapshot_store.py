@@ -27,8 +27,8 @@ def owned(setup,tmp_path):
 
 def complete(store, seq, organization=False):
     owner=store.producer
-    checkpoint(store.state/('organization-index.json' if organization else 'index.json'),dict(owner=owner,after=seq,sequence=seq))
-    checkpoint(store.state/('embedding-organization-index.json' if organization else 'embedding-index.json'),dict(owner=owner,after=seq))
+    checkpoint(store.state/('organization-index.json' if organization else 'index.json'),dict(owner=owner,after=seq,sequence=seq,source_revisions={}))
+    checkpoint(store.state/('embedding-organization-index.json' if organization else 'embedding-index.json'),dict(owner=owner,space={},after=seq))
     # Only authoritative terminal ledger receipts authorize retention.
     from capturectl import CaptureLedger
     ledger=CaptureLedger(store.memory)
@@ -156,8 +156,8 @@ def test_byte_bound_and_missing_or_failed_checkpoint_never_authorize_retirement(
     for seq in (2,3):store.ensure(f'batch-{seq}-before.sqlite')
     store.policy['max_count']=3
     # Cursor claims alone cannot authorize retirement of uncertain/failed work.
-    checkpoint(store.state/'index.json',dict(owner=store.producer,sequence=3))
-    checkpoint(store.state/'embedding-index.json',dict(owner=store.producer,after=3))
+    checkpoint(store.state/'index.json',dict(owner=store.producer,after=3,sequence=3,source_revisions={}))
+    checkpoint(store.state/'embedding-index.json',dict(owner=store.producer,space={},after=3))
     with pytest.raises(SnapshotCapacityError):store.ensure('batch-4-before.sqlite')
     complete(store,1)
     first.unlink()

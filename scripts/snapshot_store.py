@@ -18,6 +18,7 @@ import time
 from capturectl import digest
 from codex_coordinator import checkpoint, sync_directory
 from sqlite_snapshot import verified_snapshot
+from state_files import ABSENT, StateUnreadable, read_state
 
 NAME = re.compile(r'(batch|embedding|organization|embedding-organization)-([1-9][0-9]*)-before\.sqlite\Z')
 
@@ -150,10 +151,12 @@ class Store:
         organization = kind in ('organization','embedding-organization')
         cursor = self.state/('organization-index.json' if organization else 'index.json')
         index = self.state/('embedding-organization-index.json' if organization else 'embedding-index.json')
-        if not cursor.exists() or not index.exists(): return False
-        for path, key in [(cursor,'after' if organization else 'sequence'), (index,'after')]:
-            value = json.loads(path.read_text())
-            if value.get('owner')!=self.producer or value.get(key,0)<sequence: return False
+        try:
+            values = [(read_state(cursor), 'after' if organization else 'sequence'), (read_state(index), 'after')]
+        except StateUnreadable:
+            return False  # unknown is not finished: the checkpoint is kept
+        for value, key in values:
+            if value is ABSENT or value['owner']!=self.producer or value[key]<sequence: return False
         with closing(self.memory.connect()) as con:
             if not con.execute("select 1 from sqlite_master where name='capture_events'").fetchone(): return False
             row = con.execute('select state from capture_events where stream_id=? and sequence=?',

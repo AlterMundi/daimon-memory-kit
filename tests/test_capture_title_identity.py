@@ -70,7 +70,6 @@ TECHNICAL = '/srv/a/b.py --flag 0123456789abcdef ~/x/y.json'
     (TECHNICAL, 'dominated by paths', DERIVED)])
 def test_one_title_rule_for_the_worker_the_ledger_and_the_harvest(title, held, harvested):
     import session_harvest
-    from repair_selection_titles import invalid_titles
     assert held in dmk_scope.title_hold(title)
     item = dict(kind='lesson', destination='dmk', text='Check access as the user who reads the file.', title=title)
     assert session_harvest.parse_answer('<harvest>' + json.dumps(dict(items=[item])) + '</harvest>')[0]['title'] == harvested
@@ -78,7 +77,6 @@ def test_one_title_rule_for_the_worker_the_ledger_and_the_harvest(title, held, h
     written = dict(operation='add', scope=scope, raw='Check access.', raw_origin=dmk_scope.SOURCE_EXCERPT)
     assert held in dmk_scope.admit_record(dict(written, title=title))
     assert dmk_scope.admit_record(dict(written, title=DERIVED)) is None
-    assert invalid_titles(dict(records=[dict(title=DERIVED), dict(title=title)])) == [1]
 
 
 def test_a_refused_title_is_corrected_then_admitted(setup):

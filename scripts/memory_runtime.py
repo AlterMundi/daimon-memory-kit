@@ -24,6 +24,7 @@ import account_reconciliation
 import version_switch
 import memory_worker
 import portable_producer
+from state_files import read_state
 from memory_models import Models, authorize_retry, reconcile_policy
 import snapshot_store
 
@@ -262,7 +263,7 @@ def run_paired_sleep(value, inbox, result):
     operation = "sleep-triage:paired-conversation"
     with open(str(inbox.path) + ".worker.lock", "a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if json.loads(primary.read_text()) != result["status"]:
+        if read_state(primary) != result["status"]:
             raise ValueError("another worker advanced; preserve its status")
         try:
             legacy = Path(settings["state_dir"])
@@ -320,7 +321,7 @@ def run_sleep_triage(value, inbox, binding, result, *, gateway_original=None,
     path = Path(value["state_dir"]) / "worker-status.json"
     with open(str(inbox.path) + ".worker.lock", "a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if json.loads(path.read_text()) != result["status"]:
+        if read_state(path) != result["status"]:
             raise ValueError("another worker advanced; preserve its status")
         operation = "sleep-triage:" + result["status"]["owner"]
         local_operation = operation + ":input"
@@ -422,7 +423,7 @@ def refresh_backup(value,inbox,result):
     path=Path(value['state_dir'])/'worker-status.json'
     with open(str(inbox.path)+'.worker.lock','a+b') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if json.loads(path.read_text()) != result['status']:
+        if read_state(path) != result['status']:
             raise ValueError('another worker advanced; preserve its status')
         checkpoint(path,dict(result['status'],state='running',phase='backup',updated_ns=time.time_ns()))
         pool=Baselines(value['database'],value['snapshots'])
