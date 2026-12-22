@@ -596,3 +596,37 @@ def test_profile_accepts_only_a_valid_claude_pool_decisions_provider(setup, tmp_
     checkpoint(path, value)
     with pytest.raises(ValueError, match="unsupported Decisions provider"):
         memory_runtime.profile(path)
+
+
+@pytest.mark.parametrize("held,wait,code", [(2, 60, 0), (30, 1, 1)])
+def test_the_worker_start_waits_briefly_for_a_held_producer_lock(tmp_path, monkeypatch, capsys, held, wait, code):
+    """#152: the embedding health probe holds <inbox>.producer.lock for a few seconds. The
+    worker's start waits for it, up to START_LOCK_WAIT; held beyond that, it fails as before.
+    (select never waits: tests/test_version_switch.py.)"""
+    import subprocess
+    import sys
+    import time
+    import version_switch
+    inbox = tmp_path / "capture.sqlite"
+    monkeypatch.setattr(memory_runtime, "profile", lambda path: dict(inbox=str(inbox)))
+    monkeypatch.setattr(version_switch, "inspect", lambda value, path: dict(
+        schema=version_switch.SCHEMA, state="clear", items=[], problems=[], message=None))
+    monkeypatch.setattr(memory_runtime, "run", lambda value: dict(status=dict(state="idle")))
+    monkeypatch.setattr(memory_runtime, "START_LOCK_WAIT", wait)
+    probe = subprocess.Popen([sys.executable, "-c", (
+        "import fcntl, sys, time\n"
+        f"lock = open({str(inbox) + '.producer.lock'!r}, 'a+b')\n"
+        "fcntl.flock(lock, fcntl.LOCK_EX)\nprint('held', flush=True)\n"
+        f"time.sleep({held})\n")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert probe.stdout.readline() == "held\n"
+        began = time.monotonic()
+        assert memory_runtime.main(["run", "--profile", str(tmp_path / "worker.json")]) == code
+        waited = time.monotonic() - began
+    finally:
+        probe.kill()
+        probe.wait()
+    if code == 0:
+        assert 1 <= waited < 30  # started once the probe let go
+    else:
+        assert wait <= waited < 10 and "BlockingIOError" in capsys.readouterr().out

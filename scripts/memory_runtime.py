@@ -25,6 +25,10 @@ import memory_worker
 from memory_models import Models, authorize_retry, reconcile_policy
 import snapshot_store
 
+# A worker's start waits this long for its writer locks: a health probe holds the producer
+# lock for a few seconds several times an hour (#152). select never waits.
+START_LOCK_WAIT = 60
+
 
 def profile(path):
     value = json.loads(Path(path).read_text())
@@ -530,7 +534,7 @@ def main(argv=None):
             # unfinished work (select runs it holding the writer locks); the worker refuses to
             # start on work it did not begin, checking under its own locks.
             if args.command == "run":
-                with version_switch.writers_stopped(value["inbox"]):
+                with version_switch.writers_stopped(value["inbox"], wait=START_LOCK_WAIT):
                     result = version_switch.inspect(value, args.profile.resolve())
             else:
                 result = version_switch.inspect(value, args.profile.resolve())

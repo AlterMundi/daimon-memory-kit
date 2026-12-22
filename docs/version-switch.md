@@ -40,7 +40,8 @@ the writers' own cursor readers (`portable_producer.capture_cursor`,
 present but invalid cursor is never replaced by a default. Recall keeps working.
 
 `memory_runtime.py pending` run by itself takes no locks: it is the check select runs under its
-locks. The worker runs the same check at start under its own locks.
+locks. The worker runs the same check at start under its own locks, waiting up to 60 seconds
+for them (a health probe holds the producer lock for a few seconds; #152). select never waits.
 
 Select refuses when:
 

@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+- Harvested DMK records get a title that says what the memory is about: the item's own optional
+  `title` (asked for in the harvest question), or its text's first sentence cut at a word near
+  90 characters. Session and request stay in the provenance.
+- `memoryctl add-text --once`: one record per `source_event_id`, decided by an exact lookup in
+  the writer's transaction against the record's first revision; titles may repeat. The harvest
+  writes with it, so a retry after a lost checkpoint acknowledges its own write even after a
+  later title or content correction. `--create-only` is unchanged. Harvest values are passed as
+  `--option=value` (a title may start with `-`), a failing item no longer stops the others, and
+  the effect reports the title really stored.
+- The worker's start waits up to 60 s for its writer locks, so a health probe briefly holding the
+  producer lock no longer loses the run (#152). `select` still refuses at once.
+
 ## [3.19.0] — 2026-12-22 (also covers 3.15.0 to 3.18.1)
 
 - DMK's scope governs every automatic writer (`scripts/dmk_scope.py`, docs/session-harvest.md).

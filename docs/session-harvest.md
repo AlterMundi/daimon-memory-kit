@@ -104,7 +104,7 @@ is never resolved against the consolidating process's working directory.
 
 **The writer is the bound runtime, called directly.** `routing.dmk.memoryctl`
 is the absolute path of the runtime's `scripts/memoryctl.py`. It runs as
-`python -B memoryctl.py add-text --create-only ...`, with `HMK_DB_PATH` and
+`python -B memoryctl.py add-text --once ...`, with `HMK_DB_PATH` and
 `HMK_AGENT_MEMORY_BASE` set to the binding's pool, whatever the environment
 names. As in the workspace wrapper since #142, every pool variable
 (`HMK_DB_PATH`, `HERMES_DB_PATH`, `HMK_AGENT_MEMORY_BASE`, `AGENT_MEMORY_BASE`,
@@ -114,11 +114,30 @@ receiving its environment and can redirect the write. `routing.dmk.command`
 is therefore not accepted, even beside a valid `memoryctl`, and a missing, relative or misnamed runtime holds
 the item.
 
-**A retry after a lost checkpoint** is acknowledged only when the record under
-the item's title has the writer-normalized text and exactly the provenance the
-item supplied: every field, `reported_at` included, and no other field. An
-absent `source_instance` must be absent there too. Otherwise the item is held
-and never overwritten.
+**The title says what the memory is about.** It is what navigation and search
+show. A dmk item may carry its own `title` (short, in the language of the
+text); otherwise it is the text's first sentence, cut at a word near 90
+characters. A title dominated by technical words is replaced by the derived
+one. Session, request and date live in the record's provenance, not in the
+title. The title is fixed when the answer is accepted.
+
+**The identity is the source event `<request>#<item>`, not the title**
+(`source_event_id`). `memoryctl add-text --once` decides inside its own write
+transaction, by an exact lookup of that event as the record carries it now or as
+its first revision carried it (an update may have changed it since). None: the record is created
+(titles may repeat). One whose first revision (the write itself, from its
+history when it was corrected since) has the same shelf, text and provenance:
+acknowledged, whatever later corrections changed in its title or content. One
+that differs, or more than one: held for the owner, never overwritten.
+`--create-only` keeps its meaning (one record per title) for its other
+callers. Every value is passed as `--option=value`, so a title that starts
+with `-` is a title. The effect reports the title really stored.
+
+Control characters are removed when the answer is accepted. A write that fails
+(to start or to run) for one item holds that item, reported and still pending,
+and the other items go on. An answer accepted before titles existed (no
+`title` in its items) consolidates with a derived title; a record it already
+wrote under its earlier title is that item's write and is acknowledged.
 
 ## Flow
 

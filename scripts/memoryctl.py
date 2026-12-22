@@ -921,6 +921,65 @@ def create_text(shelf_name, title, raw, **fields):
             "embed_disabled": row["embed_disabled"], "embed_disable_reason": row["embed_disable_reason"]}
 
 
+def create_once(shelf_name, title, raw, *, metadata, **fields):
+    """Write a record once per source event, with a receipt; titles may repeat.
+
+    One `BEGIN IMMEDIATE` transaction looks up, exactly, the records whose metadata carries this
+    `source_event_id`, now or in its first revision. None: the record is created (another record's title is no obstacle). One,
+    whose first revision (the write itself, from its history when it was corrected since) has
+    this shelf, text and metadata: acknowledged, whatever later revisions changed; the receipt
+    names its current title and revision. One that differs, or more than one: a native record
+    conflict, and nothing changes. The title is not part of the identity."""
+    for key in ('_con', 'create_only', 'expected_revision', 'replace', 'preserve_text'):
+        if key in fields:
+            raise ValueError(f"create_once does not take {key}")
+    source_meta = native_records.metadata(metadata)
+    event = source_meta.get('source_event_id')
+    if not event:
+        raise ValueError("create_once needs a source_event_id")
+    init_db()
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        # The event as the record carries it now, or as its first revision carried it (an
+        # update may have changed or removed it since): either way it is that record.
+        rows = con.execute(
+            "SELECT c.*, s.name AS shelf FROM chapters c JOIN books b ON b.id=c.book_id "
+            "JOIN shelves s ON s.id=b.shelf_id WHERE json_extract(CASE WHEN json_valid(c.source_metadata_json) "
+            "THEN c.source_metadata_json ELSE '{}' END, '$.source_event_id')=? OR c.record_uid IN ("
+            "SELECT record_uid FROM chapter_revisions WHERE revision=1 AND json_extract(CASE WHEN "
+            "json_valid(snapshot_json) AND json_valid(json_extract(snapshot_json, '$.source_metadata_json')) "
+            "THEN json_extract(snapshot_json, '$.source_metadata_json') ELSE '{}' END, '$.source_event_id')=?)",
+            (event, event)).fetchall()
+        if len(rows) > 1:
+            raise SystemExit(f"native record conflict: {len(rows)} records carry this source event; existing records preserved")
+        if rows:
+            current = rows[0]
+            first = dict(current)
+            if current['revision'] != 1:
+                archived = con.execute("SELECT snapshot_json FROM chapter_revisions WHERE record_uid=? AND revision=1",
+                                       (current['record_uid'],)).fetchone()
+                first = json.loads(archived[0]) if archived else None
+            try:
+                same = first is not None and (first['shelf'] == shelf_name and first['raw'] == normalize_text(raw)
+                                              and json.loads(first['source_metadata_json'] or '{}') == source_meta)
+            except (KeyError, TypeError, ValueError):
+                same = False
+            if not same:
+                raise SystemExit("native record conflict: the record of this source event was written differently; "
+                                 "existing record preserved")
+            chapter_id, created = current['id'], False
+        else:
+            chapter_id = add_text(shelf_name, title, raw, metadata=metadata, replace=False, _con=con, **fields)
+            created = True
+        row = con.execute("SELECT id, record_uid, revision, title FROM chapters WHERE id=?", (chapter_id,)).fetchone()
+        con.commit()
+    finally:
+        con.close()
+    return {"chapter_id": row["id"], "record_uid": row["record_uid"], "revision": row["revision"],
+            "shelf": shelf_name, "title": row["title"], "created": created}
+
+
 def add_file(path, shelf_name, title=None, tags=None, importance=0.5, replace=True):
     p = Path(path)
 
@@ -2943,6 +3002,9 @@ def main():
     add_mode.add_argument("--if-revision", type=int)
     add_mode.add_argument("--create-only", action="store_true",
                           help="create only if the shelf has no record of this title; a present one is a conflict")
+    add_mode.add_argument("--once", action="store_true",
+                          help="write once per --metadata-json source_event_id: create, acknowledge the "
+                               "same first write, or refuse a different one; titles may repeat")
 
     p_add_file = sub.add_parser("add-file")
     p_add_file.add_argument("--shelf", required=True, choices=sorted(DEFAULT_SHELVES))
@@ -3076,6 +3138,14 @@ def main():
         print(json.dumps(stats(), indent=2))
     elif args.command == "embed-config":
         print(json.dumps(embeddings_capabilities(), indent=2, ensure_ascii=False))
+    elif args.command == "add-text" and args.once:
+        receipt = create_once(
+            args.shelf, args.title, args.raw,
+            metadata=json.loads(args.metadata_json) if args.metadata_json else None,
+            tags=parse_tags(args.tags), importance=args.importance,
+            engram_type=args.type, event_ts=args.event_ts, actor=args.actor, summary=args.summary,
+        )
+        print(json.dumps({"ok": True, **receipt}, indent=2, ensure_ascii=False))
     elif args.command == "add-text" and args.create_only:
         receipt = create_text(
             args.shelf, args.title, args.raw,
