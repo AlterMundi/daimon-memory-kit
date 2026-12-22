@@ -10,22 +10,61 @@ What it leaves untouched: the capture worker, sleep triage, memory ownership,
 existing records and every other being's sessions. It adds no model call of its
 own; the only model work is the answer each conversation gives in its own turn.
 
-## In v3.14.0: dry run only
+## On the core ingress `harvest` path
 
-This release ships the inventory and the plan, not the ingest. Under the
-arbiter's split of #138 the harvest is **dry-run only, in code**:
+The harvest asks and reads back new-core Topics (conversations) only. Under
+the arbiter's conditions on the split of #138:
 
-- `plan` refuses a `live` profile;
-- `requests`, `ingest` and `consolidate --apply` are refused (exit 3) before anything is read or
-  written.
+- **Ask.** `session_harvest.py ingress --request-id ID` prints, for a pending
+  request, the conversation, the dedup key `harvest:<ID>` and the payload
+  `{module: "harvest", dedup, text}`. The being's sleep component admits it at
+  the core ingress (DaimonApp #1878), so the core writes an original authored
+  by module `harvest`, routine, with an internal return. It runs as its own
+  turn, and nothing is published to a person.
+- **Collect.** `session_harvest.py collect --request-id ID` reads that
+  Topic's `core.sqlite` read-only. The question is the one original with that
+  dedup key, authored by module `harvest`, routine, internal. **Every turn
+  linked to it is counted.** While any is unfinished, or none exists yet, the
+  answer is `pending`. It is accepted only when exactly one turn completed, in
+  the request's own conversation. That turn must carry only that original
+  (**exclusive coverage**), and its deliveries must be internal and cover only
+  that original. Anything else is `held`: nothing is recorded and the request
+  stays pending for the owner. The answering harness is read from that turn's
+  session in the core record and nowhere else. Evidence keeps `turn:<id>`.
+- **Text only.** `ingest --answer-file` still accepts a text answer, but text
+  names no body. Such a record has no `source_instance`, and its evidence says
+  `body:unknown`. There is no `--answering-harness` option.
+- **Gateway Topics wait** (decided 2026-12-22). A live `plan` skips old-engine
+  (Gateway) sessions and records no pending request for them. `requests`, the
+  Gateway `session_request` path, is refused (exit 3). They are harvested once
+  they move to the new core.
+- A turn that only answered a harvest question is not new work for the next
+  plan.
 
-No profile key, flag or option turns them back on. `expire`, `status` and a dry
-`consolidate` (the effects of answers an earlier release recorded) still work,
-so pending questions from an earlier release can be reconciled. Harvest ingest
-returns in its own release, on the core ingress `harvest` routine path: it
-reads the answering harness from the core's record and calls the bound DMK
-runtime directly, never a workspace wrapper. The steps below describe the full
-flow as designed; steps 2 to 4 do not run in this release.
+`source_instance` follows one invariant, fixed when the answer is accepted:
+`<being>.<harness>@<host>`. The being is the owner labels registry's name for
+the destination binding's `being_ref`, the host is that binding's `body_ref`
+host, and the harness is the answering turn's harness. The registry is
+validated by daimon-matrix `labels.validate_registry`'s rules, mirrored:
+exactly `schema`, `beings` and `overrides` (`"overrides": {}` when there are
+none), valid refs and names, no shared name, well-formed overrides. A binding
+names a body, not an embodiment, so a registry with overrides derives no
+label. Either case holds the item (`attribution_hold`).
+
+**The writer is the bound runtime, called directly.** `routing.dmk.memoryctl`
+is the absolute path of the runtime's `scripts/memoryctl.py`. It runs as
+`python -B memoryctl.py add-text --create-only ...`, with `HMK_DB_PATH` and
+`HMK_AGENT_MEMORY_BASE` set to the binding's pool, whatever the environment
+names. A workspace wrapper (`scripts/dmk`) sources its own `.env` after
+receiving its environment and can redirect the write. `routing.dmk.command`
+is therefore not accepted, and a missing, relative or misnamed runtime holds
+the item.
+
+**A retry after a lost checkpoint** is acknowledged only when the record under
+the item's title has the writer-normalized text and exactly the provenance the
+item supplied: every field, `reported_at` included, and no other field. An
+absent `source_instance` must be absent there too. Otherwise the item is held
+and never overwritten.
 
 ## Flow
 
@@ -41,7 +80,8 @@ flow as designed; steps 2 to 4 do not run in this release.
    optional account-pool snapshot (`quota.status_file`, `remaining_fraction`)
    defers the whole night when below `min_remaining_fraction`. The plan and a
    human-readable night report are written under `state_dir/nights/YYYY-MM-DD/`.
-2. **Ask** (`session_harvest.py requests`). Prints one Gateway controller call
+2. **Ask.** For a new-core Topic: `ingress` (above). For a Gateway Topic
+   (`requests`, refused in live use since 2026-12-22, kept for reference): prints one Gateway controller call
    per planned session. The being's sleep conversation sends them with
    `session_request` in its own turn, so each question is attributed to that
    conversation. Before printing, each saved request is revalidated against
@@ -58,7 +98,7 @@ flow as designed; steps 2 to 4 do not run in this release.
      releases it only while the target conversation has no running turn and its
      provider has capacity. A harvest question never steers into running work.
      The `idle` hold condition is added in DaimonApp (see below).
-3. **Ingest** (`session_harvest.py ingest`). The answer must end with a closed
+3. **Ingest** (`session_harvest.py collect`, or a text-only `ingest`). The answer must end with a closed
    `<harvest>{...}</harvest>` block, or say "nothing new". Malformed answers
    are rejected before the cursor moves. Secret-like values (private keys,
    provider/API tokens, `token: ...`) are replaced and the item is held for the
@@ -114,7 +154,9 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
   "window": {"hold_hours": 6},
   "quota": {"status_file": "/private/account-pool/status.json", "min_remaining_fraction": 0.25},
   "routing": {
-    "dmk": {"command": ["/owner/workspace/scripts/dmk", "memoryctl.py"], "shelf": "library"},
+    "dmk": {"memoryctl": "/owner/dmk/runtime/vX/scripts/memoryctl.py", "shelf": "library",
+            "binding": "/owner/bindings/claude-dmk.json", "pool": "main",
+            "labels": "/owner/labels/registry.json"},
     "skills": {"repo": "AlterMundi/Skills", "outbox": "/private/state/session-harvest/skills-outbox"},
     "context": {"outbox": "/private/state/session-harvest/context-outbox"},
     "experiments": [{"name": "integradora-replicability", "log": "/owner/goals/experiment-log.md"}]

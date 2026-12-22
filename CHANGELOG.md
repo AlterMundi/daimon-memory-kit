@@ -44,6 +44,32 @@
   through its own path and the files that define it, for the daily signal. A
   selection that is not installed, a separate selector and an unresolvable
   path are never healthy ([releases](docs/releases.md)).
+- Session harvest ingest on the core ingress `harvest` path, under the
+  arbiter's conditions on the split of #138:
+  - `ingress` prints a pending request's core ingress item: conversation,
+    dedup `harvest:<request>`, and payload `{module: harvest, dedup, text}`
+    (DaimonApp #1878).
+  - `collect` reads the answer from the Topic's core record, read-only, and
+    counts every linked turn. It is pending while any turn is unfinished. It
+    accepts exactly one completed turn in the request's conversation that
+    carries only the harvest original (exclusive coverage: a mixed
+    harvest/alert answer is held), with internal deliveries covering only
+    that original.
+  - The harness comes only from that turn's session. `--answering-harness`
+    is gone; a text-only `ingest` names no body.
+- The dmk writer is the bound runtime's `memoryctl.py`, called directly
+  (`routing.dmk.memoryctl`), with the binding's pool in `HMK_DB_PATH` and
+  `HMK_AGENT_MEMORY_BASE`. `routing.dmk.command` (a workspace wrapper that
+  can source another pool's `.env`) is not accepted. A test proves this with
+  two real pools.
+- A retry after a lost checkpoint compares every supplied provenance field,
+  `reported_at` included, and requires that no other field is present.
+- The labels registry is validated by daimon-matrix `validate_registry`'s
+  rules (exactly `schema`, `beings`, `overrides`). A registry with overrides
+  derives no label.
+- A live `plan` asks no Gateway Topic (decided 2026-12-22: old-engine Topics
+  wait until they move). `requests` is refused (exit 3). A turn that only
+  answered a harvest question is not new work.
 
 ## [3.14.0] — 2026-12-22
 
