@@ -82,9 +82,23 @@
 - The labels registry is validated by daimon-matrix `validate_registry`'s
   rules (exactly `schema`, `beings`, `overrides`). A registry with overrides
   derives no label.
-- A live `plan` asks no Gateway Topic (decided 2026-12-22: old-engine Topics
-  wait until they move). `requests` is refused (exit 3). A turn that only
-  answered a harvest question is not new work.
+- The harvest no longer reads the Gateway (rumbo on #140). A question is
+  addressed with core data only: the entry is in the profile, the
+  conversation is the entry's own from its core record, and the engine flag
+  says `new`. The `gateway-sqlite` inventory, the effective-target receiver,
+  selectors, `destinations` (and `destinations.json`), title exclusions, the
+  sleep-topic title and the `requests` command are removed. The retired keys
+  (`destinations`, `exclude_titles`, `sleep_topic`, `exclude_session_ids`,
+  `selector`) are refused when the profile loads; exclusions name a
+  conversation key (`exclude_conversations`) or an entry (`exclude_entries`).
+  Old-engine Topics (decided 2026-12-22: they wait until they move) are no
+  longer listed in the night report. A turn that only answered a harvest
+  question is not new work.
+- One SQLite opener (`open_core_readonly`, a `Path.as_uri()` URI) reads core
+  and engine flag stores; transcript roots are `glob.escape`d and used
+  literally. `%`, `?`, `#`, `[...]` and spaces in a name are ordinary: tests
+  name each store, flag store, transcript root, entry, profile, binding and
+  registry `a%20b`, `a?b`, `a#b` and `a[1]b`, with the misread name beside it.
 
 ## [3.14.0] — 2026-12-22
 
