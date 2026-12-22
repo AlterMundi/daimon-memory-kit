@@ -906,7 +906,10 @@ def test_expired_request_without_renewal_counter_is_never_reused(core_profile):
 @pytest.mark.parametrize('spelling, thread', [
     ('t2', 2), ('T2', 2), ('t+2', 2), ('t002', 2), ('t-0', 0), ('t9223372036854775807', 2 ** 63 - 1),
     ('t٢', None), ('t２', None), ('t 2', None), ('t2 ', None), ('t1_0', None), ('t', None), ('t+', None),
-    ('t9223372036854775808', None), ('2', None), ('general', None)])
+    ('t9223372036854775808', None), ('2', None), ('general', None),
+    # Review round 5: leading zeroes past Python's int() digit limit are still topic 2.
+    ('t' + '0' * 4500 + '2', 2), ('t-' + '0' * 4500 + '9223372036854775808', -2 ** 63),
+    ('t' + '1' * 4500, None)])
 def test_thread_selectors_parse_with_the_receivers_ascii_i64_grammar(spelling, thread):
     assert harvest.thread_selector(spelling) == thread
 

@@ -374,7 +374,11 @@ def parse_i64(text):
     """
     if not re.fullmatch(r'[+-]?[0-9]+', text, re.ASCII):
         return None
-    value = int(text)
+    sign = -1 if text[0] == '-' else 1
+    digits = text.lstrip('+-').lstrip('0') or '0'
+    if len(digits) > 19:  # beyond i64; also keeps int() under Python's digit limit
+        return None
+    value = sign * int(digits)
     return value if -2 ** 63 <= value < 2 ** 63 else None
 
 

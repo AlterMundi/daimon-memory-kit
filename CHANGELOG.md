@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## [3.14.0] — 2026-12-22
+
+- Session harvest: a numeric topic override with thousands of leading zeroes
+  (`t000…2`) no longer raises Python's integer-digit `ValueError`; sign and
+  redundant zeroes are removed and significant digits bounded before
+  conversion. `docs/session-harvest.md` distinguishes a withheld `dry-run`
+  replan from a live pending request (review round 5 on #137).
 - Session harvest: a `core-entries` inventory source reads the owner's
   new-core conversations (`entry.json`, `core.sqlite` opened read-only or
   immutable, and the adapter's native Claude, Codex or Antigravity

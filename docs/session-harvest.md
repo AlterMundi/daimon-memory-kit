@@ -210,7 +210,13 @@ any, may be asked for each conversation. The same decision is repeated when
    is generated, so an enrollment added later cannot redirect a question. A
    saved plan whose selector is not the session's current canonical selector
    (for example a plan written by an earlier version with a name selector) is
-   withheld: run `plan` again.
+   withheld: run `plan` again. A withheld plan from `dry-run` recorded no
+   pending request, so a new plan may ask at once. One from `live` did: its
+   request ID stays the session's pending request, and a new plan skips the
+   session as already asked. Keep that plan, reconcile the pending question
+   first (ingest its answer, or `expire` it once it is known not to have been
+   sent or no answer is expected), and only then plan again. A withheld
+   regeneration is never evidence that the question was not sent.
    Without `destinations` only the earlier Gateway-only behaviour remains: a
    Gateway topic is addressed by its title (two topics with one title are
    held), and no core conversation is asked.
