@@ -44,6 +44,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -57,8 +58,20 @@ PLAN_SCHEMA = 'dmk.session-harvest-plan/v1'
 ANSWER_SCHEMA = 'dmk.session-harvest-answer/v1'
 CURSOR_SCHEMA = 'dmk.session-harvest-cursors/v1'
 NAMESPACE = uuid.UUID('6f1d7c3e-4a52-5b8e-9a51-2c1e0e6d9b7a')
-KINDS = ('practice', 'operational', 'people', 'mistake')
-DESTINATIONS = ('dmk', 'skill_change', 'new_skill', 'context', 'experiment')
+DMK_KINDS = ('milestone', 'first_idea', 'people', 'lesson', 'experience')
+KINDS = DMK_KINDS + ('project',)
+# Answers to questions asked before the boundary: operational knowledge is project-specific.
+LEGACY_KINDS = {'practice': 'lesson', 'mistake': 'lesson', 'operational': 'project'}
+DESTINATIONS = ('dmk', 'project', 'skill_change', 'new_skill', 'context', 'experiment')
+ENGRAM_TYPES = {'milestone': 'episodic', 'experience': 'episodic', 'first_idea': 'semantic', 'people': 'semantic',
+                'lesson': 'procedural'}
+# The DMK boundary's deterministic guards (docs/session-harvest.md, "What goes to DMK").
+TECHNICAL_RATIO = 0.3     # held from DMK when at least this share of the words are technical...
+TECHNICAL_MIN = 2         # ...and at least this many (a single path or PR number never holds a lesson)
+# The report's "possible duplicate" note. A note only: it never changes what is written.
+POSSIBLE_DUPLICATE_JACCARD = 0.6   # a pool record sharing this share of content words is named
+POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
+POSSIBLE_DUPLICATE_SEARCH_LIMIT = 10
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
 INVENTORY_KINDS = ('core-entries',)
@@ -70,17 +83,33 @@ HOW_TO_NAME = ('name each harvested Topic as an entry + conversation pair in inv
                f'for example {PAIR_EXAMPLE}; to stop harvesting a Topic, remove its pair')
 
 QUESTIONNAIRE = """[{being} sleep harvest, low priority; answer when convenient, it never needs to interrupt work]
-What did you learn in this conversation since {since} that should become tribal knowledge?
-Answer only from what actually happened here; say "nothing new" if that is the case.
-1. Practices that worked (how we do things well).
-2. Operational knowledge and traps (commands, routes, states that misled).
-3. People and context that are not yet in memory.
-4. Mistakes and how they were fixed.
-5. For each item, where it should live: dmk (durable memory), skill_change (name the shared skill),
-   new_skill, context (role contract or AGENTS), or experiment (name it).
+What from this conversation since {since} is worth keeping? Answer only from what actually happened
+here; say "nothing new" if that is the case.
+Durable memory (dmk) keeps only what shapes {being}'s experience as a whole, across projects:
+- milestone: an important project milestone or achievement worth celebrating;
+- first_idea: an idea appearing for the first time, with its full context (where it appeared, who was
+  there, what it connects to) in "context";
+- people: people and relationships linked to this work, present or absent when they matter;
+- lesson: a lesson that generalizes beyond this project;
+- experience: a lived experience or a place that matters.
+Test each dmk item: does this shape {being}'s experience as a whole, or is it a milestone or first idea
+worth remembering across projects? If not, it is not dmk. Say in "why_durable", in one line, why it
+lasts.
+Before giving a dmk item, check memory with dmk_recall. If memory already holds it, leave it out. If the
+item adds to a record, name that record's UID in "already_in". If it corrects an earlier belief, say
+what it corrects (and the record's UID when there is one) in "corrects"; a correction is always kept.
+Project decisions, state, commands, routes, paths and traps are never dmk: give them kind "project" and
+destination "project", and this conversation keeps them in its own project record.
+Other destinations: skill_change (name the shared skill), new_skill, context (role contract or AGENTS),
+experiment (name it).
+Then, in this same turn and with your own tools, bring your project's own record up to date wherever
+the project keeps its state (repository docs, goal record, cockpit, your own notes) with the project
+decisions, state and traps from this period, the project items included. List what you updated in
+"project_updates", naming in "items" the numbers (1, 2, ...) of the project items each update files,
+or give "project_updates":"nothing to update". This harvest never writes project files itself.
 Do not include secrets, tokens, private keys or credentials.
 End with one block, exactly:
-<harvest>{{"items":[{{"kind":"practice|operational|people|mistake","text":"...","destination":"dmk|skill_change|new_skill|context|experiment","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects"}}]}}</harvest>"""
+<harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
 
 SECRET_PATTERNS = [
     re.compile(p) for p in (
@@ -848,18 +877,21 @@ def parse_answer(raw):
         if not isinstance(item, dict):
             raise ValueError('harvest item must be an object')
         kind, destination, text = item.get('kind'), item.get('destination'), item.get('text')
+        kind = LEGACY_KINDS.get(kind, kind)
         if kind not in KINDS or destination not in DESTINATIONS:
             raise ValueError('harvest item has an unsupported kind or destination')
+        if kind == 'project' and destination == 'dmk':
+            destination = 'project'  # project-specific knowledge never routes to DMK
         if not isinstance(text, str) or not text.strip():
             raise ValueError('harvest item needs text')
         entry = dict(kind=kind, destination=destination, text=text.strip()[:MAX_ITEM_CHARS])
-        for optional in ('target', 'corrects'):
+        for optional in ('target', 'corrects', 'why_durable', 'context', 'already_in'):
             if isinstance(item.get(optional), str) and item[optional].strip():
                 entry[optional] = item[optional].strip()[:MAX_ITEM_CHARS]
         if destination in {'skill_change', 'experiment'} and 'target' not in entry:
             raise ValueError(f'{destination} item needs a target')
         flagged = False
-        for field in ('text', 'target', 'corrects'):
+        for field in ('text', 'target', 'corrects', 'why_durable', 'context', 'already_in'):
             if field in entry:
                 entry[field], hit = scrub(entry[field])
                 flagged = flagged or hit
@@ -867,6 +899,47 @@ def parse_answer(raw):
             entry['secret_withheld'] = True
         clean.append(entry)
     return clean
+
+
+MAX_PROJECT_UPDATES = 24
+
+
+def parse_project_updates(raw):
+    """The answer's `project_updates`, verbatim (secret-like values withheld, lengths capped):
+    a list of {where, what, items?}; [] for "nothing to update"; None when the answer gives none.
+    Raises ValueError when it is malformed; acceptance then treats it as absent and records why.
+    The answering Topic updated its own project record; nothing here writes project files."""
+    match = re.search(r'<harvest>(.*?)</harvest>', raw, re.S)
+    value = json.loads(match.group(1)) if match else {}
+    updates = value.get('project_updates') if isinstance(value, dict) else None
+    if updates is None:
+        return None
+    if isinstance(updates, str) and re.fullmatch(r'(?i)\s*nothing to update\.?\s*', updates):
+        return []
+    if not isinstance(updates, list) or len(updates) > MAX_PROJECT_UPDATES:
+        raise ValueError(f'project_updates needs 0..{MAX_PROJECT_UPDATES} entries or "nothing to update"')
+    clean = []
+    for update in updates:
+        if not isinstance(update, dict) or not all(isinstance(update.get(f), str) and update[f].strip()
+                                                   for f in ('where', 'what')):
+            raise ValueError('each project update needs "where" and "what"')
+        entry = {f: scrub(update[f][:MAX_ITEM_CHARS])[0] for f in ('where', 'what')}
+        items = update.get('items')
+        if items is not None:
+            if not isinstance(items, list) or not all(isinstance(n, int) and not isinstance(n, bool) for n in items):
+                raise ValueError('project update "items" must list item numbers')
+            entry['items'] = items
+        clean.append(entry)
+    return clean
+
+
+def unfiled_project_items(answer):
+    """The 1-based numbers of the answer's effective project items (destination `project`, or a
+    `dmk` item the boundary routes to a project note) that no project update names."""
+    filed = {n for update in answer.get('project_updates') or [] for n in update.get('items', [])}
+    return [i + 1 for i, item in enumerate(answer.get('items', []))
+            if (item.get('destination') == 'project' or (item.get('destination') == 'dmk' and dmk_scope_hold(item)))
+            and i + 1 not in filed]
 
 
 def ingest(profile, request, raw_answer, *, now=None):
@@ -894,6 +967,10 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
         raise ValueError('unknown or already answered harvest request')
     key, entry, pending = owner
     items = parse_answer(raw_answer)
+    try:
+        updates, malformed = parse_project_updates(raw_answer), None
+    except ValueError as error:  # treated as absent: the items still go through, the report says why
+        updates, malformed = None, str(error)
     harness = harness if isinstance(harness, str) and HARNESS_NAME.fullmatch(harness) else None
     try:
         owner, unattributable = pool_owner(profile), None
@@ -916,6 +993,10 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
                   source_instance=body_label(owner, harness),
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
                   consolidated=[])
+    if updates is not None:
+        record['project_updates'] = updates
+    if malformed:
+        record['project_updates_malformed'] = malformed
     if unattributable:
         record['attribution_hold'] = unattributable
     if answered_by:
@@ -1305,7 +1386,9 @@ def native_metadata(answer, item, index):
                                             f"harvested:{answer['answered_at'][:10]}", f"kind:{item['kind']}",
                                             f"body:{answer.get('harness') or 'unknown'}",
                                             f"range-body:{answer.get('range_harness') or 'unknown'}")]
-                + ([f"turn:{answer['answered_by']['turn']}"[:512]] if answer.get('answered_by') else []))
+                + ([f"turn:{answer['answered_by']['turn']}"[:512]] if answer.get('answered_by') else [])
+                + ([f"why_durable:{item['why_durable']}"[:512]] if item.get('why_durable') else [])
+                + ([f"already_in:{item['already_in']}"[:512]] if item.get('already_in') else []))
     if answer.get('source_instance'):
         meta['source_instance'] = answer['source_instance']
     return meta
@@ -1318,12 +1401,19 @@ def route(profile, answer, item, index):
     provenance = dict(source='session-harvest', being=answer['being'], session_id=answer['session_id'],
                       request_id=answer['request_id'], through_at=answer['through_at'],
                       harvested_on=stamp, kind=item['kind'])
-    if item.get('corrects'):
-        provenance['corrects'] = item['corrects']
+    for field in ('corrects', 'already_in'):
+        if item.get(field):
+            provenance[field] = item[field]
     destination = item['destination']
     if item.get('secret_withheld'):
         return dict(destination=destination, action='hold',
                     reason='a secret-like value was withheld; the owner reviews this item')
+    if destination == 'dmk':
+        held = dmk_scope_hold(item)
+        if held:  # outside the DMK boundary: kept for the Topic's own record, never written to DMK
+            return project_note(profile, answer, item, index, stamp, held)
+    if destination == 'project':
+        return project_note(profile, answer, item, index, stamp, None)
     if destination == 'dmk' and not (answer.get('pool') or {}).get('database'):
         return dict(destination='dmk', action='hold',
                     reason='attribution: ' + (answer.get('attribution_hold') or
@@ -1345,17 +1435,20 @@ def route(profile, answer, item, index):
             return dict(destination='dmk', action='hold', reason=unbound)
         title = (f"{item['kind'].capitalize()} from session {answer['session_id']} ({stamp}) "
                  f"· request {answer['request_id']} #{index + 1}")
-        raw = item['text'] + (f"\n\nCorrects: {item['corrects']}" if item.get('corrects') else '')
+        raw = item['text'] + (f"\n\nContext: {item['context']}" if item.get('context') else '') \
+            + (f"\n\nCorrects: {item['corrects']}" if item.get('corrects') else '') \
+            + (f"\n\nAlready in: {item['already_in']}" if item.get('already_in') else '')
         tags = ['session-harvest', item['kind']] + (['correction'] if item.get('corrects') else [])
         argv = command + [
             'add-text', '--create-only', '--shelf', dmk.get('shelf', 'library'), '--title', title, '--raw', raw,
             '--tags', ','.join(tags),
-            '--type', 'procedural' if item['kind'] in {'practice', 'operational'} else 'semantic',
+            '--type', ENGRAM_TYPES.get(item['kind'], 'semantic'),
             '--metadata-json', json.dumps(native_metadata(answer, item, index), sort_keys=True)]
         return dict(destination='dmk', action='add-text', argv=argv, title=title, raw=raw,
                     database=answer['pool']['database'], metadata=native_metadata(answer, item, index),
                     shelf=dmk.get('shelf', 'library'), command=command,
-                    event_id=item_event_id(answer, index))
+                    event_id=item_event_id(answer, index), text=item['text'],
+                    declared=bool(item.get('corrects') or item.get('already_in')))
     if destination in {'skill_change', 'new_skill'}:
         skills = routing.get('skills', {})
         name = item.get('target') or 'new-skill'
@@ -1382,6 +1475,116 @@ def one_line(text):
     """A reversible single-line form of a field for keyed line logs: backslash, CR and LF are
     escaped, so a keyed entry is always exactly one line and a replay compares it whole."""
     return text.replace('\\', '\\\\').replace('\r', '\\r').replace('\n', '\\n')
+
+
+TECHNICAL = re.compile(
+    r"""^(?:[~.]?/\S*/\S*|/\S+|\S+/\S+/\S*        # paths with two segments, or absolute
+        |https?://\S+                              # URLs
+        |\#\d+|(?:PR|pr|issue)\#?\d+              # PR and issue numbers
+        |[0-9a-f]{7,40}                             # hashes (checked below to mix digits and letters)
+        |--?[a-z][\w-]*(?:=\S*)?                    # command flags
+        |\w+=\S+                                    # assignments
+        |[\w.-]+\.(?:py|rs|sh|js|ts|json|toml|ya?ml|md|sqlite|db|service|timer|conf)  # file names
+        |`[^`]+`)$""", re.X)
+
+
+def technical_words(text):
+    """(technical words, words): paths, URLs, PR/issue numbers, hashes, flags, assignments, file
+    names and code spans, counted per whitespace-separated word (punctuation trimmed)."""
+    words = [w.strip('.,;:()[]{}"\'') for w in re.findall(r'`[^`]+`|\S+', text)]
+    words = [w for w in words if w]
+    count = 0
+    for word in words:
+        if TECHNICAL.match(word) and not (re.fullmatch(r'[0-9a-f]{7,40}', word)
+                                           and not (re.search(r'\d', word) and re.search(r'[a-f]', word))):
+            count += 1
+    return count, len(words)
+
+
+WRITTEN_FIELDS = ('text', 'context', 'corrects', 'why_durable')  # free text a dmk record stores
+RECORD_UID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')  # already_in: a UID only
+
+
+def dmk_scope_hold(item):
+    """Why a dmk item is outside the DMK boundary, or None. Deterministic and conservative:
+    a kind outside DMK_KINDS, no why_durable, a first_idea without context, or any field that
+    reaches the pool (WRITTEN_FIELDS) dominated by technical words (at least TECHNICAL_MIN and
+    TECHNICAL_RATIO of that field's words)."""
+    if item['kind'] not in DMK_KINDS:
+        return f"kind {item['kind']} is project-specific"
+    if not (item.get('why_durable') or '').strip():
+        return 'no why_durable: nothing says why it lasts beyond this project'
+    if item['kind'] == 'first_idea' and not (item.get('context') or '').strip():
+        return 'a first_idea needs its context (where it appeared, who was there, what it connects to)'
+    if item.get('already_in') and not RECORD_UID.fullmatch(item['already_in']):
+        return 'already_in must be a record UID'
+    for field in WRITTEN_FIELDS:
+        technical, words = technical_words(item.get(field) or '')
+        if technical >= TECHNICAL_MIN and technical >= TECHNICAL_RATIO * words:
+            return f'{field} is dominated by paths, commands, references or hashes ({technical} of {words} words)'
+    return None
+
+
+def project_note(profile, answer, item, index, stamp, held):
+    """The `project` destination: never DMK. The item, with every field it carried, is listed
+    under its Topic in the sleep's project notes (`<state_dir>/project-notes/<conversation>.md`,
+    shown in the night report), so the Topic keeps it whole in its own project record. The line
+    ends with its key `[harvest <request>#<item>]`: it is written once (perform)."""
+    topic = str(answer.get('destination') or core_conversation_of(answer.get('session_id')) or 'unknown')
+    log = Path(profile['state_dir']) / 'project-notes' / f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', topic)}.md"
+    extra = ''.join(f' · {field}: {one_line(item[field])}'
+                    for field in ('context', 'corrects', 'why_durable', 'already_in') if item.get(field))
+    key = f"[harvest {answer['request_id']}#{index + 1}]"
+    entry = (f"- {stamp} · {item['kind']} · {one_line(item['text'])}{extra}"
+             + (f' · held from DMK: {held}' if held else '') + f' {key}\n')
+    effect = dict(destination='project', action='project-note', topic=topic, log=str(log), entry=entry, key=key)
+    if held:
+        effect['held_from_dmk'] = held
+    return effect
+
+
+def content_words(text):
+    words = re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', text).casefold())
+    return {w for w in words if len(w) >= 3 and w not in STOP_WORDS}
+
+
+STOP_WORDS = set('the and for that this with from was were are have has had but not you our its into when what who '
+                 'how why which their there them they then than also been being will would could should about '
+                 'los las una uno del para por con que como cuando donde pero sus fue era son esta este esto'.split())
+
+
+def possible_duplicate(effect, runner):
+    """A pool record that may already say this item, for the report only, or None: a lexical
+    search by the item's key terms on its shelf, then a content-word Jaccard of at least
+    POSSIBLE_DUPLICATE_JACCARD against the record's first paragraph (equality for texts under
+    POSSIBLE_DUPLICATE_MIN_WORDS words). The item's own earlier write (same source_event_id) is
+    skipped. The answering Topic judges redundancy (`already_in`, `corrects`); this never
+    changes what is written."""
+    mine = content_words(effect['text'])
+    terms = sorted(mine, key=lambda w: (-len(w), w))[:12]
+    if not terms:
+        return None
+    done = runner(effect['command'] + ['search', '--query', ' '.join(terms), '--shelf', effect['shelf'],
+                                       '--limit', str(POSSIBLE_DUPLICATE_SEARCH_LIMIT)],
+                  check=True, capture_output=True, text=True, env=pool_env(effect))
+    rows = json.loads(done.stdout)
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            meta = json.loads(row.get('source_metadata_json') or '{}')
+        except ValueError:
+            meta = {}
+        if isinstance(meta, dict) and meta.get('source_event_id') == effect['event_id']:
+            continue
+        theirs = content_words((row.get('raw') or '').split('\n\n')[0])
+        if len(mine) < POSSIBLE_DUPLICATE_MIN_WORDS or len(theirs) < POSSIBLE_DUPLICATE_MIN_WORDS:
+            similar = mine == theirs
+        else:
+            similar = len(mine & theirs) / len(mine | theirs) >= POSSIBLE_DUPLICATE_JACCARD
+        if similar:
+            return row.get('record_uid')
+    return None
 
 
 def slug(text):
@@ -1457,6 +1660,15 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
+                if effect['action'] == 'add-text' and not effect['declared']:
+                    try:  # a note for the report; whatever it finds, the item is written as given
+                        uid = possible_duplicate(effect, runner)
+                    except Exception as error:  # noqa: BLE001 - the note is optional
+                        effect['possible_duplicate_check'] = f'could not run: {error}'
+                    else:
+                        if uid:
+                            effect.update(possible_duplicate=uid, note=f'possible duplicate of {uid}')
+                # Last, after the search: STOP or the human's return holds the effect, never written.
                 halted = before_effect(effect) if before_effect else None
                 if halted:
                     effect.update(action='hold', reason=f'halted before the effect: {halted}', halted=True)
@@ -1547,6 +1759,18 @@ def perform(effect, runner):
             return
         with open(log, 'a', encoding='utf-8') as handle:
             handle.write(effect['entry'])
+    elif action == 'project-note':  # create-only, keyed [harvest <request>#<item>]
+        target = Path(effect['log'])
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lines = target.read_text(encoding='utf-8').splitlines(keepends=True) if target.exists() else []
+        mine = [line for line in lines if line.rstrip('\n').endswith(effect['key'])]
+        if mine:  # a retry after a lost checkpoint: acknowledged only if it is exactly this item's line
+            if mine != [effect['entry']]:
+                raise DivergentRecord(f"the project notes hold a different line for {effect['key']}; "
+                                      'nothing was written or acknowledged')
+            return
+        with open(target, 'a', encoding='utf-8') as handle:
+            handle.write(effect['entry'])
     else:
         raise ValueError(f'unsupported effect {action}')
 
@@ -1608,6 +1832,32 @@ def night_report(result, profile):
                                        for name, s in result['sources'].items()] + ['']
     if result.get('notes'):
         lines += ['## Notes', ''] + [f'- {note}' for note in result['notes']] + ['']
+    notes_dir = Path(profile['state_dir']) / 'project-notes'
+    topics = sorted(notes_dir.glob('*.md')) if notes_dir.exists() else []
+    if topics:  # the `project` destination: each Topic keeps these in its own project record
+        lines += ['## Project notes, by Topic (never DMK; for each Topic\'s own record)', '']
+        for topic in topics:
+            lines += [f'### {topic.stem}', '', topic.read_text().rstrip(), '']
+    answers_dir = Path(profile['state_dir']) / 'answers'
+    filed = []
+    for path in sorted(answers_dir.glob('*.json')) if answers_dir.exists() else []:
+        answer = json.loads(path.read_text())
+        unfiled = unfiled_project_items(answer)
+        if 'project_updates' not in answer and 'project_updates_malformed' not in answer and not unfiled:
+            continue
+        block = [f"### {answer.get('destination') or answer.get('session_id')} · request {answer['request_id'][:8]}", '']
+        updates = answer.get('project_updates')
+        if answer.get('project_updates_malformed'):
+            block.append(f"- project_updates malformed: {answer['project_updates_malformed']}")
+        if updates == []:
+            block.append('- nothing to update')
+        for update in updates or []:
+            block.append(f"- {update['where']}: {update['what']}"
+                         + (f" (items {', '.join(map(str, update['items']))})" if update.get('items') else ''))
+        block += [f"- project item not filed: #{n} {answer['items'][n - 1]['text']}" for n in unfiled]
+        filed += block + ['']
+    if filed:  # the Topic updated its own project record in the harvest turn; recorded verbatim
+        lines += ['## Project updates, by Topic (made by each Topic in its own record)', ''] + filed
     lines += ['## Questionnaire', '', '~~~text',
               QUESTIONNAIRE.format(being=result['being'], since='<last harvest>'), '~~~', '']
     return '\n'.join(lines)

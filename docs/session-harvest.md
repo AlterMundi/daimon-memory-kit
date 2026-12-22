@@ -164,22 +164,116 @@ and never overwritten.
 
 | Destination | Effect |
 |---|---|
-| `dmk` | A new record through the supported `memoryctl.py add-text` path, tagged `session-harvest`, with provenance metadata (being, session, request, delta end, harvest date). Never `--if-revision`: nothing is overwritten. An item that `corrects` an earlier belief becomes a new record tagged `correction`, so the original stays. |
+| `dmk` | Only inside the boundary in [What goes to DMK](#what-goes-to-dmk); anything else becomes a `project` note. A new record through the supported `memoryctl.py add-text` path, tagged `session-harvest`, with provenance metadata (being, session, request, delta end, harvest date, `why_durable`, `already_in`). Never `--if-revision`: nothing is overwritten. An item that `corrects` an earlier belief becomes a new record tagged `correction`, so the original stays. |
+| `project` | Never DMK. One line under its Topic in `<state_dir>/project-notes/<conversation>.md`, with every field the item carried (`context`, `corrects`, `why_durable`, `already_in`), listed in the night report, so the Topic keeps it in its own project record. Create-only: the line ends with its key `[harvest <request>#<item>]`, and every field is written on that one line (backslash, CR and LF escaped). A replay finds the identical keyed line and acknowledges it; a different line under the same key is held for the owner. |
 | `skill_change`, `new_skill` | A proposal file in the skills outbox, named after the target skill, for a pull request to AlterMundi/Skills. CompAII reviews and merges; the harvest never pushes. |
 | `context` | A proposal file (role contract, AGENTS context) for the owning repository. |
 | `experiment` | One dated line appended to the configured experiment log, only for experiments named in the profile. Unknown experiments are held. |
 
+## What goes to DMK
+
+This section is the single statement of the boundary. Other documents link here.
+
+The owner's decisions (2026-12-22):
+
+> "decisiones y lecciones puede contaminarse con muchas cosas específicas de
+> proyectos, eso no tiene que ir a DMK"
+
+> "Hitos importantes de proyectos, los festejables, los logros importantes,
+> ideas que aparecen por primera vez y su contexto completo y conexiones,
+> personas vinculadas, presentes, no presentes que tienen sentido. Pero tampoco
+> en ese sentido llenar de cosas redundantes. En DMK va lo transversal, lo que
+> afecta la experiencia como un todo."
+
+DMK keeps what is transversal: what shapes the being's experience as a whole,
+across projects. It has five kinds:
+
+| Kind | What it is |
+|---|---|
+| `milestone` | an important project milestone or achievement worth celebrating |
+| `first_idea` | an idea at its first appearance, with its full context (`context`: where it appeared, who was there, what it connects to) |
+| `people` | people and relationships linked to the work, present or absent when they matter |
+| `lesson` | a lesson that generalizes beyond the project |
+| `experience` | a lived experience or a place that matters |
+
+The answerer's test is: *does this shape the being's experience as a whole, or
+is it a milestone or first idea worth remembering across projects?* If not, it
+is not `dmk`. Project decisions, state, commands, routes, paths and traps are
+kind `project` and go to the `project` destination: the Topic keeps them in its
+own project record.
+
+Consolidation enforces the boundary deterministically and conservatively. An
+item that fails a guard is never written to DMK. Each guard is checked in order:
+
+1. **Kind.** A kind outside the five above becomes a `project` note. Answers to
+   older questions map `practice` and `mistake` to `lesson`, and `operational`
+   to `project`.
+2. **`why_durable`.** Every `dmk` item needs a one-line reason why it lasts. If
+   it is missing or blank, the item becomes a `project` note. A `first_idea`
+   also needs `context`.
+3. **Technical text.** Every field that reaches the pool is checked: `text`,
+   `context`, `corrects` and `why_durable`. Words are counted after splitting
+   on whitespace and trimming punctuation. These words count as technical:
+   - a path with two segments, or an absolute path;
+   - a URL;
+   - a PR or issue number (`#142`, `PR 12`);
+   - a hash (7 to 40 hex characters mixing digits and letters);
+   - a command flag, or a `key=value` pair;
+   - a file name with a code or config extension;
+   - a `code span`.
+
+   The item is held, becoming a `project` note with all its fields, when any
+   one field has at least `TECHNICAL_MIN` (2) technical words *and* at least
+   `TECHNICAL_RATIO` (30%) of its words technical. A single path or PR number
+   never holds a lesson.
+
+The script does not judge redundancy. The answering Topic does: the
+questionnaire asks it to check memory with `dmk_recall` first, to leave out
+what memory already holds, to name in `already_in` the record an item adds to,
+and to say in `corrects` what an item corrects. `already_in` must be a record
+UID; a `dmk` item whose `already_in` is anything else becomes a `project` note,
+so the material is kept outside DMK. No item is dropped or held for being
+similar to a record. A correction is always a new record tagged
+`correction`.
+
+For the owner's review, `consolidate --apply` adds a note to an item's output
+line, `possible duplicate of <UID>`, when a pool record looks close. The check
+is a lexical search on the item's shelf by up to 12 of its longest content
+words, then a content-word Jaccard of at least `POSSIBLE_DUPLICATE_JACCARD`
+(0.6) against the record's first paragraph (texts under
+`POSSIBLE_DUPLICATE_MIN_WORDS`, 5, content words must be equal). It is skipped
+for items that declare `corrects` or `already_in`, and a search that cannot run
+only says so in the line. The note never changes what is written.
+
+The thresholds are constants in `scripts/session_harvest.py`, with tests in
+`tests/test_dmk_scope.py`.
+
+## Project knowledge converges in the project's own record
+
+The owner's decision (2026-12-22): the harvest turn also brings the
+conversation's project context up to date, so the project's cold state
+converges. Project knowledge goes to the project's own record through that
+turn, never to DMK. In the same answer, the Topic updates that record with its
+own tools, wherever its project keeps state (repository docs, goal record,
+cockpit, its own notes), with the period's decisions, state and traps. It then
+lists what it updated in the block as `project_updates`, each with `where`,
+`what` and the numbers of the `project` items it files (`items`), or gives
+`"nothing to update"`. The script never writes project files. It keeps
+`project_updates` verbatim in the answer record (secret-like values withheld)
+and shows them in the night report, under "Project updates, by Topic". A
+`project` item that no update names, including a `dmk` item the boundary
+routed to a project note, is flagged there as `project item not filed`. A malformed `project_updates` never refuses the answer. It is treated
+as absent: the items still go through, the report says `project_updates
+malformed: <reason>`, and every `project` item is flagged as not filed.
+
 ## The questionnaire
 
-~~~text
-What did you learn in this conversation since <last harvest> that should become tribal knowledge?
-1. Practices that worked. 2. Operational knowledge and traps. 3. People and context not yet in memory.
-4. Mistakes and how they were fixed. 5. For each item, where it should live:
-dmk, skill_change (name the skill), new_skill, context (role contract or AGENTS), or experiment (name it).
-~~~
-
-The exact text, including the closed answer block, is `QUESTIONNAIRE` in
-`scripts/session_harvest.py`.
+The questionnaire states the boundary above to the answering conversation,
+with its kinds, the test and the `why_durable` and `context` fields. It asks
+the answerer to check `dmk_recall` and declare `already_in` or `corrects`. It
+also says that project knowledge is `project`, and asks the Topic to update its
+own project record in the same turn and list it in `project_updates`. The exact text, including the closed
+answer block, is `QUESTIONNAIRE` in `scripts/session_harvest.py`.
 
 ## Profile
 
