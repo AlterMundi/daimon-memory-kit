@@ -2,50 +2,259 @@
 # dmk — DaimonMemoryKit workspace entry point.
 # Usage: ./scripts/dmk <script-name.py> [args...]
 #        ./scripts/dmk memoryctl.py init
+#
+# Three things are fixed on entry and never reinterpreted:
+#   runtime    the scripts beside this launcher, wherever it was started from;
+#   workspace  HMK_WORKSPACE_ROOT, or the launcher's parent directory;
+#   pool       the caller's, or else the workspace .env's.
+# The workspace .env is read as data, one literal KEY=value per line. It is
+# never executed: nothing in it is expanded, it cannot reach this launcher's
+# own variables, and it cannot choose the interpreter or how it starts. Workspace and pool paths must be absolute. A path
+# that is relative, starts with "~", or carries a shell expression or an
+# unrendered template marker is refused with exit 2 instead of being
+# interpreted: the same words must never mean another place from another
+# directory.
 set -e
 
-# Resolve workspace root: prefer HMK_WORKSPACE_ROOT env; else parent of this
-# script's real location.
-if [ -z "${HMK_WORKSPACE_ROOT:-}" ]; then
-    SCRIPT_REAL="$(readlink -f "${BASH_SOURCE[0]}")"
-    HMK_WORKSPACE_ROOT="$(cd "$(dirname "$SCRIPT_REAL")/.." && pwd)"
-fi
-export HMK_WORKSPACE_ROOT
+# Runtime: resolved first, before any cd.
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 
-# Load .env from workspace root if present
-if [ -f "$HMK_WORKSPACE_ROOT/.env" ]; then
-    set -a
-    # shellcheck disable=SC1091
-    . "$HMK_WORKSPACE_ROOT/.env"
-    set +a
-fi
+refuse() {
+    echo "dmk: $1" >&2
+    exit 2
+}
 
-# Absolutize any relative HMK_* paths against workspace root.
-# Skip empty and already-absolute values.
-for var in HMK_BASE_DIR HMK_DB_PATH HMK_VAULT_DIR HMK_ENV_FILE \
-           HMK_HERMES_HOME HMK_AGENT_MEMORY_BASE HMK_SESSIONS_DIR \
-           HMK_DIALOGUE_HANDOFF_PATH; do
-    val="${!var:-}"
+DB_VARS="HMK_DB_PATH HERMES_DB_PATH"
+BASE_VARS="HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE"
+POOL_VARS="$DB_VARS $BASE_VARS HMK_VAULT_DIR"
+# Other workspace paths; these may be written relative to the workspace.
+SIDE_VARS="HMK_ENV_FILE HMK_HERMES_HOME HMK_SESSIONS_DIR HMK_DIALOGUE_HANDOFF_PATH"
+
+# A path value is taken as written or refused; it is never expanded.
+literal_path() {
+    local who="$1" var="$2" val="$3"
     case "$val" in
-        ""|/*) ;;
-        *) export "$var=$HMK_WORKSPACE_ROOT/${val#./}" ;;
+        "~"*|*'$'*|*'`'*|*'{{'*|*'}}'*|*"'"*|*'"'*)
+            refuse "$var from $who is not a literal path: $val" ;;
+    esac
+}
+
+# Interpreter: the caller's python3, fixed now, before the .env is read.
+PYTHON="$(command -v python3 || true)"
+case "$PYTHON" in
+    /*) ;;
+    *) refuse "no python3 on the caller's PATH" ;;
+esac
+
+# Workspace.
+WORKSPACE="${HMK_WORKSPACE_ROOT:-$(dirname "$SCRIPT_DIR")}"
+literal_path "the caller" HMK_WORKSPACE_ROOT "$WORKSPACE"
+case "$WORKSPACE" in
+    /*) ;;
+    *) refuse "HMK_WORKSPACE_ROOT must be an absolute path: $WORKSPACE" ;;
+esac
+[ -d "$WORKSPACE" ] || refuse "the workspace root is not a directory: $WORKSPACE"
+
+# The workspace .env, as data: two parallel lists, never shell variables.
+FILE_KEYS=()
+FILE_VALS=()
+FILE_BARE=()
+read_env_file() {
+    local line key val bare number=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        number=$((number + 1))
+        line="${line%$'\r'}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in
+            ""|"#"*) continue ;;
+        esac
+        if [[ ! "$line" =~ ^(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            refuse ".env line $number is not KEY=value"
+        fi
+        key="${BASH_REMATCH[2]}"
+        val="${BASH_REMATCH[3]}"
+        # The file configures the application, not the process that runs it.
+        case "$key" in
+            PATH|HOME|IFS|ENV|BASH_ENV|SHELL|CDPATH|LD_*|DYLD_*|PYTHON*)
+                refuse ".env line $number: $key cannot be set from the workspace .env" ;;
+        esac
+        bare=1
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
+            *" $key "*)
+                # A path: bare, or in single quotes, which are literal. It is
+                # checked where it is used, so a pool the file names does not
+                # matter to a caller that named its own.
+                if [[ "$val" =~ ^\'([^\']*)\'$ ]]; then
+                    val="${BASH_REMATCH[1]}"
+                    bare=0
+                fi ;;
+            *)
+                # Any other setting: one pair of matching quotes is removed,
+                # and the rest is passed on exactly as written.
+                if [[ "$val" =~ ^\'(.*)\'$ ]] || [[ "$val" =~ ^\"(.*)\"$ ]]; then
+                    val="${BASH_REMATCH[1]}"
+                fi ;;
+        esac
+        FILE_KEYS+=("$key")
+        FILE_VALS+=("$val")
+        FILE_BARE+=("$bare")
+    done < "$1"
+}
+if [ -f "$WORKSPACE/.env" ]; then
+    read_env_file "$WORKSPACE/.env"
+fi
+
+# The value a source gives a variable: the caller's environment, or the file.
+value_of() {
+    local source="$1" var="$2" index
+    VALUE=""
+    BARE=0
+    if [ "$source" = caller ]; then
+        VALUE="${!var:-}"
+        return
+    fi
+    for index in "${!FILE_KEYS[@]}"; do
+        # The last assignment in the file wins, as it would in any reader.
+        if [ "${FILE_KEYS[$index]}" = "$var" ]; then
+            VALUE="${FILE_VALS[$index]}"
+            BARE="${FILE_BARE[$index]}"
+        fi
+    done
+    # An unquoted path with a blank or a "#" may be a path or a path and a
+    # comment. It is not guessed: write it in single quotes, or without them.
+    case "$BARE$VALUE" in
+        1*[[:space:]]*|1*"#"*)
+            refuse "$var in the workspace .env is ambiguous; put the path in single quotes: $VALUE" ;;
+    esac
+}
+
+# One pool from one source: sets POOL_DB, POOL_BASE and POOL_VAULT, all empty
+# when that source names no pool.
+resolve_pool() {
+    local source="$1" who="$2" var val
+    POOL_DB=""
+    POOL_BASE=""
+    POOL_VAULT=""
+    for var in $POOL_VARS; do
+        value_of "$source" "$var"
+        val="$VALUE"
+        [ -n "$val" ] || continue
+        literal_path "$who" "$var" "$val"
+        case "$val" in
+            /*) ;;
+            *) refuse "$var from $who must be an absolute path: $val" ;;
+        esac
+        while [ "${val%/}" != "$val" ] && [ "$val" != "/" ]; do
+            val="${val%/}"
+        done
+        case " $DB_VARS " in
+            *" $var "*)
+                if [ -n "$POOL_DB" ] && [ "$POOL_DB" != "$val" ]; then
+                    refuse "$who names two databases; name one pool"
+                fi
+                POOL_DB="$val"
+                continue ;;
+        esac
+        if [ "$var" = HMK_VAULT_DIR ]; then
+            POOL_VAULT="$val"
+            continue
+        fi
+        if [ -n "$POOL_BASE" ] && [ "$POOL_BASE" != "$val" ]; then
+            refuse "$who names two memory bases; name one pool"
+        fi
+        POOL_BASE="$val"
+    done
+    if [ -n "$POOL_DB$POOL_VAULT" ] && [ -z "$POOL_BASE" ]; then
+        refuse "$who names a database or vault without its memory base (HMK_AGENT_MEMORY_BASE)"
+    fi
+    if [ -n "$POOL_BASE" ] && [ -z "$POOL_DB" ]; then
+        POOL_DB="$POOL_BASE/library.db"
+    fi
+}
+
+# Pool: the caller's; the file's pool is looked at only when the caller names
+# none, so a file naming a retired or unusable pool does not matter to a
+# caller that named its own.
+resolve_pool caller "the caller"
+if [ -z "$POOL_BASE" ]; then
+    resolve_pool file "the workspace .env"
+fi
+
+# The child's environment, built here and nowhere else: one record per line of
+# intent, "NAME=value" to set and "-NAME" to remove.
+RECORDS=("HMK_WORKSPACE_ROOT=$WORKSPACE")
+for index in "${!FILE_KEYS[@]}"; do
+    case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
+        *" ${FILE_KEYS[$index]} "*) ;;
+        *) RECORDS+=("${FILE_KEYS[$index]}=${FILE_VALS[$index]}") ;;
     esac
 done
-
-# Predictable cwd
-cd "$HMK_WORKSPACE_ROOT"
+if [ -n "$POOL_BASE" ]; then
+    # Every script gets the same resolved pool, under every name it is read by.
+    for var in $DB_VARS; do
+        RECORDS+=("$var=$POOL_DB")
+    done
+    for var in $BASE_VARS; do
+        RECORDS+=("$var=$POOL_BASE")
+    done
+else
+    for var in $DB_VARS $BASE_VARS; do
+        RECORDS+=("-$var")
+    done
+fi
+if [ -n "$POOL_VAULT" ]; then
+    RECORDS+=("HMK_VAULT_DIR=$POOL_VAULT")
+else
+    RECORDS+=("-HMK_VAULT_DIR")
+fi
+for var in $SIDE_VARS; do
+    value_of file "$var"
+    who="the workspace .env"
+    if [ -z "$VALUE" ]; then
+        value_of caller "$var"
+        who="the caller"
+    fi
+    [ -n "$VALUE" ] || continue
+    literal_path "$who" "$var" "$VALUE"
+    case "$VALUE" in
+        /*) RECORDS+=("$var=$VALUE") ;;
+        *) RECORDS+=("$var=$WORKSPACE/${VALUE#./}") ;;
+    esac
+done
 
 # Target script
 if [ "$#" -lt 1 ]; then
     echo "usage: dmk <script-name.py> [args...]" >&2
     exit 2
 fi
-
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+case "$1" in
+    */*|.*|"") refuse "name a script beside the launcher, not a path: $1" ;;
+esac
 TARGET="$SCRIPT_DIR/$1"
 shift
 if [ ! -f "$TARGET" ]; then
     echo "dmk: script not found: $TARGET" >&2
     exit 2
 fi
-exec python3 "$TARGET" "$@"
+
+# Predictable cwd
+cd "$WORKSPACE"
+
+# The records reach the interpreter on a descriptor, never on a command line,
+# so a provider key in the .env is not visible in the process list. A small
+# isolated step applies them to the environment and becomes the script.
+exec "$PYTHON" -I -c '
+import os, sys
+with os.fdopen(3, "rb") as records:
+    data = records.read()
+env = dict(os.environb)
+for record in data.split(b"\0"):
+    if record.startswith(b"-"):
+        env.pop(record[1:], None)
+    elif record:
+        name, _, value = record.partition(b"=")
+        env[name] = value
+os.execve(sys.executable, [sys.executable, *sys.argv[1:]], env)
+' "$TARGET" "$@" 3< <(printf '%s\0' "${RECORDS[@]}")

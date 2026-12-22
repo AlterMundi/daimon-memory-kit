@@ -209,6 +209,23 @@ AGENT_MEMORY_SUBDIRS = [
 ]
 
 
+# What the launcher (scripts/dmk) refuses in a path value. The rendered .env
+# writes each path in single quotes, so every other character is literal.
+UNWRITABLE_IN_ROOT = ("'", '"', "$", "`", "{{", "}}", "\n", "\r")
+
+
+def refuse_unwritable_root(agent_dir: Path) -> None:
+    """Never render a workspace the kit's own launcher would refuse."""
+    found = [mark for mark in UNWRITABLE_IN_ROOT if mark in str(agent_dir)]
+    if found:
+        sys.stderr.write(
+            f"ERROR: the workspace path {str(agent_dir)!r} contains {found[0]!r}.\n"
+            "       The launcher reads .env paths literally and refuses quotes, `$`,\n"
+            "       backquotes, `{{`/`}}` and line breaks in them. Choose another path.\n"
+        )
+        sys.exit(2)
+
+
 def bootstrap(agent_dir: Path, name: str, with_wiki_templates: bool) -> None:
     if detect_v2_layout(agent_dir):
         sys.stderr.write(
@@ -219,6 +236,7 @@ def bootstrap(agent_dir: Path, name: str, with_wiki_templates: bool) -> None:
         )
         sys.exit(2)
 
+    refuse_unwritable_root(agent_dir)
     agent_dir.mkdir(parents=True, exist_ok=True)
 
     values = {

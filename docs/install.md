@@ -37,13 +37,15 @@ cp .env.example .env
 $EDITOR .env
 ```
 
-The default `.env.example` uses paths relative to the workspace root (e.g. `HMK_BASE_DIR=./agent-memory`). That works out of the box — you only need to edit if you want to point any path elsewhere.
+`.env.example` is the template: replace every `{{WORKSPACE_ROOT}}` with the workspace's absolute path (the bootstrap scripts do this when they render it). Workspace and pool paths must be absolute; a relative path, a literal `~` or an unrendered placeholder is refused. The template writes each path in single quotes, so a workspace path with a blank or a `#` is read as one literal path; keep the quotes when you fill it in by hand. The bootstrap refuses a workspace path containing a quote, `$`, a backquote, `{{`/`}}` or a line break, because the launcher would refuse the `.env` rendered from it.
+
+An existing `.env` under a directory whose path has a blank or a `#` needs its path values put in single quotes in place (`HMK_DB_PATH='/srv/my data/agent-memory/library.db'`); nothing else in the file changes.
 
 Paths you can set:
 
-- `HMK_BASE_DIR` — where memory state / DB live (default: `./agent-memory`)
-- `HMK_DB_PATH` — the SQLite library (default: `./agent-memory/library.db`)
-- `HMK_WORKSPACE_ROOT` — resolved automatically by the wrapper; override if you need to
+- `HMK_BASE_DIR` — where memory state / DB live (absolute path)
+- `HMK_DB_PATH` — the SQLite library (absolute path; defaults to `library.db` in the memory base)
+- `HMK_WORKSPACE_ROOT` — the launcher's parent directory unless the caller sets it (absolute path); a value in `.env` is ignored
 - `HMK_HERMES_HOME` — your Hermes Agent home (only relevant if you use the optional plugin)
 - `HMK_AGENT_MEMORY_BASE` — alias for `HMK_BASE_DIR`, used by the plugin
 - `HMK_SESSIONS_DIR` — overrides `$HMK_HERMES_HOME/sessions`
@@ -62,7 +64,9 @@ Use `dmk`; `hmk` remains a compatible alias with the same `HMK_*` configuration:
 ./scripts/dmk continuityctl.py show  # engineering notes only, not dialogue
 ```
 
-The wrapper loads `.env`, absolutizes any relative `HMK_*` paths against the workspace root, and `cd`s to the workspace before executing the target Python script. That makes invocation from any cwd predictable.
+The wrapper fixes three things on entry and never reinterprets them: the runtime (the scripts beside the launcher, wherever it was started from), the workspace (`HMK_WORKSPACE_ROOT`, or the launcher's parent directory) and the pool. It then reads `.env` as data, `cd`s to the workspace and runs the named script, so invocation from any directory gives the same result.
+
+The pool is the caller's when the caller names one, and otherwise the one `.env` names; `.env` never moves the workspace and never replaces a caller's pool. Name the memory base (`HMK_AGENT_MEMORY_BASE`); the database defaults to its `library.db`. Every pool variable is set to that one resolved pool, so writing, verifying and clearing use the same place through `dmk` and `hmk`. The wrapper refuses with exit 2, before anything runs: a workspace, base, database or vault path that is not absolute; a database or vault named without its base; two different bases or databases; and a script given as a path instead of a name. `.env` is read as literal `KEY=value` lines and never executed: nothing in it is expanded. A path value may be bare or in single quotes; one that starts with `~` or contains `$`, a backquote or `{{`/`}}` is refused, as is a line that is not an assignment. A bare path value with a blank or a `#` in it is refused rather than guessed to be a path with a trailing comment: put comments on their own lines, and put a path that really contains those characters in single quotes. The file configures the application, not the process that runs it: `PATH`, `HOME`, `IFS`, `ENV`, `BASH_ENV`, `SHELL`, `CDPATH`, `LD_*`, `DYLD_*` and `PYTHON*` are refused there, the interpreter is the caller's `python3` fixed before the file is read, and the file's settings reach the script in its environment only, never on a command line. Other settings are passed on exactly as written, minus one pair of surrounding quotes. `HMK_ENV_FILE`, `HMK_HERMES_HOME`, `HMK_SESSIONS_DIR` and `HMK_DIALOGUE_HANDOFF_PATH` may be relative to the workspace under the same literal rule; consumers that read their `HERMES_*` aliases directly, without this launcher, need absolute rendered paths.
 
 ## Dependencies
 

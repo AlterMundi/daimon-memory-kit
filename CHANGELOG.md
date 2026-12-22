@@ -1,5 +1,38 @@
 ## [Unreleased]
 
+- `scripts/dmk` (and its `hmk` alias) fixes runtime, workspace and pool on
+  entry and refuses what it used to interpret. Before this, a workspace `.env`
+  could replace the pool its caller chose (a write handed pool A's database
+  landed in pool B), and relative or `~` paths meant different places from
+  different directories.
+  - Runtime: the scripts beside the launcher, resolved before any `cd`. A
+    script is named, not given as a path.
+  - Workspace and pool paths must be absolute. A relative path, a literal `~`
+    or an unrendered `{{WORKSPACE_ROOT}}` is refused with exit 2. **Breaking**
+    for a workspace whose `.env` or caller used relative pool paths: write
+    them as absolute paths.
+  - The workspace `.env` is read as literal `KEY=value` data and never
+    executed. **Breaking** for a `.env` that relied on shell expansion
+    (`$VAR`, `$(…)`, `~`) or double quotes in a path value: those are refused.
+    Other settings pass through exactly as written, in the script's
+    environment only, never on a command line. A bare path value with a
+    blank or a `#` is refused (comments go on their own lines; a path with
+    those characters goes in single quotes). The file cannot set `PATH`,
+    `HOME`, `IFS`, `ENV`, `BASH_ENV`, `SHELL`, `CDPATH`, `LD_*`, `DYLD_*` or
+    `PYTHON*`; the interpreter is the caller's `python3`, fixed on entry.
+  - The pool is the caller's when it names one, else the `.env`'s. The `.env`
+    never moves the workspace. A base alone means its `library.db`; a
+    database or vault without a base, two bases or two databases are refused.
+  - Every pool variable is set to the one resolved pool, so writing,
+    verifying and clearing agree. `embed_clear.py` and `embed_verify.py` no
+    longer guess `agent-memory/library.db` under the working directory; they
+    need a named, absolute pool.
+  - `.env.template` writes every rendered path in single quotes, so a
+    workspace under a directory with a blank, a tab or a `#` in its path
+    bootstraps into a `.env` the launcher accepts. An existing `.env` in such
+    a directory needs its path values quoted in place. `bootstrap_agent.py`
+    refuses a workspace path with a quote, `$`, a backquote, `{{`/`}}` or a
+    line break instead of rendering a workspace the launcher would refuse.
 - One selected runtime per host. `dmk_release.py select <tag>` points
   `runtime/current` at a verified installed tag and keeps the one it replaced
   as `runtime/previous`. `dmk_release.py selection`, which printed a systemd

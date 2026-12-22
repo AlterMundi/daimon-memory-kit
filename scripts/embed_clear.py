@@ -24,17 +24,24 @@ def main():
     ap.add_argument("--confirm", action="store_true", help="actually delete (without this, dry-run)")
     args = ap.parse_args()
 
-    # Resolve DB path (hmk wrapper already exported HMK_DB_PATH; may be relative
-    # still if user's .env had a relative value that wasn't absolutized —
-    # defensive fallback chain).
+    # The pool is named explicitly and absolutely, as by the dmk wrapper.
+    # There is no default: this tool never guesses a database from where it
+    # was started.
+    base = (
+        os.environ.get("HMK_AGENT_MEMORY_BASE")
+        or os.environ.get("AGENT_MEMORY_BASE")
+        or os.environ.get("HMK_BASE_DIR")
+    )
     db = (
         os.environ.get("HMK_DB_PATH")
         or os.environ.get("HERMES_DB_PATH")
-        or os.path.join(os.environ.get("HMK_BASE_DIR", "agent-memory"), "library.db")
+        or (os.path.join(base, "library.db") if base else None)
     )
-    db_path = pathlib.Path(db).expanduser()
+    if not db:
+        sys.exit("ERROR: no pool named; set HMK_AGENT_MEMORY_BASE (or run through dmk)")
+    db_path = pathlib.Path(db)
     if not db_path.is_absolute():
-        db_path = pathlib.Path(os.getcwd()) / db_path
+        sys.exit(f"ERROR: the database path must be absolute: {db}")
     if not db_path.exists():
         sys.exit(f"ERROR: DB not found at {db_path}")
 
