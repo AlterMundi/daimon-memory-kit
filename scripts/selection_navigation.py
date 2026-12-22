@@ -250,6 +250,61 @@ def _lookup(reader, request, state):
     return result
 
 
+SET_ASIDE_REASON = 'selection remained invalid after two corrections'
+
+
+def _check(value, job, backend):
+    """The validation a final selection passes in advance(); ValueError names the first fault."""
+    sources = effective_sources(job)
+    decision = selection.selected_decision(value, sources, job['navigation']['canon'],
+        reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
+    source_pages.validate_citations(value, sources)
+    if backend is not None:
+        with backend.connect() as con:
+            if title_conflicts(con, decision):  # dedup holds: a colliding add is set aside, never renamed
+                raise ValueError('Add title already exists in canonical memory')
+
+
+def set_aside_invalid(job, proposal, backend):
+    """The last selection once corrections run out: each record is checked on its own; the valid
+    ones (and links among them) are applied, the invalid ones are set aside with their reason in
+    the proposal (`set_aside`), kept with the job and its navigation, and reported in the status.
+    With nothing valid the batch is omitted, so the cursor moves on and no batch waits on it."""
+    value = proposal['selection']
+    records = value.get('records') if isinstance(value, dict) else None
+    reason = value.get('reason') if isinstance(value, dict) else None
+    if not isinstance(reason, str) or not reason.strip():
+        reason = SET_ASIDE_REASON
+    kept, aside = [], []
+    for record in records if isinstance(records, list) else []:
+        try:
+            _check(dict(outcome='applied', reason=reason, records=[record], links=[]), job, backend)
+            kept.append(record)
+        except (ValueError, KeyError, TypeError) as error:
+            aside.append(dict(record=record, reason=str(error)))
+    keys = {r['key'] for r in kept}
+    links = [l for l in (value.get('links') if isinstance(value, dict) else None) or []
+             if isinstance(l, dict) and all(type(l.get(k)) is int or (isinstance(l.get(k), str) and l[k] in keys)
+                                            for k in ('source', 'target'))]
+    chosen = dict(outcome='omitted', reason=f'{SET_ASIDE_REASON}; its records are set aside',
+                  records=[], links=[])
+    for candidate in ([dict(outcome='applied', reason=reason, records=kept, links=links),
+                       dict(outcome='applied', reason=reason, records=kept, links=[])] if kept else []):
+        try:
+            _check(candidate, job, backend)
+            chosen = candidate
+            break
+        except (ValueError, KeyError, TypeError) as error:
+            failure = str(error)
+    else:
+        if kept:  # the records pass alone but not together: none is applied, all are kept
+            aside += [dict(record=r, reason=failure) for r in kept]
+    if chosen['outcome'] == 'omitted' and not aside:
+        aside.append(dict(record=value, reason='no selectable records'))
+    return dict(proposal, selection=chosen,
+                set_aside=dict(reason=SET_ASIDE_REASON, records=aside, original=value))
+
+
 def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybrid', source_reader=None, backend=None):
     """At most `steps` additional dispatches; None leaves a resumable pending job."""
     if type(steps) is not int or not 1 <= steps <= 32:
@@ -264,8 +319,6 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
     dispatched = 0
     counted = False
     while True:
-        if state.get('halted_reason'):
-            return None, dispatched
         if not state['steps'] or any(k in state['steps'][-1] for k in ('results','feedback')):
             if dispatched >= steps:
                 return None, dispatched
@@ -312,9 +365,10 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
                     instruction='Correct the selection using the supplied schema and evidence. '
                     'No facts have been changed or admitted. Reuse the successful reads; '
                     'do not change meaning merely to make a response pass validation.')
-                if sum('feedback' in item for item in state['steps']) > 2:
-                    state['halted_reason'] = 'selection remains invalid after two corrections'
                 checkpoint(job_path,job)
+                if sum('feedback' in item for item in state['steps']) > 2:
+                    # Never a halt: the invalid records alone are set aside, the rest go on.
+                    return set_aside_invalid(job, step['proposal'], backend), dispatched
                 continue
             return step['proposal'], dispatched
         if set(value) != {'outcome','requests'} or not isinstance(value['requests'],list) or not 1 <= len(value['requests']) <= 8:

@@ -197,11 +197,11 @@ def test_invalid_selection_cannot_restart_its_correction_budget_each_invocation(
     def invalid(request,directory):
         calls.append(request)
         return {'selection':{'outcome':'applied','reason':'Invalid shape','records':[{}],'links':[]}}
-    pending=process_once(memory,inbox,state,invalid,binding,retrieval='lexical')
-    assert pending['state']=='pending' and 'two corrections' in pending['reason']
+    for _ in range(3):  # one dispatch per invocation; the corrections do not restart
+        result=process_once(memory,inbox,state,invalid,binding,navigation_steps=1,retrieval='lexical')
+    assert result['state']=='complete' and result['receipt']['state']=='omitted' and len(calls)==3
+    assert process_once(memory,inbox,state,invalid,binding,retrieval='lexical')['state']=='idle'
     assert len(calls)==3
-    assert process_once(memory,inbox,state,invalid,binding,retrieval='lexical')['proposer_invoked'] is False
-    assert len(calls)==3 and not (state/'index.json').exists()
 
 
 def test_explicit_pre_stage_upgrade_reuses_saved_lookup_and_invalid_proposal(setup):

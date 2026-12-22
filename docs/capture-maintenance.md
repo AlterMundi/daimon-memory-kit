@@ -97,57 +97,23 @@ verified checkpoint before resuming. The helper's existing timeout argument can
 bound that operator recovery independently of model/selection budgets. Never delete
 or silently accept an uncertain old backup merely because its pathname exists.
 
-## Halted source-selection titles
+## Selections still invalid after their corrections
 
-A valid JSON selection can exhaust its ordinary corrections because a proposed
-recognition title is not a literal phrase in that record's selected sources.
-Current validation identifies the record index and explains the exact substring
-requirement. Inspect the retained selection; do not clear its halt or keep
-invoking the generator. Transport retry does not repair a completed decision.
+A record's title names the knowledge in the author's own words; it need not occur in
+the sources, whose provenance travels in `source_ids` and the evidence artifact.
+One rule (`dmk_scope.title_hold`) judges every writer's title: the capture worker's
+selection, the ledger and the harvest. It refuses an empty title, control characters
+and a title dominated by paths, commands, references or hashes.
 
-For this specific failure, use the installed worker runtime and its original
-profile/model implementation:
-
-```
-python scripts/repair_selection_titles.py --profile <receiving-profile> \
-  --sequence <current-batch> --reason 'Repair unsupported recognition titles only'
-```
-
-This explicit operation uses the configured native reviewer once, without tools
-or native memory. It verifies the owner, unchanged source revisions, producer
-implementation and current complete canonical evidence. Only unsupported titles
-may change; sources, record count/order, valid titles, decisions and links must
-remain identical. Dropping work or changing interpretation fails validation.
-The complete repaired proposal must pass the ordinary evidence contract and
-canonical-title collision check. Original navigation, halt, proposal, sources and
-review receipts remain retained, including unsuccessful results and costs.
-
-The command does not write canonical memory or advance the source cursor. Resume
-the same producer explicitly; it validates and admits the retained proposal using
-the normal checkpoint, event and indexing path. Replaying the command reuses the
-same review result. A rejected review remains pending without another model call;
-uncertain dispatches follow the existing no-implicit-retry transport contract.
-Other semantic failures require their own diagnosis; this is not a general
-permission to rewrite a failed selection. Record real admission and alert
-resolution separately from successful title repair.
-
-For a pending job pinned to an older producer, compose only the new repair command
-with that original runtime. Changing validator/navigation source changes its code
-identity; adopt the clearer validator diagnostic after the pending job completes,
-not by overwriting its code hash. Code rollback preserves newer journals and
-canonical memory.
-
-For a demonstrated add-title collision, the same command supports `--mode collision`.
-It reads each unambiguous conflicting canonical record completely and freezes that
-evidence alongside the original job. The native reviewer must judge whether the
-new material continues that same remembered matter. Only the exact add-to-update
-transformation is accepted: remove the add shelf, use the target's current ID and
-revision, and append its `memory:<integer ID>` reference. All other fields, links,
-selected sources and record order remain unchanged. The old original therefore
-survives in the updated record and revision history. Renaming to bypass duplication,
-dropping evidence and an unsupported continuity judgment remain pending for
-inspection. Ordinary revision checks still protect concurrent canonical changes.
-This mode does not admit a mere title match as proof of semantic continuity.
+A selection still invalid after two corrections no longer halts the batch. Each
+record is checked on its own: the valid records (and links among them) are applied,
+the invalid ones are set aside with their reason, and the cursor moves on. With no
+valid record the batch is omitted. The job file keeps the set-aside records, their
+reasons, the original selection and every correction step (`proposal.set_aside`,
+`navigation.steps`); the worker status counts them under `set_aside` with the batch
+and the reasons. An add whose title already exists stays a correction first and is set
+aside, never renamed, so deduplication holds. Nothing re-sends set-aside records by
+itself; a later run that sees the same matter in new sources proposes it again.
 
 ## Codex terminal hook deadlines
 
@@ -178,25 +144,6 @@ provider call or replay of human input is introduced. No unconditional guarantee
 of capturing an arbitrary source at shutdown is claimed. A future durable handoff
 would need separate qualification for source movement/deletion and bounded
 retention; a pointer-only queue would not solve byte preservation.
-
-## Halted non-applied selection with missing empty arrays
-
-`repair_selection_shape.py --profile <existing-profile> --sequence <pending-batch>
---reason '<explicit reason>' handles one demonstrated formatting defect without a
-model: an explicit omitted/deferred result with a nonempty reason left out empty
-records/links arrays. It can only supply those absent empty arrays. Applied,
-lookup, nonempty/malformed arrays, unknown fields, wrong owners, changed source
-bytes and changed runtimes are refused. The original dispatch, navigation, halt,
-source inputs and decisions remain intact. Admission still runs the ordinary
-validator; the repair neither advances a cursor nor writes a memory by itself.
-Interrupted application and replay reuse the same retained authorization/proposal.
-
-Resume only that prepared batch through its original runtime; use a finite scoped
-worker invocation and forbid new model/embedding calls when only formatting
-recovery was authorized. Verify the omitted/deferred receipt and subsequent index
-separately. Do not restart an entire paid backlog to clear an observation notice.
-A human disposition of an unidentifiable old capture is a separate Alerts control,
-never an omitted selection or evidence that source bytes were preserved.
 
 ## Forward cursor after a host move
 

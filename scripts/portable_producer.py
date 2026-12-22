@@ -361,7 +361,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 proposer_invoked = bool(dispatches)
                 if proposal is None:
                     pending = job['navigation'].get('source_budget_pending',{})
-                    return {'state':'pending','reason':pending.get('reason') or job['navigation'].get('halted_reason','navigation invocation budget reached'),
+                    return {'state':'pending','reason':pending.get('reason') or 'navigation invocation budget reached',
                         'processed_through':index['after'],'proposer_invoked':proposer_invoked,
                         'minimum_required_bytes':pending.get('minimum_required_bytes'),
                         'source_max_bytes':source_max_bytes,
@@ -468,6 +468,9 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 'proposer_invoked':proposer_invoked,'artifact_id':artifact_id,
                 # Records outside DMK's scope: reported in the receipt (`held`), never written.
                 'held_from_dmk':len([h for h in receipt.get('held',[]) if not h.get('reported_before')]),
+                # Records still invalid after the corrections: kept in the job's proposal, not written.
+                **({'set_aside':dict(batch=sequence,reasons=[r['reason'] for r in job['proposal']['set_aside']['records']])}
+                   if job['proposal'].get('set_aside') else {}),
                 'source_group_complete':window is None or window['complete'],
                 'source_progress':window['progress'] if window else None}
 

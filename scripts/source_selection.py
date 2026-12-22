@@ -2,6 +2,7 @@
 import json
 
 from assertion_review import complete_source_envelopes
+import dmk_scope
 
 READING_GUIDANCE = (
     "Retained source blocks preserve speakers and evidence modes. A Human report "
@@ -63,12 +64,9 @@ def source_decision(value, sources, canon, *, reuse_source_envelopes=False):
                     label += (f"; excerpt bytes {span['start_byte']}–{span['end_byte']} of "
                               f"{span['total_bytes']} in capture revision {span['capture_revision']}")
             blocks.append(label + ':\n' + json.dumps(text, ensure_ascii=False))
-        title = record.get('title')
-        if not isinstance(title, str) or not title.strip() or not any(
-                title in (available[ref].get('content') or available[ref].get('raw', '')) for ref in refs):
-            raise ValueError(f'records[{index}].title must be an exact recognition phrase in a selected source block; '
-                             'copy a contiguous phrase verbatim, preserving case and punctuation, '
-                             'from that record\'s source_ids (not another record\'s evidence)')
+        held = dmk_scope.title_hold(record.get('title'))
+        if held:  # the title names the knowledge; source_ids carry the provenance
+            raise ValueError(f'records[{index}].title: {held}')
         record['raw'] = '\n\n'.join(blocks)
         record['raw_origin'] = 'source_excerpt'  # dmk_scope.SOURCE_EXCERPT: quoted, not authored
         record['metadata'] = {'mode':'reported'}

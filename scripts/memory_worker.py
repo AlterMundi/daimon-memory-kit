@@ -177,6 +177,14 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                     reported['receipts'].append(dict(phase=phase,event_key=event_key,held=result['held_from_dmk'],
                         reason_code=result.get('reason_code') or 'record_held_outside_dmk_scope'))
                     reported['count']+=result['held_from_dmk']
+            if result.get('set_aside'):
+                # Selected records that stayed invalid after the corrections: the batch went on
+                # without them; the job file keeps each record with its reason and evidence.
+                event_key=(result.get('receipt') or {}).get('event_key')
+                aside=status.setdefault('set_aside',dict(count=0,receipts=[]))
+                if not any(r['phase']==phase and r['event_key']==event_key for r in aside['receipts']):
+                    aside['receipts'].append(dict(phase=phase,event_key=event_key,**result['set_aside']))
+                    aside['count']+=len(result['set_aside']['reasons'])
             status.update(steps=len(outcomes),updated_ns=time.time_ns())
             checkpoint(path,status)
             if result['state'] in {'idle','pending','deferred'}:

@@ -14,15 +14,15 @@ def test_title_collision_requires_current_read_not_silent_duplicate(setup):
     memory,inbox,state,propose,binding,calls,_=setup
     memory.add_text('episodes','Jo','Jo previously discussed clamps.')
     result=producer.process_once(memory,inbox,state,propose,binding,retrieval='lexical')
-    assert result['state']=='pending' and 'two corrections' in result['reason']
+    # After two corrections the colliding add is set aside, never renamed or duplicated.
+    assert result['state']=='complete' and result['receipt']['state']=='omitted'
     job=json.loads((state/'batch-1.json').read_text())
     assert job['title_conflicts'][0]['title']=='Jo'
+    assert job['proposal']['set_aside']['records'][0]['record']['title']=='Jo'
     assert len(calls)==3
     assert 'do not rename' in json.dumps(calls).lower()
     with memory.connect() as c:
         assert c.execute('select count(*) from chapters').fetchone()[0]==1
-        if c.execute("select 1 from sqlite_master where name='capture_events'").fetchone():
-            assert c.execute('select count(*) from capture_events').fetchone()[0]==0
 
 
 def test_failed_legacy_title_reopens_same_event_and_preserves_sources(setup,monkeypatch):

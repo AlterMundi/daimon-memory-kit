@@ -184,10 +184,9 @@ profile/request and an explicit reason, then resume normal validation. Do not
 overwrite the retained model-policy receipt to force an upgrade through pending
 work. Upgrade future model dispatch only after reconciling that work.
 
-For completed schema-valid selections halted on unsupported recognition titles,
-use the bounded [title recovery](capture-maintenance.md#halted-source-selection-titles).
-It retains originals and permits only invalid-title changes, followed by normal
-admission. Recording an issue is a continuation pointer, not recovery: finish
+A selection still invalid after its corrections does not halt: its invalid
+records are [set aside](capture-maintenance.md#selections-still-invalid-after-their-corrections)
+with their reasons and the rest is admitted. Recording an issue is a continuation pointer, not recovery: finish
 available authorized repairs and verify the real pending operation and its alert.
 
 ## Semantic index recovery

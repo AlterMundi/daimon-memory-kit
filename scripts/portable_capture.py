@@ -173,8 +173,9 @@ Every record requires key, operation, title and source_ids. operation is add or
 update. For add include shelf (episodes for encounters, library for accounts or
 learning). For update use supplied integer chapter_id and expected_revision;
 include memory:<id> if needed to preserve older supported meaning. Select at least
-one new source for any change. Title must be an exact short recognition phrase
-inside one of that record's selected source blocks; not a generated assertion.
+one new source for any change. Title names the knowledge in your own words: a
+short phrase saying what the memory is about. It need not occur in the sources;
+source_ids carry the provenance.
 Do not copy schema annotations into your response. An omitted/deferred outcome
 has empty records and links. Explain selection or omission in reason. Links refer
 only to supplied existing integer chapter IDs or keys selected in this decision.

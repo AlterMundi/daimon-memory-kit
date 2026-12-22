@@ -887,7 +887,7 @@ def parse_answer(raw):
             entry['secret_withheld'] = True
         given = item.get('title')
         title = ' '.join(scrub(given)[0].split()) if isinstance(given, str) else ''
-        if not title or dmk_scope.technical_hold('title', title):  # a technical title never stands
+        if dmk_scope.title_hold(title):  # the shared title rule; a title that cannot stand is derived
             title = derived_title(entry['text'])
         entry['title'] = short(title, 2 * TITLE_CHARS)
         clean.append(entry)
