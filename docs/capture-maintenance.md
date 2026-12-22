@@ -161,6 +161,43 @@ dropping evidence and an unsupported continuity judgment remain pending for
 inspection. Ordinary revision checks still protect concurrent canonical changes.
 This mode does not admit a mere title match as proof of semantic continuity.
 
+## When capture stops
+
+A batch that does not move stays where it is; nothing is set aside by itself. Before any
+work, each worker cycle writes the head batch and how many cycles have started with it
+(`capture-head.json` in the state directory), so a cycle cut short is still counted. The
+operational alert `capture_stopped` goes out in the same cycle when a selection spends its
+corrections, and at the start of the second cycle with the same head for any other cause
+(including a cycle that never finished). It carries the batch, since when, the cycles and a
+safe reason (a code and an exception class, never raw text), and names the operation that
+gets the head out of the state it stands in. It withdraws by itself when the head moves.
+The alert stays in the operational outbox, which the receiving Alerts service delivers; the
+night report shows it under "Could not be learned" as "Capture stopped since batch N".
+
+```
+python scripts/memory_runtime.py set-aside --profile <profile> --sequence <head batch> --reason '<why>'
+python scripts/memory_runtime.py reselect  --profile <profile> --sequence <batch> --reason '<why>'
+```
+
+- A prepared batch not yet decided (awaiting the model, between lookups, after
+  corrections, proposed, staged, failed, deferred, a selection again, or begun by another
+  version): `set-aside`. It reads neither the original nor any answer; the next cycle
+  decides the batch as omitted, keeps the original and lists it as set aside on request.
+- A batch the ledger already decided: no operation. The next cycle finishes it without
+  restoring its sources, which were verified when the write happened.
+- No batch prepared yet (a captured source that cannot be restored or parsed): nothing to
+  set aside; the alert says so. Fix the cause and the next cycle retries (#158).
+
+`reselect` makes a fresh selection of a batch set aside on request, as the next head
+batch. It reads the archived job, checks it against the ledger and checks the fingerprint
+of each source revision restored from the inbox; when any of that fails, or capture is in
+the middle of another batch, it says so and changes nothing.
+
+A final selection is validated whole before anything is written, including a self-link
+that vanishes and an applied selection that selects nothing once combined. A lookup's
+envelope (outcome and one to eight request objects) is checked as a correction; each
+request is judged once, by its reader, and the model sees that reader's result.
+
 ## Codex terminal hook deadlines
 
 The selected Codex0.163.0 (source93e7cf5) hard-caps SessionEnd/Interrupt at3seconds,

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import shlex
 import sys
 import time
 import traceback
@@ -22,6 +23,7 @@ from codex_memory_provider import NATIVE_REVIEW_MODELS
 import account_reconciliation
 import version_switch
 import memory_worker
+import portable_producer
 from memory_models import Models, authorize_retry, reconcile_policy
 import snapshot_store
 
@@ -188,7 +190,7 @@ def load_memory(value):
     return memory
 
 
-def run(value):
+def run(value, profile_path=None):
     if not Path(value["inbox"]).is_file():
         raise ValueError("existing capture inbox required")
     binding = json.loads(Path(value["binding"]).read_text())
@@ -228,6 +230,9 @@ def run(value):
         value["context"],
         organize=organize,
         snapshot_policy=value.get("snapshots"),
+        # The exact operation an alert names to set a held batch aside; the being can run it.
+        set_aside_command=" ".join(shlex.quote(str(a)) for a in (
+            sys.executable, Path(__file__).resolve(), "set-aside", "--profile", profile_path or "<profile>")),
         **value["budgets"],
     )
     if 'routine_backup' in value.get('snapshots',{}):
@@ -509,7 +514,8 @@ def reconcile(value, request_path, reason):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy", "pending"])
+    parser.add_argument("command", choices=["run", "status", "retry", "reconcile-policy", "pending",
+                                            "set-aside", "reselect"])
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument(
         "--request",
@@ -519,11 +525,15 @@ def main(argv=None):
     parser.add_argument(
         "--reason", help="Private record of reconciliation before retrying"
     )
+    parser.add_argument("--sequence", type=int, help="Capture batch to set aside or select again")
     args = parser.parse_args(argv)
+    batch = args.command in {"set-aside", "reselect"}
+    if batch != (args.sequence is not None) or (batch and (not args.reason or args.request)):
+        parser.error("set-aside and reselect require --sequence and --reason; other commands take no --sequence")
     decision = args.command in {"retry", "reconcile-policy"}
-    if decision != bool(args.request and args.reason) or (
+    if not batch and (decision != bool(args.request and args.reason) or (
         not decision and (args.request or args.reason)
-    ):
+    )):
         parser.error(
             "retry and reconcile-policy require --request and --reason; "
             "other commands accept neither"
@@ -534,6 +544,19 @@ def main(argv=None):
             result = memory_worker.observe(value["state_dir"])
         elif args.command == "retry":
             result = retry(value, args.request, args.reason)
+        elif batch:
+            # No model call: the next cycle decides the head batch as set aside, or makes a fresh
+            # selection of a set-aside batch from its verified original (reselect).
+            binding = json.loads(Path(value["binding"]).read_text())
+            inbox = Inbox(value["inbox"], binding)
+            if args.command == "set-aside":
+                entry = portable_producer.set_aside(load_memory(value), inbox, value["state_dir"],
+                                                    args.sequence, args.reason)
+            else:
+                entry = portable_producer.reselect(load_memory(value), inbox, value["state_dir"],
+                                                   args.sequence, args.reason)
+            result = dict(schema="dmk.capture-batch/v1", command=args.command, state=entry["state"],
+                          sequence=entry["sequence"], network_invoked=False)
         elif args.command == "reconcile-policy":
             result = reconcile(value, args.request, args.reason)
         elif args.command in {"pending", "run"}:
@@ -553,9 +576,9 @@ def main(argv=None):
                 if args.command == "run":
                     outcome_line(args.command, 3)
                 return 3 if (foreign if args.command == "run" else result["state"] == "refused") else 0
-            result = run(value)["status"]
+            result = run(value, args.profile.resolve())["status"]
         else:
-            result = run(value)["status"]
+            result = run(value, args.profile.resolve())["status"]
     except Exception as error:
         # Launch failure is distinct from a phase receipt; no private exception
         # text, context, paths or credentials enter the supervisor's stdout.

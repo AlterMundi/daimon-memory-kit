@@ -611,7 +611,7 @@ def test_the_worker_start_waits_briefly_for_a_held_producer_lock(tmp_path, monke
     monkeypatch.setattr(memory_runtime, "profile", lambda path: dict(inbox=str(inbox)))
     monkeypatch.setattr(version_switch, "inspect", lambda value, path: dict(
         schema=version_switch.SCHEMA, state="clear", items=[], problems=[], message=None))
-    monkeypatch.setattr(memory_runtime, "run", lambda value: dict(status=dict(state="idle")))
+    monkeypatch.setattr(memory_runtime, "run", lambda value, *_: dict(status=dict(state="idle")))
     monkeypatch.setattr(memory_runtime, "START_LOCK_WAIT", wait)
     probe = subprocess.Popen([sys.executable, "-c", (
         "import fcntl, sys, time\n"

@@ -14,7 +14,7 @@ import time
 from capturectl import digest
 from codex_coordinator import checkpoint
 from consolidationctl import reconciliation_plan
-from portable_producer import process_once, maintain_index_once
+from portable_producer import process_once, maintain_index_once, capture_cursor, head_operation, set_aside_view, HEAD
 from provider_status import ACTIONS, Alerts, ProviderProblem
 from sqlite_snapshot import verified_snapshot
 from snapshot_store import SnapshotCapacityError
@@ -39,10 +39,52 @@ def observe(state_dir):
     return value
 
 
+class CaptureStopped(ProviderProblem):
+    """The head capture batch did not move: the alert carries the batch, since when, the cycles
+    started with it, a safe reason (a code and an exception class, never raw text) and the
+    operation that gets it out of the state it stands in."""
+    refresh = True
+
+    def __init__(self, stopped):
+        super().__init__('capture', f"batch-{stopped['sequence']}", dict(code='capture_stopped'))
+        operation = stopped['operation']
+        self.problem['stopped'] = stopped
+        self.problem['action'] = (
+            f"Capture stopped at batch {stopped['sequence']} since {stopped['since']} ({stopped['cycles']} cycles; "
+            f"{stopped['reason']}{', ' + stopped['error_type'] if stopped.get('error_type') else ''}). " + (
+                f'Set it aside (its original is kept, nothing else is lost): {operation}' if operation else
+                'The next cycle finishes it once its cause is fixed.' if stopped['state'] == 'decided' else
+                'No batch is prepared yet, so nothing can be set aside: fix the cause (the captured source, '
+                'its storage or this version) and the next cycle retries.'))
+
+
+def _head_sequence(state_dir):
+    try:
+        path = Path(state_dir)/'index.json'
+        return (capture_cursor(json.loads(path.read_text()))['sequence'] if path.exists() else 0) + 1
+    except (OSError, ValueError):
+        return None
+
+
+def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, owner, command):
+    """Raise (or refresh) the stopped-capture alert for the head batch and keep it in the head record."""
+    state, operation = head_operation(memory, state_dir, head['sequence'], command) if head['sequence'] else \
+        ('not_prepared', None)
+    stopped = dict(sequence=head['sequence'], since=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(head['since_ns'] / 1e9)),
+                   cycles=head['cycles'], reason=reason, error_type=error_type, state=state, operation=operation)
+    alerts = Alerts(inbox)
+    alerts.report('capture-head:'+owner, 'capture', CaptureStopped(stopped))
+    if notice_sender is not None:
+        alerts.deliver(notice_sender)
+    head['stopped'] = stopped
+    checkpoint(Path(state_dir)/HEAD, head)
+    return stopped
+
+
 def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps=6,
         source_budget_bytes=64000, source_max_bytes=None, source_page_bytes=None,
         navigation_steps=4, retrieval='hybrid',
-        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None):
+        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None):
     """Invoke finite phases under one launcher lock, preserving each phase journal.
 
     `organize()` must return idle/complete/pending/deferred and own resumable,
@@ -95,6 +137,20 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                     observation='Last foreground receipt, not proof of current process liveness.')
         path=state_dir/'worker-status.json'
         checkpoint(path,status)
+        # Before any work: the head batch and how many cycles have started with it. A cycle cut
+        # short (even by SystemExit) leaves this behind, so the next one counts it.
+        head_path=state_dir/HEAD
+        prior=json.loads(head_path.read_text()) if head_path.exists() else None
+        sequence=_head_sequence(state_dir)
+        same=bool(prior) and prior['sequence']==sequence and prior.get('waiting')
+        if prior and not same:
+            Alerts(inbox).resolve('capture-head:'+owner)  # the head moved
+        head=dict(sequence=sequence,cycles=prior['cycles']+1 if same else 1,
+                  since_ns=prior['since_ns'] if same else started,waiting=True,reason='cycle_interrupted')
+        checkpoint(head_path,head)
+        if head['cycles']>=2:  # the second cycle with the same head, whatever the cause
+            status['stopped']=_stop(memory,inbox,state_dir,head,prior.get('reason') or 'cycle_interrupted',
+                                    prior.get('error_type'),notice_sender,owner,set_aside_command)
         held=set()
         outcomes=[]
         cursor=0
@@ -114,6 +170,9 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                         source_budget_bytes=source_budget_bytes,source_max_bytes=source_max_bytes,
                         source_page_bytes=source_page_bytes,
                         notice_sender=notice_sender,snapshot_policy=snapshot_policy)
+                    if result.get('reason_code')=='corrections_exhausted':  # alert in this same cycle
+                        status['stopped']=_stop(memory,inbox,state_dir,head,'corrections_exhausted',None,
+                                                notice_sender,owner,set_aside_command)
                 elif phase=='organization':
                     if organize:
                         result=organize()
@@ -188,6 +247,24 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                         held.discard(downstream)
             elif phase=='organization' and status['phases'].get('index',{}).get('state')=='idle':
                 held.discard('index')
+        # After the phases: the head as it stands now. Moved: the alert withdraws by itself.
+        capture=status['phases'].get('capture',{})
+        now_head=_head_sequence(state_dir)
+        if now_head!=sequence:
+            Alerts(inbox).resolve('capture-head:'+owner)
+            status.pop('stopped',None)
+            head=dict(sequence=now_head,cycles=0,since_ns=time.time_ns(),waiting=capture.get('state')!='idle')
+        else:
+            head.update(waiting=capture.get('state')!='idle',reason=capture.get('reason_code') or 'inspect_retained_phase_work',
+                        error_type=capture.get('error_type'))
+            if not head['waiting']:
+                head.pop('stopped',None)
+                Alerts(inbox).resolve('capture-head:'+owner)
+                status.pop('stopped',None)
+        checkpoint(head_path,head)
+        status.pop('set_aside',None)
+        if set_aside_view(state_dir):  # what could not be learned because a being set it aside
+            status['set_aside']=set_aside_view(state_dir)
         states=[status['phases'].get(p,{}).get('state') for p in PHASES]
         status.update(state='idle' if states==['idle']*len(PHASES) else 'pending',
                       phase=None,updated_ns=time.time_ns(),budget_exhausted=len(outcomes)==max_steps)

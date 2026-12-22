@@ -100,7 +100,8 @@ def _table(con, name):
 
 def _version(path, job):
     if path == 'capture':
-        if job.get('code_hash') == portable_producer._code_hash():
+        # Set aside on request (memory_runtime.py set-aside): this version decides it whatever began it.
+        if job.get('code_hash') == portable_producer._code_hash() or 'set_aside' in job:
             return 'this'
         return 'v3.18' if job.get('code_hash') == V3_18_CAPTURE else 'unknown'
     if job.get('writer') == account_reconciliation.writer():
@@ -260,6 +261,13 @@ def inspect(value, profile_path):
     if commands:
         message += (' A compatible version finishes it with its ordinary run: ' + ' ; '.join(commands) +
                     ' — that run may also begin new work from waiting input, so check again before selecting.')
+    asides = sorted({item['sequence'] for item in items if item['path'] == 'capture'
+                     and item['state'] in ('unfinished', 'staged') and item['version'] != 'this'})
+    if asides:
+        message += (' Or set it aside with this version, keeping its original and listing it as could not be '
+                    'learned: ' + ' ; '.join(' '.join(shlex.quote(str(a)) for a in (
+                        sys.executable, here / 'memory_runtime.py', 'set-aside', '--profile', profile_path,
+                        '--sequence', n, '--reason', '<why>')) for n in asides) + '.')
     if problems or None in finishers:
         message += (' Nothing installed here is known to finish ' + ('this state' if problems else 'the unknown work') +
                     '; the current version keeps working and stays selected.')

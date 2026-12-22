@@ -28,6 +28,7 @@ ACTIONS = {
     'observation_unreadable':'Repair the sleep input or retained checkpoint; preserve the source and running cursor.',
     'native_source_unselected':'The paired conversation continues on a native session this binding does not capture; review it and explicitly reselect the source.',
     'storage_pressure':'Restore backup storage capacity and explicitly refresh the periodic backup; ordinary committed memory is preserved.',
+    'capture_stopped':'Capture stopped at one batch and nothing moves until a being acts; run the operation the alert names, or fix the cause it names.',
 }
 
 
@@ -44,6 +45,8 @@ ALERTS_PROJECTED_CODES = {
     # The selected source cannot observe the paired conversation's current
     # native session: an observation coverage condition, not a provider failure.
     'native_source_unselected': 'observation_unreadable',
+    # The head capture batch did not move (a DMK effect, not a provider condition).
+    'capture_stopped': 'worker_stalled',
 }
 
 
@@ -113,6 +116,9 @@ class Alerts:
         with self.inbox.connect() as con:
             con.execute('INSERT OR IGNORE INTO operational_alerts VALUES(?,?,?,?,?,?,?,?,?,?)',
                 (key,operation_key,phase,failure.provider,wire(failure.problem),'open','pending',None,now,now))
+            if getattr(failure, 'refresh', False):  # an open alert follows its current state
+                con.execute("UPDATE operational_alerts SET problem_json=?,updated_ns=? WHERE id=? AND state='open'",
+                            (wire(failure.problem), now, key))
             if reopen:
                 con.execute("UPDATE operational_alerts SET state='open',updated_ns=? "
                             "WHERE id=? AND state='resolved'", (now,key))

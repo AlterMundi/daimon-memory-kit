@@ -180,6 +180,8 @@ def profile_path_inputs(profile):
                 yield 'profile inventory[].entries[].entry', spec.get('entry')
                 for root in roots(spec.get('transcript_roots')):
                     yield 'profile inventory[].entries[].transcript_roots[]', root
+    if profile.get('capture_worker_state') is not None:
+        yield 'profile capture_worker_state', profile['capture_worker_state']
     if (profile.get('quota') or {}).get('status_file') is not None:
         yield 'profile quota.status_file', profile['quota']['status_file']
     routing = profile.get('routing') or {}
@@ -1784,6 +1786,23 @@ def night_report(result, profile):
                                        for name, s in result['sources'].items()] + ['']
     if result.get('notes'):
         lines += ['## Notes', ''] + [f'- {note}' for note in result['notes']] + ['']
+    if profile.get('capture_worker_state'):  # what the capture worker could not learn, and why
+        from portable_producer import HEAD, set_aside_view
+        head_path = Path(profile['capture_worker_state']) / HEAD
+        stopped = json.loads(head_path.read_text()).get('stopped') if head_path.is_file() else None
+        batches = set_aside_view(profile['capture_worker_state'])
+        if stopped or batches:
+            lines += ['## Could not be learned', '']
+            if stopped:
+                lines.append(f"- Capture stopped since batch {stopped['sequence']} ({stopped['since']}, "
+                             f"{stopped['cycles']} cycles): {stopped['reason']}"
+                             + (f", {stopped['error_type']}" if stopped.get('error_type') else '')
+                             + (f". `{stopped['operation']}` sets it aside." if stopped.get('operation') else '.'))
+            lines += [f"- batch {b['sequence']}: set aside on request ("
+                      + ('being selected again' if b['state'] == 'reselecting' else
+                         f"`memory_runtime.py reselect --sequence {b['sequence']}` selects it again") + ')'
+                      for b in batches]
+            lines.append('')
     notes_dir = Path(profile['state_dir']) / 'project-notes'
     topics = sorted(notes_dir.glob('*.md')) if notes_dir.exists() else []
     if topics:  # the `project` destination: each Topic keeps these in its own project record

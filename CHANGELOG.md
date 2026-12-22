@@ -6,7 +6,17 @@
   correction instead of a crash in the writer.
 - Capture identity is decided by the writer on the evidence in its final form: a record whose
   quoted evidence equals a current record's is refused, naming it; the way out is revising it.
-  Title, key and how a source was named are not identity.
+  Title, key and how a source was named are not identity: `memory:<id>` and `memory:<UID>` of a
+  read original resolve to one name where a selection enters.
+- A capture batch that does not move stays where it is and is seen: each worker cycle writes the
+  head batch and its cycles before working; the `capture_stopped` alert goes out in the same cycle
+  when corrections run out and at the start of the second cycle with the same head for any other
+  cause, with a safe reason and the operation that works from that state, and withdraws when the
+  head moves. The night report shows "Capture stopped since batch N". `memory_runtime.py
+  set-aside` sets the head batch aside from any state without reading its original (including a
+  batch begun by another version, which the version switch names); `reselect` selects it again
+  after verifying its original. A decided batch whose sources cannot be restored now finishes. A
+  malformed lookup envelope is a correction; each lookup request is judged once by its reader.
 
 - Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
   itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it

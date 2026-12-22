@@ -74,7 +74,9 @@ and explicit remaining work. It contains no source text or private paths. It is
 written before phase invocation and after each returned result. A killed process
 can leave a `running` receipt: this is a last observation, **not a heartbeat or
 proof of liveness**. Missing state returns `unobserved`, not idle. A successful
-status read does not mean processing is healthy.
+status read does not mean processing is healthy. `stopped` carries the head capture batch
+that did not move (batch, since, cycles, safe reason, operation) and `set_aside` the batches a
+being set aside; see [when capture stops](capture-maintenance.md#when-capture-stops).
 
 ```text
 hmk memory_worker.py status --state-dir /selected/private/producer

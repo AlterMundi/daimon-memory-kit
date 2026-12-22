@@ -219,7 +219,7 @@ def test_explicit_pre_stage_upgrade_reuses_saved_lookup_and_invalid_proposal(set
     job['proposal']=job['navigation']['steps'][-1]['proposal']
     job['code_hash']='earlier-implementation'
     path.write_text(json.dumps(job))
-    with pytest.raises(ValueError,match='code/binding changed'):
+    with pytest.raises(ValueError,match='another version'):
         process_once(memory,inbox,state,valid,binding,retrieval='lexical')
     receipt=reprepare_pending(memory,inbox,state,'Adopt structural feedback',preserve_navigation=True)
     archived=json.loads(__import__('pathlib').Path(receipt['preserved_job']).read_text())

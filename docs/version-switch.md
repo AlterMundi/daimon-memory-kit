@@ -83,7 +83,11 @@ The check recognizes:
 **Anything else is refused as incompatible with this version**, without a claim about its origin
 version; this includes capture work of versions before v3.18.0.
 
-Work no version can finish has no repair yet (#150): the switch stays refused.
+A pending capture batch begun by another version can also be set aside with this version, from
+whatever state it is in: the refusal names `memory_runtime.py set-aside --profile ... --sequence N
+--reason ...`, and the batch then counts as this version's work ([when capture
+stops](capture-maintenance.md#when-capture-stops)). Other work no version can finish has no repair
+yet (#150): the switch stays refused.
 
 ## Install order
 

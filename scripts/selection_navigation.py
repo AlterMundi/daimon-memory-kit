@@ -73,16 +73,17 @@ def _repeated_lookups(state):
     canon = {(record['record_uid'], record['revision']) for record in state['canon']}
     for step in state['steps']:
         selection = step.get('proposal', {}).get('selection', {})
-        requests = selection.get('requests', [])
+        requests = selection.get('requests', []) if isinstance(selection, dict) else []
         results = step.get('results', [])
-        if selection.get('outcome') != 'lookup' or not requests or len(requests) != len(results):
+        if (not isinstance(selection, dict) or selection.get('outcome') != 'lookup' or not isinstance(requests, list)
+                or not requests or len(requests) != len(results)):
             repeated_rounds = 0
             continue
 
         fingerprints = {digest([request, result]) for request, result in zip(requests, results)}
         # A page from a superseded revision cannot decide that the current
         # original has been read. Leave navigation available for the new one.
-        obsolete_read = any(request.get('action') == 'read' and result.get('status') == 'ok'
+        obsolete_read = any(isinstance(request, dict) and request.get('action') == 'read' and result.get('status') == 'ok'
                             and (request['record_uid'], request['expected_revision']) not in canon
                             for request, result in zip(requests, results))
         repeated_rounds = repeated_rounds + 1 if not obsolete_read and fingerprints <= observed else 0
@@ -216,11 +217,11 @@ def request_for(job, *, final_only=False):
 
 def _lookup(reader, request, state):
     fields = {'action','query','record_uid','offset','expected_revision'}
-    if not isinstance(request,dict) or set(request) != fields:
-        raise ValueError('closed navigation request required')
+    if set(request) != fields:
+        return {'status':'invalid_request','detail':'A request has exactly action, query, record_uid, offset and expected_revision.'}
     revision = request['expected_revision']
     if type(revision) is not int or revision < 0:
-        raise ValueError('navigation requires an observed revision')
+        return {'status':'invalid_request','detail':'expected_revision must be the observed revision (zero for search).'}
     args = {k:v for k,v in request.items() if k != 'expected_revision'}
     result = reader.call(args)
     if request['action'] == 'search' or result['status'] != 'ok':
@@ -316,6 +317,8 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
                     if conflicts:
                         job['title_conflicts'] = conflicts
                         raise ValueError('Add title already exists. Read the listed original and reconcile; do not rename to bypass duplication.')
+                if decision['outcome'] == 'applied' and not (decision['records'] or decision['links']):
+                    raise ValueError('nothing remains selected once the selection is combined')
             except ValueError as error:
                 step['feedback'] = dict(selection_error=str(error),
                     instruction='Correct the selection using the supplied schema and evidence. '
@@ -326,8 +329,15 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
                 checkpoint(job_path,job)
                 continue
             return step['proposal'], dispatched
-        if set(value) != {'outcome','requests'} or not isinstance(value['requests'],list) or not 1 <= len(value['requests']) <= 8:
-            raise ValueError('lookup requires one to eight read requests')
+        if (set(value) != {'outcome','requests'} or not isinstance(value['requests'],list)
+                or not 1 <= len(value['requests']) <= 8 or not all(isinstance(r, dict) for r in value['requests'])):
+            # Only the envelope is judged here; each request is judged once, by its reader.
+            step['feedback'] = dict(selection_error='lookup requires outcome and one to eight request objects',
+                instruction='Correct the lookup using the supplied schema.')
+            if sum('feedback' in item for item in state['steps']) > 2:
+                state['halted_reason'] = 'selection remains invalid after two corrections'
+            checkpoint(job_path,job)
+            continue
         # Preflight local source reads before canonical searches (which may
         # use paid embeddings). A budget obstruction leaves the lookup intact
         # without spending on searches whose results cannot yet be committed.
@@ -336,13 +346,15 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
         known = {block['id'] for block in sources}
         added = []
         for i, request in enumerate(value['requests']):
-            if not isinstance(request, dict) or request.get('action') != 'source_before':
+            if request.get('action') != 'source_before':
                 continue
             if (set(request) != {'action','query','record_uid','offset','expected_revision'}
                     or request['query'] != '' or type(request['offset']) is not int
                     or request['offset'] != 0 or type(request['expected_revision']) is not int
                     or request['expected_revision'] != 0 or not isinstance(request['record_uid'],str)):
-                raise ValueError('source context navigation requires a supplied anchor and zero offsets')
+                results[i] = dict(status='invalid_request',
+                                  detail='source_before needs a supplied anchor, an empty query and zero offsets')
+                continue
             result = source_reader.before(request['record_uid'],known) if source_reader else dict(status='source_context_unavailable')
             if result['status'] == 'ok':
                 fresh = [block for block in result['sources'] if block['id'] not in known]
