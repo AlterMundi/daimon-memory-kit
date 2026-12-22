@@ -265,7 +265,7 @@ def test_present_but_unrecognized_work_is_never_absence(body, case, reason):
         else:
             index['after'] = None
         (state / 'index.json').write_text(json.dumps(index))
-        with pytest.raises(ValueError, match='capture cursor is malformed'):  # the writer's own reader agrees
+        with pytest.raises(portable_producer.StateUnreadable, match='index.json'):  # the writer's own reader agrees
             portable_producer.process_once(b['memory'], b['inbox'], state, b['propose'], b['context'])
     elif case == 'job named outside a sequence':
         job.rename(state / 'batch-01.json')

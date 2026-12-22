@@ -196,16 +196,19 @@ What is set aside cannot be reconsidered with a command today; `set-aside` says 
 runs. `set-aside.json` keeps, for each batch, what such a command would need: the archived
 job and its ledger event, each source revision's fingerprint and the reason given.
 
-`set-aside` makes one write and answers what it knows: `recorded` (read back; with
-`"durable": false` when its write reported an error after the file was replaced),
-`not_recorded` (proven: reading it back shows no mark; nothing will happen) or `unknown`
-(its write reported an error and it cannot be read back), naming where to look.
+`set-aside` makes one write and then reads the batch file back: its answer describes the file
+on disk after the attempt, whoever left the mark. `recorded` (the mark is there; with
+`"durable": false` when this attempt's write reported an error), `not_recorded` (the file reads
+and has no mark; nothing will happen) or `unknown` (it cannot be read back), naming where to look.
 
-Unknown is not absent. A state file is taken as absent only when the system says it does
-not exist. Any other read error (or contents that do not parse) is never read as "none":
-`set-aside` changes nothing and says which file; the worker decides nothing from it, stops
-capture in place and alerts at once (`state_unreadable`, naming the file), writing no head
-record over one it cannot read; the night report says that file cannot be read.
+Unknown is not absent. One reader serves every worker and set-aside state file: it returns
+absent only when the system says the file does not exist, and otherwise the value checked
+against that file's shape (`capture-head.json`, `index.json`, `batch-N.json`,
+`source-group-after-N.json`, `set-aside.json`, the embedding indexes, `worker-status.json`).
+Any other read error, contents that do not parse, or a wrong shape (`null`, a list, a wrong
+field type) is never read as "none": `set-aside` changes nothing and says which file; the
+worker decides nothing from it, stops capture in place and alerts at once (`state_unreadable`,
+naming the file), writing nothing over it; the night report says that file cannot be read.
 
 A final selection is validated whole before anything is written, including a self-link
 that vanishes, an applied selection that selects nothing once combined, and a record

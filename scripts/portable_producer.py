@@ -8,6 +8,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import time
 
@@ -211,15 +212,16 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if stored is None:
                 con.execute('INSERT INTO producer_owner VALUES(?)', (wire(owner),))
         index_path = state_dir/'index.json'
-        index = capture_cursor(read_state(index_path, {
-            'owner':owner,'after':0,'sequence':0,'source_revisions':{}}))
+        index = read_state(index_path)
+        if index is ABSENT:
+            index = {'owner':owner,'after':0,'sequence':0,'source_revisions':{}}
         if index['owner'] != owner:
             raise ValueError('producer index binding differs')
         sequence = index['sequence']+1
         job_path = state_dir/f'batch-{sequence}.json'
         code_hash = _code_hash()
         job = read_state(job_path)
-        if job is not None:
+        if job is not ABSENT:
             if job['owner'] != owner:
                 raise ValueError('pending producer binding changed; preserve and reconcile explicitly')
             if 'set_aside' not in job and not compatible_code_hash(job['code_hash'], current=code_hash):
@@ -232,7 +234,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         else:
             group_path = state_dir/f"source-group-after-{index['after']}.json"
             saved = read_state(group_path)
-            if saved is not None:
+            if saved is not ABSENT:
                 group = saved['group']
                 if (saved['hash'] != digest(group) or group['owner'] != owner
                         or group['after'] != index['after']
@@ -297,7 +299,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 if prompt and not any(prompt == s['content'] for s in sources):
                     return {'state':'deferred','reason':'prompt not yet in captured transcript',
                             'processed_through':index['after'],'proposer_invoked':False}
-            if saved is None:
+            if saved is ABSENT:
                 checkpoint(group_path,dict(group=group,hash=digest(group)))
             progress = index.get('window_progress', {})
             paging = index.get('window_paging')
@@ -340,6 +342,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             checkpoint(job_path,job)
         inputs = job['inputs']
         aside = 'set_aside' in job
+        if aside:
+            set_aside_entries(state_dir)  # its registry must read before anything is decided
         if aside and job.get('proposal', {}).get('set_aside') != 'requested':
             # Set aside on request (memory_runtime.py set-aside) from whatever state the batch was
             # retained in: its answer is replaced by an omitted one; nothing of it is read.
@@ -538,20 +542,70 @@ class StateUnreadable(Exception):
         self.name = name
 
 
-def read_state(path, default=None):
-    """A JSON state file, or `default` only when it is proven absent (FileNotFoundError). Any other
-    read or parse error raises StateUnreadable."""
+ABSENT = type('Absent', (), {'__repr__': lambda self: 'ABSENT', '__bool__': lambda self: False})()
+
+
+def _dict(value, **fields):
+    """A dict whose named fields are present with the given types (bool is not an int here)."""
+    return isinstance(value, dict) and all(
+        k in value and isinstance(value[k], t) and (t is bool or type(value[k]) is not bool) for k, t in fields.items())
+
+
+def _head_core(v):
+    return (type(v.get('waiting')) is bool and type(v.get('sequence')) is int and v['sequence'] >= 1
+            and _count(v.get('cycles')) and _count(v.get('since_ns')) and isinstance(v.get('reason'), str))
+
+
+def _job_shape(v):
+    return (_dict(v, owner=dict, inputs=dict, input_hash=str, code_hash=str, state=str)
+            and _count(v.get('sequence')) and isinstance(v['inputs'].get('revisions'), dict)
+            and isinstance(v.get('set_aside', {}), dict))
+
+
+def _registry_shape(v):
+    return (_dict(v, batches=dict) and v.get('schema') == REGISTRY
+            and all(_dict(e, state=str) and _count(e.get('sequence')) for e in v['batches'].values()))
+
+
+SHAPES = (  # each state file this module or the worker reads, and the shape it must have
+    (re.compile(r'index\.json'), lambda v: bool(capture_cursor(v))),
+    (re.compile(r'capture-head\.json'), lambda v: _head_core(v) and (v.get('error_type') is None or isinstance(v['error_type'], str))
+                                               and isinstance(v.get('stopped', {}), dict)),
+    (re.compile(r'batch-\d+\.json'), _job_shape),
+    (re.compile(r'source-group-after-\d+\.json'), lambda v: _dict(v, group=dict, hash=str)),
+    (re.compile(r'set-aside\.json'), _registry_shape),
+    (re.compile(r'embedding(-organization)?-index\.json'), lambda v: _dict(v, owner=dict, space=dict) and _count(v.get('after'))),
+    (re.compile(r'worker-status\.json'), lambda v: _dict(v, schema=str)),
+    (re.compile(r'[0-9a-f]{64}\.json'), lambda v: isinstance(v, dict)),  # a retained dispatch receipt
+)
+
+
+def read_state(path):
+    """The one reader of worker and set-aside state: ABSENT only when the file is proven missing
+    (FileNotFoundError), otherwise its value validated as that file's shape. Any other read error,
+    unparsable contents or a wrong shape (null, a list, a wrong field type) raises StateUnreadable:
+    unknown is not absent."""
     path = Path(path)
+    shape = next((check for pattern, check in SHAPES if pattern.fullmatch(path.name)), None)
+    if shape is None:
+        raise ValueError(f'{path.name} is not a known state file')
     try:
-        return json.loads(path.read_text())
+        value = json.loads(path.read_text())
     except FileNotFoundError:
-        return default
+        return ABSENT
     except (OSError, ValueError):
         raise StateUnreadable(path.name) from None
+    try:
+        valid = shape(value)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        valid = False
+    if not valid:
+        raise StateUnreadable(path.name)
+    return value
 
 
 def present(path):
-    """Whether a state file exists: False only when proven absent; otherwise StateUnreadable."""
+    """Whether a file exists: False only when proven absent; otherwise StateUnreadable."""
     try:
         os.stat(path)
         return True
@@ -565,13 +619,15 @@ def set_aside_entries(state_dir):
     """The batches set aside on request (`set-aside.json`), oldest first. Each keeps what a later
     command to reconsider it would need, never a copy of it: the archived job and its source event,
     each source revision's fingerprint, and the reason given."""
-    return list(read_state(Path(state_dir)/'set-aside.json', dict(batches={}))['batches'].values())
+    registry = read_state(Path(state_dir)/'set-aside.json')
+    return [] if registry is ABSENT else list(registry['batches'].values())
 
 
 def record_set_aside(state_dir, job):
     """Record a completed batch set aside on request. Idempotent."""
     path = Path(state_dir)/'set-aside.json'
-    batches = read_state(path, dict(batches={}))['batches']
+    registry = read_state(path)
+    batches = {} if registry is ABSENT else registry['batches']
     if str(job['sequence']) in batches:
         return None
     batches[str(job['sequence'])] = entry = dict(
@@ -584,11 +640,6 @@ def record_set_aside(state_dir, job):
 
 def _lock(inbox):
     return open(str(inbox.path)+'.producer.lock', 'a+b')
-
-
-def _head(state_dir):
-    index = read_state(Path(state_dir)/'index.json')
-    return capture_cursor(index) if index is not None else None
 
 
 NOT_RECONSIDERED = ('What is set aside cannot be reconsidered with a command today; its original, '
@@ -608,30 +659,31 @@ def set_aside(memory, inbox, state_dir, sequence, reason):
     state_dir = Path(state_dir).absolute()
     with _lock(inbox) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        index = _head(state_dir)
-        head = (index['sequence'] if index else 0) + 1
+        index = read_state(state_dir/'index.json')
+        head = (0 if index is ABSENT else index['sequence']) + 1
         path = state_dir/f'batch-{sequence}.json'
         if sequence != head:
             raise ValueError(f'batch {sequence} is not the head batch ({head})')
         job = read_state(path)
-        if job is None:
+        if job is ABSENT:
             raise ValueError(f'batch {sequence} is not prepared; nothing is retained to set aside')
         if job.get('state') == 'complete' or _committed(memory, job):
             raise ValueError(f'batch {sequence} is already decided; the next cycle moves on')
         job['set_aside'] = dict(note=reason.strip()[:500], at=time.time_ns())
-        answer = dict(sequence=sequence, note=NOT_RECONSIDERED)
         try:
             checkpoint(path, job)
-            return dict(answer, state='recorded')
+            erred = False
         except OSError:
-            pass
+            erred = True
+        # The answer describes the file on disk after this attempt, whoever left the mark.
+        answer = dict(sequence=sequence, note=NOT_RECONSIDERED)
         try:
-            mark = read_state(path, {}).get('set_aside')
+            after = read_state(path)
         except StateUnreadable:
             return dict(answer, state='unknown', look=(f'batch-{sequence}.json in the worker state directory: '
                         'a "set_aside" entry means the next cycle sets it aside; or run status after the next cycle'))
-        if mark == job['set_aside']:
-            return dict(answer, state='recorded', durable=False)
+        if after is not ABSENT and 'set_aside' in after:
+            return dict(answer, state='recorded', **({'durable': False} if erred else {}))
         return dict(sequence=sequence, state='not_recorded', note='nothing will happen')
 
 
@@ -649,7 +701,7 @@ def head_operation(memory, state_dir, sequence, command):
         job = read_state(Path(state_dir)/f'batch-{sequence}.json')
     except StateUnreadable:
         return 'unreadable', None
-    if job is None:
+    if job is ABSENT:
         return 'not_prepared', None
     try:
         decided = job.get('state') == 'complete' or _committed(memory, job)
@@ -687,7 +739,7 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         cfg = memory.embeddings_runtime_config()
         path = state_dir/('embedding-index.json' if kind=='capture' else 'embedding-organization-index.json')
         pinned = read_state(path)
-        state = pinned if pinned is not None else dict(owner=owner,space=cfg,after=0)
+        state = dict(owner=owner,space=cfg,after=0) if pinned is ABSENT else pinned
         if state['owner'] != owner or state['space'] != cfg:
             raise ValueError('index space or binding changed; explicit migration required')
         # The canonical ledger is authoritative, even after a crash before the
@@ -710,7 +762,7 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         operation = 'embedding:'+digest([owner,row['sequence'],cfg] if kind=='capture'
                                         else [owner,kind,row['sequence'],cfg])
         service_operation = embedding_service_operation(cfg['provider'], cfg['model'])
-        if pinned is None:
+        if pinned is ABSENT:
             checkpoint(path,state)  # Pin the space before any paid work, including failures.
         pending = memory.embedding_candidates(provider=cfg['provider'],model=cfg['model'],record_uids=uids,limit=limit)
         processed = 0
@@ -762,7 +814,9 @@ def reconcile_failed_title(memory, inbox, state_dir):
         if owner_row is None:
             raise ValueError('established producer owner required')
         owner = json.loads(owner_row[0])
-        index = read_state(index_path, dict(owner=owner, sequence=0))
+        index = read_state(index_path)
+        if index is ABSENT:
+            index = dict(owner=owner, sequence=0)
         path = state_dir/f"batch-{index['sequence']+1}.json"
         job = json.loads(path.read_text())
         if (job['owner'] != owner or job['owner'] != index['owner'] or job['owner']['database'] != str(Path(memory.DB_PATH).resolve())
@@ -814,7 +868,8 @@ def reprepare_pending(memory, inbox, state_dir, reason, *, preserve_navigation=F
     with open(str(inbox.path)+'.producer.lock','a+b') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
         index_path=state_dir/'index.json'
-        sequence=read_state(index_path, dict(sequence=0))['sequence']+1
+        index=read_state(index_path)
+        sequence=1 if index is ABSENT else index['sequence']+1
         path=state_dir/f'batch-{sequence}.json'
         job=json.loads(path.read_text())
         owner=job['owner']
@@ -849,7 +904,7 @@ def reprepare_pending(memory, inbox, state_dir, reason, *, preserve_navigation=F
                 raise ValueError('retained navigation request differs or has a retry')
             receipt_path = work/'dispatches'/request_path.name
             receipt = read_state(receipt_path)
-            if receipt is not None:
+            if receipt is not ABSENT:
                 failure = receipt.get('native_failure', {})
                 if (receipt.get('request_sha256') != key or receipt.get('state') != 'failed'
                         or receipt.get('provider_reservation') or receipt.get('provider_usage')

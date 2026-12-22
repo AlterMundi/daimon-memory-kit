@@ -435,10 +435,10 @@ def test_set_aside_answers_unknown_when_the_write_errs_and_it_cannot_be_read_bac
     restore_write = failing_write(monkeypatch, 'batch-1.json', after_rename=True)
     import portable_producer
     real_read = portable_producer.read_state
-    def read_state(path, default=None):
+    def read_state(path):
         if Path(path).name == 'batch-1.json' and seen['written']:
             raise portable_producer.StateUnreadable('batch-1.json')
-        return real_read(path, default)
+        return real_read(path)
     from pathlib import Path
     seen = dict(written=False)
     real_ckpt = portable_producer.checkpoint
@@ -451,7 +451,12 @@ def test_set_aside_answers_unknown_when_the_write_errs_and_it_cannot_be_read_bac
     assert answer['state'] == 'unknown' and 'batch-1.json' in answer['look'] and 'nothing will happen' not in json.dumps(answer)
     monkeypatch.setattr(portable_producer, 'read_state', real_read)
     restore_write()
-    # It was in fact written: the next cycle sets it aside, as "unknown" allowed.
+    # SabioAstra r5 (1): repeated with a failure before the rename, the answer describes the file
+    # on disk after the attempt: the earlier mark is there, so it is recorded.
+    restore_write = failing_write(monkeypatch, 'batch-1.json')
+    answer = set_aside(memory, inbox, state, 1, 'again')
+    restore_write()
+    assert answer['state'] == 'recorded' and answer['durable'] is False
     assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
 
 
@@ -647,3 +652,82 @@ def test_alerts_receives_which_state_file_cannot_be_read(setup, monkeypatch):
                 and i['problem_code'] == 'worker_stalled')
     assert 'index.json cannot be read now' in item['summary'] and 'index.json' in item['action']
     contract(item)
+
+
+
+# SabioAstra r5 (2): one reader for every state file. Present with a wrong shape is unreadable.
+
+DAMAGE = {
+    'null': b'null', 'list': b'[]', 'string': b'""', 'zero': b'0', 'false': b'false', 'empty file': b'',
+    'truncated': b'{"seq', 'wrong field types': None, 'permission error': 'chmod',
+}
+WRONG_TYPES = {
+    'index.json': {'owner': [], 'after': '0', 'sequence': True, 'source_revisions': {}},
+    'capture-head.json': {'sequence': '1', 'cycles': 1, 'since_ns': 0, 'waiting': 1, 'reason': 'x'},
+    'batch-1.json': {'owner': {}, 'inputs': [], 'input_hash': 1, 'code_hash': 'x', 'state': 'prepared', 'sequence': 1},
+    'source-group-after-0.json': {'group': [], 'hash': 1},
+    'set-aside.json': {'schema': 'dmk.capture-set-aside/v1', 'batches': {'1': {'sequence': '1', 'state': 0}}},
+}
+
+
+def world_with(setup, name, monkeypatch):
+    """A world where `name` is a state file the next cycle reads before deciding anything."""
+    memory, inbox, state, propose, binding, _, raw = setup
+    failing = lambda r, p: (_ for _ in ()).throw(RuntimeError('transport'))
+    if name == 'index.json':  # batch 1 decided; new input waits
+        cycle(memory, inbox, state, propose, binding)
+        next_input(inbox, raw)
+    elif name == 'source-group-after-0.json':  # the group is frozen, its batch file not yet written
+        restore = failing_write(monkeypatch, 'batch-1.json')
+        cycle(memory, inbox, state, failing, binding)
+        restore()
+        assert not (state/'batch-1.json').exists()
+    elif name == 'set-aside.json':  # batch 1 set aside and recorded; batch 2 set aside, not yet decided
+        cycle(memory, inbox, state, failing, binding)
+        set_aside(memory, inbox, state, 1, 'first')
+        cycle(memory, inbox, state, forbidden, binding)
+        next_input(inbox, raw)
+        cycle(memory, inbox, state, failing, binding)
+        set_aside(memory, inbox, state, 2, 'second')
+    else:  # batch 1 prepared, its head recorded
+        cycle(memory, inbox, state, failing, binding)
+    assert (state/name).exists(), name
+    return memory, inbox, state, binding
+
+
+@pytest.mark.parametrize('damage', list(DAMAGE))
+@pytest.mark.parametrize('name', list(WRONG_TYPES))
+def test_every_state_file_damaged_in_every_way_stops_capture_in_place(setup, monkeypatch, name, damage):
+    import os
+    memory, inbox, state, binding = world_with(setup, name, monkeypatch)
+    path = state/name
+    original = path.read_bytes()
+    others = {p.name: p.read_bytes() for p in state.glob('*.json') if p.name not in (name, 'worker-status.json')}
+    titles = chapters(memory)
+    if DAMAGE[damage] == 'chmod':
+        if os.geteuid() == 0:
+            pytest.skip('root reads any file')
+        path.chmod(0)
+    else:
+        path.write_bytes(json.dumps(WRONG_TYPES[name]).encode() if DAMAGE[damage] is None else DAMAGE[damage])
+    damaged = path.read_bytes() if DAMAGE[damage] != 'chmod' else None
+    propose = answers([], lambda s: dict(outcome='applied', reason='Encounter', links=[],
+                                         records=[record(s, key='later', title='A later lesson', source_ids=[s[-1]['id']])]))
+    status = cycle(memory, inbox, state, propose, binding)
+    stopped = [a['stopped'] for a in open_alerts(inbox) if a['stopped'].get('file')]
+    assert stopped and stopped[-1]['file'] == name and stopped[-1]['state'] == 'unreadable', status['phases']
+    assert status['phases']['capture']['reason_code'] == 'state_unreadable'
+    assert chapters(memory) == titles  # nothing admitted
+    if damaged is not None:
+        assert path.read_bytes() == damaged  # never written over
+    else:
+        path.chmod(0o600)
+        assert path.read_bytes() == original
+    for other, data in others.items():
+        if other != 'capture-head.json':
+            assert (state/other).read_bytes() == data, other
+    path.chmod(0o600)
+    path.write_bytes(original)
+    status = cycle(memory, inbox, state, propose, binding)
+    assert 'stopped' not in status or not status['stopped'].get('file')
+    assert not [a for a in open_alerts(inbox) if a["stopped"].get("file")], (status["phases"], json.loads((state/"capture-head.json").read_text()))

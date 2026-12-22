@@ -1787,11 +1787,12 @@ def night_report(result, profile):
     if result.get('notes'):
         lines += ['## Notes', ''] + [f'- {note}' for note in result['notes']] + ['']
     if profile.get('capture_worker_state'):  # what the capture worker could not learn, and why
-        from portable_producer import HEAD, StateUnreadable, read_state, set_aside_view
+        from portable_producer import ABSENT, HEAD, StateUnreadable, read_state, set_aside_view
         from provider_status import stopped_notice
         unknown = []  # unknown is not absent: a file that cannot be read is said, never left out
         try:
-            stopped = (read_state(Path(profile['capture_worker_state']) / HEAD) or {}).get('stopped')
+            head = read_state(Path(profile['capture_worker_state']) / HEAD)
+            stopped = None if head is ABSENT else head.get('stopped')
         except StateUnreadable as error:
             stopped, unknown = None, unknown + [error.name]
         try:
