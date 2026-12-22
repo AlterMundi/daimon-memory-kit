@@ -360,3 +360,35 @@ def test_stop_placed_during_the_duplicate_search_holds_the_write(core_profile, p
     harvest.consolidate(core_profile, apply=True, runner=run, before_effect=guard)
     harvest.consolidate(core_profile, apply=True, runner=run, before_effect=guard)
     assert len(harvest_rows(db)) == 1
+
+
+LINE_BREAKS = ['\n', '\r', '\r\n', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', ' ', ' ']
+
+
+@pytest.mark.parametrize('brk', LINE_BREAKS)
+def test_one_line_escapes_every_line_boundary_python_splits_on(brk):
+    encoded = harvest.one_line(f'one{brk}two\\three')
+    assert len(f'- {encoded} [key]\n'.splitlines()) == 1 and encoded.startswith('one\\') and '\\\\three' in encoded
+
+
+@pytest.mark.parametrize('brk', [' ', ' ', '\x85'])
+def test_a_project_note_with_a_unicode_line_separator_replays_as_its_own_write(core_profile, pool, brk):
+    db, run = pool
+    request = accepted(core_profile, answer(item(kind='project', text=f'one{brk}two', destination='project')))
+    harvest.consolidate(core_profile, apply=True, runner=run)
+    path = Path(core_profile['state_dir']) / 'answers' / f"{request['request_id']}.json"
+    saved = json.loads(path.read_text())
+    saved['consolidated'] = []  # the checkpoint is lost after the write
+    path.write_text(json.dumps(saved))
+    [again] = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert again['action'] == 'project-note' and again['performed']
+    notes = (Path(core_profile['state_dir']) / 'project-notes' / '100_2.md').read_text(encoding='utf-8')
+    assert notes.count(f"[harvest {request['request_id']}#1]") == 1 and brk not in notes
+
+
+def test_already_in_refuses_the_nil_uuid(core_profile, pool):
+    db, run = pool
+    accepted(core_profile, answer(item(already_in='00000000-0000-0000-0000-000000000000', **DURABLE)))
+    [effect] = harvest.consolidate(core_profile, apply=True, runner=run)
+    assert effect['action'] == 'project-note' and 'already_in' in effect['held_from_dmk']
+    assert harvest_rows(db) == []
