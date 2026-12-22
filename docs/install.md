@@ -64,7 +64,7 @@ Use `dmk`; `hmk` remains a compatible alias with the same `HMK_*` configuration:
 
 The wrapper loads `.env`, absolutizes any relative `HMK_*` paths against the workspace root, and `cd`s to the workspace before executing the target Python script. That makes invocation from any cwd predictable.
 
-A caller that already names a pool (`HMK_DB_PATH`, a memory base or a vault) keeps all of it: the wrapper then takes only provider settings from `.env` and uses none of its pool variables. Name the database and the base together; a caller that names only part of a pool gets no part of another one.
+A caller that already names a pool keeps one whole pool. Name the memory base (`HMK_AGENT_MEMORY_BASE`); the database defaults to its `library.db`. The caller's paths are anchored to the workspace it came in with before `.env` is read, every pool variable is set to that one pool, and the wrapper takes only provider settings from `.env`. A database or vault named without a base, or two different bases or databases, is refused before anything runs.
 
 ## Dependencies
 

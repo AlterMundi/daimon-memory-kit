@@ -30,7 +30,12 @@ def main():
     db = (
         os.environ.get("HMK_DB_PATH")
         or os.environ.get("HERMES_DB_PATH")
-        or os.path.join(os.environ.get("HMK_BASE_DIR", "agent-memory"), "library.db")
+        or os.path.join(
+            os.environ.get("HMK_AGENT_MEMORY_BASE")
+            or os.environ.get("AGENT_MEMORY_BASE")
+            or os.environ.get("HMK_BASE_DIR", "agent-memory"),
+            "library.db",
+        )
     )
     db_path = pathlib.Path(db).expanduser()
     if not db_path.is_absolute():

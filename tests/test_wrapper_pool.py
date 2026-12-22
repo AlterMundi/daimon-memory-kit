@@ -69,21 +69,94 @@ def test_the_workspace_wrapper_keeps_the_pool_its_caller_chose(pools):
     assert rows(a) == ["chosen"] and rows(b) == []
 
 
-def test_a_caller_that_chose_only_part_of_a_pool_gets_none_of_the_other(pools):
+def test_a_selection_that_is_not_one_pool_is_refused_before_anything_runs(pools):
     a, b, workspace = pools
-    # Only the database is named: the .env's base and vault are B's and are
-    # not borrowed. The writer refuses for lack of a base; neither pool moves.
-    done = write([str(SCRIPTS / "dmk"), "memoryctl.py"],
-                 clean_env(HMK_WORKSPACE_ROOT=str(workspace),
-                           HMK_DB_PATH=str(a / "library.db")), "partial")
-    assert done.returncode != 0
-    assert rows(a) == [] and rows(b) == []
-    # Only the base is named: its own database is used.
-    done = write([str(SCRIPTS / "dmk"), "memoryctl.py"],
-                 clean_env(HMK_WORKSPACE_ROOT=str(workspace),
-                           HMK_AGENT_MEMORY_BASE=str(a)), "by-base")
+    wrapper = [str(SCRIPTS / "dmk"), "memoryctl.py"]
+    root = {"HMK_WORKSPACE_ROOT": str(workspace)}
+    # A database or a vault without a base: the rest is not borrowed from B.
+    for partial in ({"HMK_DB_PATH": str(a / "library.db")},
+                    {"HMK_VAULT_DIR": str(a / "vault")},
+                    # Two bases, or two databases, are not one pool.
+                    {"HMK_AGENT_MEMORY_BASE": str(a), "HMK_BASE_DIR": str(b)},
+                    {"HMK_AGENT_MEMORY_BASE": str(a), "HMK_DB_PATH": str(a / "library.db"),
+                     "HERMES_DB_PATH": str(b / "library.db")}):
+        done = write(wrapper, clean_env(**root, **partial), "partial")
+        assert done.returncode == 2 and done.stderr.startswith("dmk: ")
+        assert rows(a) == [] and rows(b) == []
+
+
+def test_a_base_alone_is_a_whole_pool_for_every_script(pools):
+    """Only the base is named: every script, not only the writer, uses its database.
+
+    The workspace's default `agent-memory` directory is another pool with the
+    same embedding set; the cleanup must clear the caller's and leave it alone.
+    """
+    a, b, workspace = pools
+    default = workspace / "agent-memory"
+    default.mkdir()
+    subprocess.run([sys.executable, "-B", str(SCRIPTS / "memoryctl.py"), "init"],
+                   env=clean_env(**pool_env(default)), check=True, capture_output=True)
+    (workspace / ".env").write_text(f"HMK_DB_PATH={a}/library.db\n")
+    env = clean_env(HMK_WORKSPACE_ROOT=str(workspace), HMK_AGENT_MEMORY_BASE=str(a))
+    done = write([str(SCRIPTS / "dmk"), "memoryctl.py"], env, "by-base")
     assert done.returncode == 0, done.stderr
-    assert rows(a) == ["by-base"] and rows(b) == []
+    assert rows(a) == ["by-base"] and rows(b) == [] and rows(default) == []
+
+    def embeddings(pool: Path) -> int:
+        with sqlite3.connect(pool / "library.db") as db:
+            return db.execute("select count(*) from chapter_embeddings").fetchone()[0]
+
+    for pool in (a, default):
+        subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "memoryctl.py"), "add-text", "--shelf",
+             "episodes", "--title", "embedded", "--raw", "x", "--create-only"],
+            env=clean_env(**pool_env(pool)), check=True, capture_output=True)
+        with sqlite3.connect(pool / "library.db") as db:
+            (chapter,) = db.execute(
+                "select id from chapters where title='embedded'").fetchone()
+            db.execute(
+                "insert into chapter_embeddings(chapter_id, provider, model, input_text_hash,"
+                " dims, embedding_json, created_at, updated_at) values(?,?,?,?,?,?,?,?)",
+                (chapter, "fixture", "m", "h", 1, "[0.0]", 0, 0))
+        assert embeddings(pool) == 1
+    for script in ("embed_verify.py", "embed_clear.py"):
+        done = subprocess.run(
+            [str(SCRIPTS / "dmk"), script, "--provider", "fixture", "--model", "m"]
+            + (["--confirm"] if script == "embed_clear.py" else []),
+            env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+    assert embeddings(a) == 0 and embeddings(default) == 1
+
+
+def test_relative_paths_are_anchored_to_the_workspace_the_caller_came_in_with(tmp_path):
+    """The workspace .env is the shipped template rendered for another workspace.
+
+    It reassigns the workspace root itself; the caller's relative pool must
+    still mean the caller's workspace.
+    """
+    a, b = tmp_path / "A", tmp_path / "B"
+    for workspace in (a, b):
+        (workspace / "agent-memory").mkdir(parents=True)
+        subprocess.run([sys.executable, "-B", str(SCRIPTS / "memoryctl.py"), "init"],
+                       env=clean_env(**pool_env(workspace / "agent-memory")),
+                       check=True, capture_output=True)
+    template = (SCRIPTS.parent / ".env.template").read_text()
+    (a / ".env").write_text(
+        template.replace("{{WORKSPACE_ROOT}}", str(b)).replace("{{AGENT_NAME}}", "fixture"))
+    for number, chosen in enumerate((
+            {"HMK_AGENT_MEMORY_BASE": "agent-memory", "HMK_DB_PATH": "agent-memory/library.db"},
+            {"HMK_AGENT_MEMORY_BASE": "./agent-memory/"},
+            {"HMK_BASE_DIR": "agent-memory", "HMK_VAULT_DIR": "agent-memory/vault"})):
+        done = write([str(SCRIPTS / "dmk"), "memoryctl.py"],
+                     clean_env(HMK_WORKSPACE_ROOT=str(a), **chosen), f"relative-{number}")
+        assert done.returncode == 0, done.stderr
+    assert rows(a / "agent-memory") == ["relative-0", "relative-1", "relative-2"]
+    assert rows(b / "agent-memory") == []
+    # With no pool named, the template's workspace is used, as before.
+    done = write([str(SCRIPTS / "dmk"), "memoryctl.py"],
+                 clean_env(HMK_WORKSPACE_ROOT=str(a)), "fallback")
+    assert done.returncode == 0, done.stderr
+    assert rows(b / "agent-memory") == ["fallback"]
 
 
 def test_a_caller_that_chose_no_pool_still_gets_the_workspace_pool(pools):

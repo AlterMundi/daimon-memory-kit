@@ -12,19 +12,57 @@ if [ -z "${HMK_WORKSPACE_ROOT:-}" ]; then
 fi
 export HMK_WORKSPACE_ROOT
 
-# The pool is chosen once. A caller that already names one (a database, a
-# memory base or a vault) keeps all of it: the workspace .env then supplies
-# provider settings only, and none of its pool variables is used. A caller
-# that names none gets the workspace's pool from .env, as before.
-POOL_VARS="HMK_DB_PATH HERMES_DB_PATH HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE \
-HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE HMK_VAULT_DIR"
-CALLER_CHOSE=""
-for var in $POOL_VARS; do
+# The pool is chosen once, on entry. A caller that names one (a database or a
+# memory base) keeps all of it: its paths are anchored to the workspace it
+# came in with, before the workspace .env is read; every pool variable is then
+# set to that one resolved pool, so every script reads and writes the same
+# place; and the .env supplies provider settings only. A selection that cannot
+# be resolved to one pool is refused before anything runs. A caller that names
+# none gets the workspace's pool from .env, as before.
+ENTRY_ROOT="$HMK_WORKSPACE_ROOT"
+DB_VARS="HMK_DB_PATH HERMES_DB_PATH"
+BASE_VARS="HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE"
+
+anchored() {
+    local val="${1%/}"
+    case "$val" in
+        /*) printf '%s' "$val" ;;
+        *) printf '%s' "$ENTRY_ROOT/${val#./}" ;;
+    esac
+}
+
+refuse() {
+    echo "dmk: $1" >&2
+    exit 2
+}
+
+CALLER_DB=""
+CALLER_BASE=""
+CALLER_VAULT=""
+for var in $DB_VARS; do
     if [ -n "${!var:-}" ]; then
-        printf -v "CALLER_$var" '%s' "${!var}"
-        CALLER_CHOSE=1
+        val="$(anchored "${!var}")"
+        if [ -n "$CALLER_DB" ] && [ "$CALLER_DB" != "$val" ]; then
+            refuse "the caller names two databases; name one pool"
+        fi
+        CALLER_DB="$val"
     fi
 done
+for var in $BASE_VARS; do
+    if [ -n "${!var:-}" ]; then
+        val="$(anchored "${!var}")"
+        if [ -n "$CALLER_BASE" ] && [ "$CALLER_BASE" != "$val" ]; then
+            refuse "the caller names two memory bases; name one pool"
+        fi
+        CALLER_BASE="$val"
+    fi
+done
+if [ -n "${HMK_VAULT_DIR:-}" ]; then
+    CALLER_VAULT="$(anchored "$HMK_VAULT_DIR")"
+fi
+if [ -n "$CALLER_DB$CALLER_VAULT" ] && [ -z "$CALLER_BASE" ]; then
+    refuse "name the memory base (HMK_AGENT_MEMORY_BASE) together with the database or vault"
+fi
 
 # Load .env from workspace root if present
 if [ -f "$HMK_WORKSPACE_ROOT/.env" ]; then
@@ -34,15 +72,20 @@ if [ -f "$HMK_WORKSPACE_ROOT/.env" ]; then
     set +a
 fi
 
-if [ -n "$CALLER_CHOSE" ]; then
-    for var in $POOL_VARS; do
-        saved="CALLER_$var"
-        if [ -n "${!saved+set}" ]; then
-            export "$var=${!saved}"
-        else
-            unset "$var"
-        fi
+if [ -n "$CALLER_BASE" ]; then
+    export HMK_WORKSPACE_ROOT="$ENTRY_ROOT"
+    CALLER_DB="${CALLER_DB:-$CALLER_BASE/library.db}"
+    for var in $DB_VARS; do
+        export "$var=$CALLER_DB"
     done
+    for var in $BASE_VARS; do
+        export "$var=$CALLER_BASE"
+    done
+    if [ -n "$CALLER_VAULT" ]; then
+        export HMK_VAULT_DIR="$CALLER_VAULT"
+    else
+        unset HMK_VAULT_DIR
+    fi
 fi
 
 # Absolutize any relative HMK_* paths against workspace root.
