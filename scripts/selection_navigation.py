@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from capturectl import digest, wire, title_conflicts
+from capturectl import digest, wire, title_conflicts, identical_evidence
 from codex_coordinator import checkpoint
 from deep_recall import Reader, tool_spec
 import portable_capture as selection
@@ -303,6 +303,15 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
                 source_pages.validate_citations(value, effective_sources(job))
                 if backend is not None:
                     with backend.connect() as con:
+                        for record in value['records']:  # before records merge
+                            if record['operation'] == 'add' and not con.execute(
+                                    'SELECT 1 FROM shelves WHERE name=?', (record['shelf'],)).fetchone():
+                                raise ValueError(f"add {record['key']!r} names a shelf that does not exist")
+                        for record in decision['records']:  # the writer's rule, asked early
+                            same = identical_evidence(con, record)
+                            if same:
+                                raise ValueError(f"{record['key']!r} has the same evidence as current record "
+                                                 f"{same['id']}; revise that record instead of adding another")
                         conflicts = title_conflicts(con, decision)
                     if conflicts:
                         job['title_conflicts'] = conflicts

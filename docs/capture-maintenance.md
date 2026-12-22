@@ -99,23 +99,35 @@ or silently accept an uncertain old backup merely because its pathname exists.
 
 ## Halted source-selection titles
 
-A valid JSON selection can exhaust its ordinary corrections because a proposed
-recognition title is not a literal phrase in that record's selected sources.
-Current validation identifies the record index and explains the exact substring
-requirement. Inspect the retained selection; do not clear its halt or keep
-invoking the generator. Transport retry does not repair a completed decision.
+A record's title names the knowledge in the author's own words; it need not occur in
+the sources. One rule (`dmk_scope.title_hold`) judges every writer's title (the capture
+selection, the ledger and the harvest): it refuses an empty title, control characters
+and a title dominated by paths, commands, references or hashes. What a title claims is
+asked of the selector by its policy; no further model call checks it.
+
+Identity is decided by the writer (`capturectl.identical_evidence`) on the evidence in
+its final form: a captured record whose quoted evidence equals a current record's is
+refused, naming that record; the way out is revising it. Title, key and how a source
+was named (`memory:<id>` or `memory:<UID>`, a repeated reference) are not identity. The
+selection asks the same function before the commit, as a correction; a refusal inside
+the writer's transaction reopens the selection like a title collision. An add naming a
+shelf that does not exist is a correction too.
+
+A valid JSON selection can still exhaust its ordinary corrections because a proposed
+title is refused by that rule. Inspect the retained selection; do not clear its halt
+or keep invoking the generator. Transport retry does not repair a completed decision.
 
 For this specific failure, use the installed worker runtime and its original
 profile/model implementation:
 
 ```
 python scripts/repair_selection_titles.py --profile <receiving-profile> \
-  --sequence <current-batch> --reason 'Repair unsupported recognition titles only'
+  --sequence <current-batch> --reason 'Repair refused titles only'
 ```
 
 This explicit operation uses the configured native reviewer once, without tools
 or native memory. It verifies the owner, unchanged source revisions, producer
-implementation and current complete canonical evidence. Only unsupported titles
+implementation and current complete canonical evidence. Only refused titles
 may change; sources, record count/order, valid titles, decisions and links must
 remain identical. Dropping work or changing interpretation fails validation.
 The complete repaired proposal must pass the ordinary evidence contract and

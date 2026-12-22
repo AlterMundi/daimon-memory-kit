@@ -1,4 +1,4 @@
-"""Recovery changes only unsupported recognition titles, never selected meaning."""
+"""Recovery changes only titles the shared rule refuses, never selected meaning."""
 # ruff: noqa: F811
 import copy
 import json
@@ -10,12 +10,15 @@ from portable_producer import process_once
 from repair_selection_titles import repair
 
 
+TECHNICAL='/srv/a/b.py --flag 0123456789abcdef ~/x/y.json'
+
+
 def halted(setup,tmp_path):
     memory,inbox,state,propose,binding,_,_=setup
     value=configuration(tmp_path,memory,inbox,state,binding)
     def invalid(request,directory):
         result=propose(request,directory)
-        result['selection']['records'][0]['title']='Unsupported invented heading'
+        result['selection']['records'][0]['title']=TECHNICAL  # refused by dmk_scope.title_hold
         return result
     result=process_once(memory,inbox,state,invalid,binding,retrieval='lexical')
     assert result['state']=='pending'
@@ -61,7 +64,7 @@ def test_review_cannot_drop_work_or_change_meaning_and_rejected_result_is_reused
     if change=='source':s['records'][0]['source_ids']=['guessed']
     if change=='link':s['links']=[dict(source='jo',target='jo',link_type='changed')]
     if change=='reason':s['reason']='Different interpretation'
-    if change=='unsupported_title':s['records'][0]['title']='Still invented'
+    if change=='unsupported_title':s['records'][0]['title']=TECHNICAL
     calls=[]
     def native(*a):calls.append(1);return result
     for _ in range(2):

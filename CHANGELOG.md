@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+- Capture titles follow the harvest's rule: a title names the knowledge in the author's words and
+  need not be a quotation of the sources. One check, `dmk_scope.title_hold`, judges the worker's
+  selection, the ledger, the harvest and the title repair tool. An add naming a missing shelf is a
+  correction instead of a crash in the writer.
+- Capture identity is decided by the writer on the evidence in its final form: a record whose
+  quoted evidence equals a current record's is refused, naming it; the way out is revising it.
+  Title, key and how a source was named are not identity.
+
 - Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
   itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it
   again, at most once per run and not before a known reset time. Both retained dispatches

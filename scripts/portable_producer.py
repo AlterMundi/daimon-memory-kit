@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import time
 
-from capturectl import CaptureLedger, CanonicalTitleConflict, title_conflicts, digest, wire
+from capturectl import CaptureLedger, CanonicalTitleConflict, CanonicalEvidenceConflict, title_conflicts, digest, wire
 from codex_coordinator import checkpoint, sync_directory
 import codex_projection as artifacts
 import portable_capture as selection
@@ -86,7 +86,8 @@ def _refresh_changed_context(memory, job, job_path):
             return
         row = con.execute('SELECT state,reason,payload_json,decision_hash FROM capture_events WHERE stream_id=? AND sequence=?',
             ('portable:'+digest(job['owner']),job['sequence'])).fetchone()
-    if row is None or row['state'] != 'failed' or row['reason'] not in {'CanonicalContextChanged', 'CanonicalTitleConflict'}:
+    if row is None or row['state'] != 'failed' or row['reason'] not in {
+            'CanonicalContextChanged', 'CanonicalTitleConflict', 'CanonicalEvidenceConflict'}:
         return
     if 'proposal' not in job:
         return  # Already reopened; do not discard the new attempt on each call.
@@ -95,7 +96,7 @@ def _refresh_changed_context(memory, job, job_path):
     event = json.loads(row['payload_json'])
     if event['content'] != wire(job['inputs']) or event['event_id'] != 'portable-batch:'+job['input_hash']:
         raise ValueError('failed source event does not match frozen producer input')
-    if row['reason'] == 'CanonicalTitleConflict':
+    if row['reason'] in {'CanonicalTitleConflict', 'CanonicalEvidenceConflict'}:
         if job.get('title_reconciliations', 0) >= 2:
             raise ValueError('title reconciliation remains pending after two attempts; inspect retained work')
         with memory.connect() as con:
@@ -438,7 +439,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         try:
             receipt = ledger.assess(staged['event_key'],decision,_validator=preserve,_source_excerpts=True)
         except (CanonicalContextChanged, CanonicalTitleConflict) as error:
-            return {'state':'pending','reason':('canonical title conflict; reconcile current original' if isinstance(error, CanonicalTitleConflict)
+            return {'state':'pending','reason':('identical evidence; revise the current record' if isinstance(error, CanonicalEvidenceConflict)
+                else 'canonical title conflict; reconcile current original' if isinstance(error, CanonicalTitleConflict)
                 else 'canonical context changed; next invocation refreshes evidence'),
                 'processed_through':index['after'],'proposer_invoked':proposer_invoked,
                 'event_key':staged['event_key']}
