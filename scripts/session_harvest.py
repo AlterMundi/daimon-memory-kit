@@ -1383,6 +1383,28 @@ def proposal_body(item, provenance):
     return '\n'.join(lines) + '\n'
 
 
+def apply_guard(sueno_config, stop_file=None):
+    """The hand-run apply's `before_effect`: STOP (sueno.json's outbox STOP, or `stop_file`) and
+    the human's return since the command started, by the watcher's own `human_since` over the
+    sources sueno.json names. A source that cannot be read halts too."""
+    import sueno_watch  # shipped beside this script
+    cfg = sueno_watch.load(sueno_config)
+    stop = Path(sueno_watch.absolute_path(stop_file, 'cli --stop-file')) if stop_file else sueno_watch.stop_file(cfg)
+    started = sueno_watch.now()
+
+    def before_effect(effect):
+        if stop.exists():
+            return f'STOP is present ({stop})'
+        try:
+            human = sueno_watch.human_since(cfg, started)
+        except sueno_watch.Unreadable as error:
+            return f'cannot tell whether a human returned: {error}'
+        if human:
+            return f"a human turn arrived ({human['source']} {human['id']})"
+        return None
+    return before_effect
+
+
 def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None):
     """Route every unconsolidated item; with apply (live), perform each and checkpoint it.
     `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
@@ -1585,6 +1607,9 @@ def main(argv=None):
             p.add_argument('--answer-file', required=True)
         if name == 'consolidate':
             p.add_argument('--apply', action='store_true')
+            p.add_argument('--sueno-config', help="Sueño's sueno.json: its STOP file and the watcher's sources "
+                                                  "for the human's return, checked before every effect")
+            p.add_argument('--stop-file', help='a STOP file to check instead of the one in sueno.json')
     args = parser.parse_args(argv)
     try:
         if getattr(args, 'answer_file', None) is not None:
@@ -1622,9 +1647,19 @@ def command(args, profile):
     elif args.command == 'expire':
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))
     elif args.command == 'consolidate':
-        for effect in consolidate(profile, apply=args.apply):
+        before_effect = None
+        if args.apply and profile['mode'] == 'live':
+            if not args.sueno_config:
+                print("session_harvest: consolidate --apply on a live profile needs --sueno-config: STOP and "
+                      "the human's return are checked before every effect", file=sys.stderr)
+                return 2
+            before_effect = apply_guard(args.sueno_config, args.stop_file)
+        halted = False
+        for effect in consolidate(profile, apply=args.apply, before_effect=before_effect):
             effect.pop('body', None)
+            halted = halted or bool(effect.get('halted'))
             print(json.dumps(effect, ensure_ascii=False))
+        return 4 if halted else 0
     else:
         _, cursor_path, _, nights = state_paths(profile)
         latest = max(nights.iterdir(), default=None) if nights.exists() else None

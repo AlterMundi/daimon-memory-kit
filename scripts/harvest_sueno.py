@@ -19,7 +19,8 @@ pending request, then its answer), and every step can run again without duplicat
 - STOP (a file in the outbox directory) and the human's return are checked immediately before
   every effect: the plan, the resume and the admission. A refused check performs nothing; the
   request stays pending with its wake, and the next authorized run continues it;
-- `collect` and `consolidate --apply` are the owner's (session_harvest.py, by hand); their
+- `collect` and `consolidate --apply` are the owner's (session_harvest.py, by hand); the apply
+  needs `--sueno-config` and checks STOP and the human's return before every effect, and its
   effects are create-only, keyed `<request>#<item>`.
 
 The question is a routine `harvest` module original with an internal return address, written by

@@ -17,7 +17,9 @@ example configuration is in `templates/sueno.json.example`.
 
 The second half belongs to the owner, who runs it by hand with
 `session_harvest.py` (see [session-harvest.md](session-harvest.md)): `collect`
-reads the answer the core recorded, and `consolidate --apply` writes it.
+reads the answer the core recorded, and `consolidate --apply --sueno-config
+<sueno.json>` writes it, checking STOP and the human's return before every
+effect.
 Automating that half is a later step.
 
 ## One record per request, and every step can run again
@@ -63,8 +65,18 @@ only made when the run starts.
 - An interrupted canary is not spent.
 
 STOP also holds the watcher. While STOP is present it writes no wake, spends no
-canary and starts no pipeline. `session_harvest.consolidate(before_effect=...)`
-offers the same check before each pool write, for the automated second half.
+canary and starts no pipeline.
+
+The owner's hand-run apply is guarded the same way. On a live profile,
+`session_harvest.py consolidate --apply` refuses to run (exit 2) without
+`--sueno-config <sueno.json>`. Before every effect it checks:
+- STOP: the file in `outbox`, or the file named by `--stop-file`;
+- a human turn since the command started, read by the watcher's own
+  `human_since` over the sources `sueno.json` names. A source that cannot be
+  read also halts.
+
+A halt performs nothing more and exits 4. The item stays unconsolidated, and
+running the command again once STOP is cleared writes it exactly once.
 
 ## Configuration
 

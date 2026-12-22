@@ -20,7 +20,12 @@
     only its own write.
   - `settle_accepted` completes an acceptance interrupted between the answer
     and the cursor.
-  - `consolidate(before_effect=...)` checks before each pool write.
+  - `consolidate(before_effect=...)` checks before each pool write. The
+    hand-run `consolidate --apply` on a live profile requires
+    `--sueno-config` (optionally `--stop-file`). It checks STOP and the
+    human's return (the watcher's `human_since`) before every effect, and a
+    halt exits 4. **Breaking** for a live `consolidate --apply` run without
+    it: it now exits 2.
   - `parse_answer` refuses a block that is not an object.
   - STOP and the human's return are checked before every effect, the watcher
     spends no wake while STOP is present, and `check --dry-run` writes

@@ -375,6 +375,53 @@ def test_r2_a_halt_between_two_writes_keeps_the_first_and_holds_the_second(sueno
     assert len(s.rows()) == 2
 
 
+def answered_by_hand(s):
+    """Night, then the core answers and the owner collects; nothing is applied yet."""
+    s.wake()
+    s.sh('night')
+    for rid in s.pending():
+        put_docs(core_store(s.profile), harvest_original(rid), *answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format('x')))
+        assert harvest.collect_answer(s.profile, rid, now=NOW)['state'] == 'answered'
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    return lambda *more: harvest.main(['consolidate', '--profile', profile, '--apply', *more])
+
+
+def test_the_hand_run_apply_writes_nothing_while_stop_is_present(sueno, capsys):
+    s = sueno
+    apply = answered_by_hand(s)
+    s.stop.parent.mkdir(parents=True, exist_ok=True)
+    s.stop.touch()
+    assert apply('--sueno-config', s.cfg) == 4 and s.rows() == []
+    assert 'STOP is present' in capsys.readouterr().out
+    s.stop.unlink()
+    assert apply('--sueno-config', s.cfg) == 0 and len(s.rows()) == 1
+    assert apply('--sueno-config', s.cfg) == 0 and len(s.rows()) == 1
+
+
+def test_the_hand_run_apply_checks_a_named_stop_file(sueno, tmp_path):
+    s = sueno
+    apply = answered_by_hand(s)
+    stop = tmp_path / 'my-STOP'
+    stop.touch()
+    assert apply('--sueno-config', s.cfg, '--stop-file', str(stop)) == 4 and s.rows() == []
+    stop.unlink()
+    assert apply('--sueno-config', s.cfg, '--stop-file', str(stop)) == 0 and len(s.rows()) == 1
+
+
+def test_the_hand_run_apply_stops_when_the_human_returns(sueno, monkeypatch):
+    s = sueno
+    apply = answered_by_hand(s)
+    real = sueno_watch.human_since
+    monkeypatch.setattr(sueno_watch, 'human_since', lambda cfg, after: (human_turn(s.gateway, after + HOUR),
+                                                                         real(cfg, after))[1])
+    assert apply('--sueno-config', s.cfg) == 4 and s.rows() == []
+
+
+def test_the_hand_run_apply_on_a_live_profile_needs_the_guard(sueno):
+    apply = answered_by_hand(sueno)
+    assert apply() == 2 and sueno.rows() == []
+
+
 def test_r2_a_top_level_list_is_an_invalid_answer_not_a_crash():
     with pytest.raises(ValueError, match='JSON object'):
         harvest.parse_answer('<harvest>[]</harvest>')
