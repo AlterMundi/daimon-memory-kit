@@ -10,14 +10,16 @@
   read original resolve to one name where a selection enters.
 - A capture batch that does not move stays where it is and is seen: every new head batch is
   recorded with its cycles before it is worked on, including later batches of the same cycle; the
-  `capture_stopped` alert goes out in the same cycle when corrections run out (or a selection again
-  is left unfinished) and at the start of the second cycle with the same head for any other cause,
+  `capture_stopped` alert goes out in the same cycle when corrections run out (or a requested
+  selection again cannot be built) and at the start of the second cycle with the same head for any other cause,
   with the batch, a safe reason and the operation that works from that state (also in the Alerts
   projection's summary and action), and withdraws when the head moves. The night report shows "Capture stopped since batch N". `memory_runtime.py
   set-aside` sets the head batch aside from any state without reading its original (including a
-  batch begun by another version, which the version switch names); `reselect` selects it again
-  after verifying its original, with one durable commit (an unfinished one writes nothing until
-  `reselect` is run again). A final record without `kind` or `why_durable` is a correction, not a
+  batch begun by another version, which the version switch names); `reselect` verifies its original
+  and only requests it back to be selected again; the worker builds it, and `set-aside` withdraws
+  a request from any state without reading the original. Each command's one write tells the truth
+  when it reports an error (not recorded, or recorded without confirmed durability). The alert,
+  the worker status and the night report show one record derived from the current head. A final record without `kind` or `why_durable` is a correction, not a
   partial write. A decided batch whose sources cannot be restored now finishes. A
   malformed lookup envelope is a correction; each lookup request is judged once by its reader.
 

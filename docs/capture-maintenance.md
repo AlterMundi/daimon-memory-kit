@@ -168,13 +168,15 @@ batch is recorded before it is worked on, at the start of a cycle and before eve
 step within it, with how many cycles have started with it (`capture-head.json` in the state
 directory), so a cycle cut short during any batch is still counted. A selection again
 committed into the head slot starts its count anew. The operational alert `capture_stopped`
-goes out in the same cycle when a selection spends its corrections or a selection again is
-left unfinished, and at the start of the second cycle with the same head for any other cause
+goes out in the same cycle when a selection spends its corrections or a requested selection
+again cannot be built, and at the start of the second cycle with the same head for any other cause
 (including a cycle that never finished). It carries the batch, since when, the cycles and a
 safe reason (a code and an exception class, never raw text), and names the operation that
 gets the head out of the state it stands in; the projection the receiving Alerts service
 reads carries the same batch, reason and operation in its summary and action. It withdraws
-by itself when the head moves. The night report shows it under "Could not be learned" as
+by itself when the head moves. One record (`stopped` in `capture-head.json`), derived again
+from the head at the end of every cycle, is what the alert, the worker status and the night
+report show, in the same words; the night report lists it under "Could not be learned" as
 "Capture stopped since batch N".
 
 ```
@@ -190,17 +192,23 @@ python scripts/memory_runtime.py reselect  --profile <profile> --sequence <batch
   restoring its sources, which were verified when the write happened.
 - No batch prepared yet (a captured source that cannot be restored or parsed): nothing to
   set aside; the alert says so. Fix the cause and the next cycle retries (#158).
-- A selection again whose head job was not written: `reselect` again, which finishes it.
+- A selection again requested but not built (its original cannot be verified):
+  `set-aside --sequence <the set-aside batch>`, which withdraws the request.
 
-`reselect` makes a fresh selection of a batch set aside on request, as the next head
-batch. It reads the archived job, checks it against the ledger and checks the fingerprint
-of each source revision restored from the inbox; when any of that fails, or capture is in
-the middle of another batch, it says so and changes nothing. One durable write decides: the
-request in `set-aside.json`, naming the head batch. The head job is written after it, derived
-only from the verified original and that request. If that write fails, the worker freezes and
-writes nothing in that slot (`reselection_incomplete`, alerted at once) until `reselect` is run
-again, which writes the same job. Every write after a selection again (or a set-aside batch)
-is decided is finished by the next run without another model call.
+`reselect` puts a batch set aside on request back to be selected again. It verifies the
+archived job against the ledger and the fingerprint of each source revision restored from
+the inbox, and writes only the request (in `set-aside.json`); it never builds the batch. The
+worker builds it in the next free head slot, before later input, verifying the original
+again. If it cannot (the original was damaged since), the alert goes out at once and names
+`set-aside` with the set-aside batch's number, which withdraws the request without reading
+the original, from any state: the request alone, or its batch already built at the head
+(which is then set aside as above). The next input then proceeds.
+
+`set-aside`, `reselect` and the withdrawal each make one write. When that write reports an
+error (an fsync after the rename, for example), they read it back and tell the truth: "not
+recorded; nothing will happen", or recorded with durability not confirmed (`"durable":
+false`; for `reselect`, with the `set-aside` command that withdraws it). Every later write
+is the worker's and is finished by its next run without another model call.
 
 A final selection is validated whole before anything is written, including a self-link
 that vanishes, an applied selection that selects nothing once combined, and a record

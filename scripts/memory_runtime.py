@@ -235,9 +235,9 @@ def run(value, profile_path=None):
         value["context"],
         organize=organize,
         snapshot_policy=value.get("snapshots"),
-        # The exact operations an alert names (set a held batch aside; finish a selection again).
+        # The exact operation an alert names to set a held batch aside (or withdraw a selection
+        # again); the being can run it.
         set_aside_command=_operation("set-aside", profile_path),
-        reselect_command=_operation("reselect", profile_path),
         **value["budgets"],
     )
     if 'routine_backup' in value.get('snapshots',{}):
@@ -550,8 +550,8 @@ def main(argv=None):
         elif args.command == "retry":
             result = retry(value, args.request, args.reason)
         elif batch:
-            # No model call: the next cycle decides the head batch as set aside, or makes a fresh
-            # selection of a set-aside batch from its verified original (reselect).
+            # No model call: the next cycle decides the head batch as set aside, or builds a fresh
+            # selection of a set-aside batch from its verified original (reselect only requests it).
             binding = json.loads(Path(value["binding"]).read_text())
             inbox = Inbox(value["inbox"], binding)
             if args.command == "set-aside":
@@ -562,6 +562,12 @@ def main(argv=None):
                                                    args.sequence, args.reason)
             result = dict(schema="dmk.capture-batch/v1", command=args.command, state=entry["state"],
                           sequence=entry["sequence"], network_invoked=False)
+            if entry.get("durable") is False:  # written, but its write reported an error
+                result["durable"] = False
+                result["message"] = "recorded; durability not confirmed"
+                if entry["state"] == "requested":
+                    result["withdraw"] = (f"{_operation('set-aside', args.profile.resolve())} "
+                                          f"--sequence {entry['sequence']} --reason '<why>'")
         elif args.command == "reconcile-policy":
             result = reconcile(value, args.request, args.reason)
         elif args.command in {"pending", "run"}:
@@ -593,6 +599,9 @@ def main(argv=None):
                     schema="hmk.worker-launch/v1",
                     state="failed",
                     error_type=type(error).__name__,
+                    # set-aside and reselect say what happened (e.g. "not recorded; nothing will
+                    # happen"); their messages name batches and states only.
+                    **({"message": str(error)} if batch and isinstance(error, portable_producer.NotRecorded) else {}),
                 )
             )
         )

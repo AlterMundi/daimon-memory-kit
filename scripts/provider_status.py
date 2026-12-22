@@ -51,16 +51,16 @@ ALERTS_PROJECTED_CODES = {
 }
 
 
-STOPPED_STATES = ('prepared', 'decided', 'not_prepared', 'reselection_incomplete')
+STOPPED_STATES = ('prepared', 'decided', 'not_prepared', 'reselection_requested')
 SAFE_CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
 SAFE_TYPE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 SAFE_SINCE = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ')
-OPERATION = re.compile(r"[^\x00-\x1f\x7f]{1,400} --sequence (\d+) --reason '<why>'")
+OPERATION = re.compile(r"[^\x00-\x1f\x7f]{1,300} --sequence (\d+) --reason '<why>'")
 
 
 def stopped_notice(stopped):
-    """Summary (<= 280) and action (<= 500) for a stopped capture head, built only from checked
-    fields: the batch, since when, the cycles, a safe reason code (and exception class) and the
+    """Summary (<= 280) and action (<= 500) for a stopped capture head: the one wording of the
+    alert, the worker status and the night report, built only from checked fields: the batch, since when, the cycles, a safe reason code (and exception class) and the
     exact operation that works from its state. None when a field does not check."""
     try:
         sequence, cycles, state = stopped['sequence'], stopped['cycles'], stopped['state']
@@ -74,9 +74,10 @@ def stopped_notice(stopped):
             return None
     except (KeyError, TypeError):
         return None
-    summary = (f"Memory capture stopped at batch {sequence} since {stopped['since']} ({cycles} cycles; "
+    summary = (f"Capture stopped since batch {sequence} ({stopped['since']}; {cycles} cycles; "
                f"{reason}{', ' + error_type if error_type else ''}).")
-    action = (f'Finish selecting it again: {operation}' if state == 'reselection_incomplete' else
+    action = (f'A selection again waits for this slot and its batch cannot be built; withdraw the request '
+              f'(the batch stays set aside, its original is kept): {operation}' if state == 'reselection_requested' else
               f'Set it aside (its original is kept, nothing else is lost): {operation}' if operation else
               'The next cycle finishes it once its cause is fixed.' if state == 'decided' else
               'No batch is prepared yet, so nothing can be set aside: fix the cause (the captured source, '

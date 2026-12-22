@@ -59,10 +59,9 @@ def _head_sequence(state_dir):
         return None
 
 
-def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, owner, commands):
+def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, owner, command):
     """Raise (or refresh) the stopped-capture alert for the head batch and keep it in the head record."""
-    state, operation = head_operation(memory, state_dir, head['sequence'], commands['set_aside'],
-                                      reselect_command=commands['reselect']) if head['sequence'] else \
+    state, operation = head_operation(memory, state_dir, head['sequence'], command) if head['sequence'] else \
         ('not_prepared', None)
     stopped = dict(sequence=head['sequence'], since=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(head['since_ns'] / 1e9)),
                    cycles=head['cycles'], reason=reason, error_type=error_type, state=state, operation=operation)
@@ -75,7 +74,7 @@ def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, own
     return stopped
 
 
-AT_ONCE = ('corrections_exhausted', 'reselection_incomplete')
+AT_ONCE = ('corrections_exhausted', 'reselection_original_unavailable')
 
 
 def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
@@ -98,8 +97,7 @@ def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
 def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps=6,
         source_budget_bytes=64000, source_max_bytes=None, source_page_bytes=None,
         navigation_steps=4, retrieval='hybrid',
-        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None,
-        reselect_command=None):
+        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None):
     """Invoke finite phases under one launcher lock, preserving each phase journal.
 
     `organize()` must return idle/complete/pending/deferred and own resumable,
@@ -146,7 +144,6 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                 raise ValueError('worker destination changed; explicit reconciliation required')
             if not prior:
                 con.execute('INSERT INTO worker_owner VALUES(?)',(owner,))
-        commands=dict(set_aside=set_aside_command,reselect=reselect_command)
         started=time.time_ns()
         status=dict(schema=SCHEMA,owner=owner,state='running',observed=True,
                     started_ns=started,updated_ns=started,phase=None,steps=0,phases={},
@@ -161,7 +158,7 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
         head=_enter_head(state_dir,inbox,owner,prior,new_cycle=True)
         if head['cycles']>=2:  # the second cycle with the same head, whatever the cause
             status['stopped']=_stop(memory,inbox,state_dir,head,prior.get('reason') or 'cycle_interrupted',
-                                    prior.get('error_type'),notice_sender,owner,commands)
+                                    prior.get('error_type'),notice_sender,owner,set_aside_command)
         held=set()
         outcomes=[]
         cursor=0
@@ -176,6 +173,8 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             try:
                 if phase=='capture':
                     head=_enter_head(state_dir,inbox,owner,head)
+                    if 'stopped' not in head:
+                        status.pop('stopped',None)
                     result=process_once(memory,inbox,state_dir,proposer,context,
                         limit=capture_limit,
                         navigation_steps=navigation_steps,retrieval=retrieval,
@@ -184,7 +183,7 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                         notice_sender=notice_sender,snapshot_policy=snapshot_policy)
                     if result.get('reason_code') in AT_ONCE:  # only a being gets it out: alert in this cycle
                         status['stopped']=_stop(memory,inbox,state_dir,head,result['reason_code'],None,
-                                                notice_sender,owner,commands)
+                                                notice_sender,owner,set_aside_command)
                 elif phase=='organization':
                     if organize:
                         result=organize()
@@ -259,12 +258,13 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                         held.discard(downstream)
             elif phase=='organization' and status['phases'].get('index',{}).get('state')=='idle':
                 held.discard('index')
-        # After the phases: the head as it stands now. Moved: the alert withdraws by itself.
+        # After the phases: the head as it stands now. Moved: the alert withdraws by itself. Still
+        # stopped: the one record (capture-head.json `stopped`) is derived again from the head's
+        # current state, and the alert, this status and the night report all read it.
         capture=status['phases'].get('capture',{})
         now_head=_head_sequence(state_dir)
         if now_head!=head['sequence']:
             Alerts(inbox).resolve('capture-head:'+owner)
-            status.pop('stopped',None)
             head=dict(sequence=now_head,cycles=0,since_ns=time.time_ns(),waiting=capture.get('state')!='idle')
         else:
             head.update(waiting=capture.get('state')!='idle',reason=capture.get('reason_code') or 'inspect_retained_phase_work',
@@ -272,8 +272,13 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             if not head['waiting']:
                 head.pop('stopped',None)
                 Alerts(inbox).resolve('capture-head:'+owner)
-                status.pop('stopped',None)
+            elif head.get('stopped'):
+                _stop(memory,inbox,state_dir,head,head['stopped']['reason'],head['stopped'].get('error_type'),
+                      None,owner,set_aside_command)
         checkpoint(head_path,head)
+        status.pop('stopped',None)
+        if head.get('stopped'):
+            status['stopped']=head['stopped']
         status.pop('set_aside',None)
         if set_aside_view(state_dir):  # what could not be learned because a being set it aside
             status['set_aside']=set_aside_view(state_dir)

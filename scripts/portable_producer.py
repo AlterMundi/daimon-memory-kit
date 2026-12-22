@@ -229,11 +229,20 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                                  'version or set it aside with memory_runtime.py set-aside')
             if digest(job['inputs']) != job['input_hash']:
                 raise ValueError('producer inputs changed')
-        elif pending_reselection(state_dir, sequence):
-            # A selection again was committed into this slot but its job was not written: nothing is
-            # frozen or written here; running reselect again finishes it.
-            return {'state':'pending','reason':'selection again not finished','reason_code':'reselection_incomplete',
-                    'processed_through':index['after'],'proposer_invoked':False}
+        elif (pending_reselection(state_dir) and not index.get('window_group')
+                and not (state_dir/f"source-group-after-{index['after']}.json").exists()):
+            # A requested selection again takes the next free head slot, before later input. Its
+            # batch is built here, from the original verified again; reselect itself builds nothing.
+            entry = pending_reselection(state_dir)
+            try:
+                original = archived_original(memory, inbox, state_dir, entry)
+            except OriginalUnavailable as error:
+                return {'state':'pending','reason':str(error),'reason_code':'reselection_original_unavailable',
+                        'processed_through':index['after'],'proposer_invoked':False}
+            job = _reselection_job(original, entry, entry['requests'][-1], sequence)
+            if job['owner'] != owner:
+                raise ValueError('pending producer binding changed; preserve and reconcile explicitly')
+            checkpoint(job_path, job)
         else:
             group_path = state_dir/f"source-group-after-{index['after']}.json"
             if group_path.exists():
@@ -585,10 +594,52 @@ def _head(state_dir):
     return capture_cursor(json.loads(index_path.read_text())) if index_path.exists() else None
 
 
+class NotRecorded(ValueError):
+    """A request's write failed and reading it back shows it was not recorded: nothing will happen."""
+    def __init__(self, what):
+        super().__init__(f'{what} was not recorded; nothing will happen')
+
+
+def _recorded(write, read_back, what):
+    """Write one request. When the write reports an error (as an fsync after the rename can),
+    read it back and tell the truth: not recorded (NotRecorded), or recorded with its
+    durability not confirmed (returns False). True when the write succeeded."""
+    try:
+        write()
+        return True
+    except OSError:
+        try:
+            applied = read_back()
+        except (OSError, ValueError, KeyError, TypeError):
+            applied = False
+        if not applied:
+            raise NotRecorded(what) from None
+        return False
+
+
+def _withdraw(state_dir, entry, reason):
+    """Give up a requested selection again without reading its original: the batch is set aside again."""
+    at = time.time_ns()
+    def change(e):
+        e['requests'][-1]['withdrawn'] = dict(note=reason.strip()[:500], at=at)
+        e['state'] = 'set_aside'
+        return e
+    def read_back():
+        e = next(x for x in set_aside_entries(state_dir) if x['sequence'] == entry['sequence'])
+        return e['state'] == 'set_aside' and e['requests'][-1].get('withdrawn', {}).get('at') == at
+    durable = _recorded(lambda: _registry_update(state_dir, entry['sequence'], change), read_back,
+                        'the withdrawal')
+    return dict(state='reselection_withdrawn', sequence=entry['sequence'], **({} if durable else {'durable': False}))
+
+
 def set_aside(memory, inbox, state_dir, sequence, reason):
     """Set the head batch aside on request, from any state it is retained in, including work begun
     by another version: the next cycle decides it as omitted without reading its original or any
-    of its answers, keeps the original and lists it as could not be learned. No model call."""
+    of its answers, keeps the original and lists it as could not be learned. No model call.
+
+    Named by the batch that was set aside, a requested selection again is withdrawn instead, from
+    any state: the request alone (its original need not be readable) or its batch already built
+    at the head (that batch is set aside as above)."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError('a reason is required to set a batch aside')
     state_dir = Path(state_dir).absolute()
@@ -596,7 +647,17 @@ def set_aside(memory, inbox, state_dir, sequence, reason):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         index = _head(state_dir)
         head = (index['sequence'] if index else 0) + 1
-        path = state_dir/f'batch-{sequence}.json'
+        path = state_dir/f'batch-{head}.json'
+        entry = next((e for e in set_aside_entries(state_dir)
+                      if e['sequence'] == sequence and e['state'] == 'reselecting'), None)
+        if entry:
+            try:
+                built = json.loads(path.read_text())['inputs']['reselection']['of'] == sequence
+            except (OSError, ValueError, KeyError, TypeError):
+                built = False
+            if not built:
+                return _withdraw(state_dir, entry, reason)
+            sequence = head
         if sequence != head:
             raise ValueError(f'batch {sequence} is not the head batch ({head})')
         if not path.exists():
@@ -605,8 +666,10 @@ def set_aside(memory, inbox, state_dir, sequence, reason):
         if job.get('state') == 'complete' or _committed(memory, job):
             raise ValueError(f'batch {sequence} is already decided; the next cycle moves on')
         job['set_aside'] = dict(note=reason.strip()[:500], at=time.time_ns())
-        checkpoint(path, job)
-        return dict(state='set_aside_requested', sequence=sequence)
+        durable = _recorded(lambda: checkpoint(path, job),
+                            lambda: json.loads(path.read_text()).get('set_aside') == job['set_aside'],
+                            'setting it aside')
+        return dict(state='set_aside_requested', sequence=sequence, **({} if durable else {'durable': False}))
 
 
 class OriginalUnavailable(ValueError):
@@ -647,8 +710,7 @@ def archived_original(memory, inbox, state_dir, entry):
 
 
 def _reselection_job(original, entry, request, head):
-    """The head job of a selection again, derived only from the verified original and the committed
-    request, so running reselect again writes the same job."""
+    """The head job of a selection again, derived only from the verified original and the request."""
     inputs = dict(original['inputs'], reselection=dict(of=entry['sequence'], selection=request['selection']))
     return dict(owner=original['owner'], sequence=head, inputs=inputs, input_hash=digest(inputs),
                 code_hash=_code_hash(), request=dict(messages=selection.block_messages(inputs['sources'], [], inputs['context']),
@@ -656,57 +718,46 @@ def _reselection_job(original, entry, request, head):
                 retrieval=original.get('retrieval', 'hybrid'), created_ns=request['at'], state='prepared')
 
 
-def pending_reselection(state_dir, head):
-    """The set-aside entry whose committed selection again is the head batch, if any."""
-    return next((e for e in set_aside_entries(state_dir) if e['state'] == 'reselecting'
-                 and e['requests'] and e['requests'][-1]['batch'] == head), None)
+def pending_reselection(state_dir):
+    """The oldest requested selection again. The worker builds its batch in the next free head slot;
+    once built, the batch is the head until it is decided."""
+    return next((e for e in set_aside_entries(state_dir) if e['state'] == 'reselecting'), None)
 
 
 def reselected_since(state_dir, head, since_ns):
-    """A being committed a selection again into the head slot after `since_ns`."""
-    entry = pending_reselection(state_dir, head)
-    return bool(entry) and entry['requests'][-1]['at'] > since_ns
+    """A being requested a selection again after `since_ns` and the head slot is still free for it."""
+    entry = pending_reselection(state_dir)
+    return bool(entry) and entry['requests'][-1]['at'] > since_ns and not (Path(state_dir)/f'batch-{head}.json').exists()
 
 
 def reselect(memory, inbox, state_dir, sequence, reason):
-    """Select a set-aside batch again, as the next head batch, from its verified original. When
-    the original cannot be verified, or capture is in the middle of another batch, it says so and
-    changes nothing.
-
-    One durable write decides: the request in set-aside.json (state `reselecting`, naming the head
-    batch). Everything before it only reads. The head job written after it is derived from the
-    original and the request; if writing it fails, the head waits without writing anything (the
-    worker reports `reselection_incomplete`) and running reselect again finishes it."""
+    """Request a fresh selection of a set-aside batch. It verifies the original (the archived job
+    against the ledger and each source fingerprint) and writes only the request; it never builds
+    the batch. The worker builds it in the next free head slot, verifying the original again.
+    When the original cannot be verified it says so and changes nothing. `set-aside` with the same
+    batch withdraws the request, from any state."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError('a reason is required to select a batch again')
     state_dir = Path(state_dir).absolute()
     with _lock(inbox) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         entry = next((e for e in set_aside_entries(state_dir) if e['sequence'] == sequence), None)
-        index = _head(state_dir)
-        head = (index['sequence'] if index else 0) + 1
-        resume = bool(entry) and entry['state'] == 'reselecting' and pending_reselection(state_dir, head) == entry
-        if not entry or (entry['state'] != 'set_aside' and not resume):
+        if entry and entry['state'] == 'reselecting':
+            raise ValueError(f'batch {sequence} is already requested to be selected again; '
+                             f'set-aside --sequence {sequence} withdraws the request')
+        if not entry or entry['state'] != 'set_aside':
             raise ValueError(f'no batch {sequence} is set aside')
-        original = archived_original(memory, inbox, state_dir, entry)
-        job_path = state_dir/f'batch-{head}.json'
-        if resume:
-            request = entry['requests'][-1]
-            if job_path.exists():
-                return dict(state='reselecting', sequence=sequence, batch=head)
-        else:
-            if (job_path.exists() or (index or {}).get('window_group') or pending_reselection(state_dir, head)
-                    or (state_dir/f"source-group-after-{(index or {}).get('after', 0)}.json").exists()):
-                raise ValueError(f'capture is in the middle of batch {head}; select batch {sequence} again after it moves')
-            request = dict(reason=reason.strip()[:500], at=time.time_ns(), batch=head,
-                           selection=len(entry['selections'])+1)
-            def change(e):
-                e['requests'].append(request)
-                e['state'] = 'reselecting'
-                return e
-            _registry_update(state_dir, sequence, change)  # the commit
-        checkpoint(job_path, _reselection_job(original, entry, request, head))
-        return dict(state='reselecting', sequence=sequence, batch=head)
+        archived_original(memory, inbox, state_dir, entry)
+        request = dict(reason=reason.strip()[:500], at=time.time_ns(), selection=len(entry['selections'])+1)
+        def change(e):
+            e['requests'].append(request)
+            e['state'] = 'reselecting'
+            return e
+        def read_back():
+            e = next(x for x in set_aside_entries(state_dir) if x['sequence'] == sequence)
+            return e['state'] == 'reselecting' and e['requests'][-1]['at'] == request['at']
+        durable = _recorded(lambda: _registry_update(state_dir, sequence, change), read_back, 'the request')
+        return dict(state='requested', sequence=sequence, **({} if durable else {'durable': False}))
 
 
 def set_aside_view(state_dir):
@@ -715,17 +766,18 @@ def set_aside_view(state_dir):
             for e in set_aside_entries(state_dir) if e['state'] != 'reselected']
 
 
-def head_operation(memory, state_dir, sequence, command, *, reselect_command=None):
-    """The operation that gets the head batch out of the state it stands in: `set-aside` for a
-    prepared batch not yet decided; `reselect` again for a selection again whose job was not
-    written; none for a decided one (the next cycle finishes it without its sources) or one not
-    prepared yet (fix the cause and the next cycle retries)."""
+def head_operation(memory, state_dir, sequence, command):
+    """The state the head batch stands in and the operation that gets it out: `set-aside` for a
+    prepared batch not yet decided, and for a requested selection again not yet built (it withdraws
+    the request; the original need not be readable); none for a decided one (the next cycle
+    finishes it without its sources) or one not prepared yet (fix the cause and the next cycle
+    retries)."""
+    command = command or 'memory_runtime.py set-aside --profile <profile>'
     path = Path(state_dir)/f'batch-{sequence}.json'
     if not path.exists():
-        entry = pending_reselection(state_dir, sequence)
+        entry = pending_reselection(state_dir)
         if entry:
-            return 'reselection_incomplete', (f"{reselect_command or 'memory_runtime.py reselect --profile <profile>'} "
-                                              f"--sequence {entry['sequence']} --reason '<why>'")
+            return 'reselection_requested', f"{command} --sequence {entry['sequence']} --reason '<why>'"
         return 'not_prepared', None
     try:
         job = json.loads(path.read_text())
@@ -734,7 +786,7 @@ def head_operation(memory, state_dir, sequence, command, *, reselect_command=Non
         decided = False
     if decided:
         return 'decided', None
-    return 'prepared', f"{command or 'memory_runtime.py set-aside --profile <profile>'} --sequence {sequence} --reason '<why>'"
+    return 'prepared', f"{command} --sequence {sequence} --reason '<why>'"
 
 
 def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, notice_sender=None, _fault=None, kind='capture', snapshot_policy=None):
