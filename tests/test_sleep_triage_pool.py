@@ -253,3 +253,39 @@ def test_vm_guest_reaches_the_pool_over_vsock(context, tmp_path, pool):
     request = sleep_triage.request_for(page, model=sleep_triage.POOL_MODEL)
     assert send(request)['answers'][0]['probability'] in (0.1, 0.9)
     assert seen == [socket.AF_VSOCK, (2, 41271)]
+
+
+def test_an_interrupted_retry_keeps_the_refusal_active_and_counts_it_once(context, tmp_path, pool, monkeypatch):
+    """SabioAstra #156: a crash between archiving the refusal and recording the new attempt must
+    leave the active refusal in place, so a restart with another provider still refuses to send;
+    archiving it again after the interruption counts the same refusal once."""
+    binding, source, event = context
+    append(source, turn('visit', 'Renata visited.'))
+    capture(binding, event)
+    server, settings = pool({'state': 'rejected', 'code': 'pool_unavailable'})
+    root = tmp_path / 'triage'
+    with pytest.raises(ValueError, match='rate_limited'):
+        sleep_triage.run(binding, root, after=0, decisions=settings)
+    retained = json.loads((root / 'dispatch.json').read_text())
+    original = sleep_triage.checkpoint
+
+    def crash(path, value):
+        if value.get('state') == 'started':
+            raise RuntimeError('interrupted before the new attempt was recorded')
+        return original(path, value)
+
+    monkeypatch.setattr(sleep_triage, 'checkpoint', crash)
+    for _ in range(2):  # interrupted twice at the same point
+        with pytest.raises(RuntimeError):
+            sleep_triage.run(binding, root, decisions=settings)
+    monkeypatch.setattr(sleep_triage, 'checkpoint', original)
+    assert json.loads((root / 'dispatch.json').read_text()) == retained
+    kept, = (root / 'rejections' / 'temporary').glob('*.json')
+    assert json.loads(kept.read_text()) == dict(count=1, latest=retained)
+
+    def openai(request, timeout):
+        raise AssertionError('another provider must not be sent without --retry-request')
+
+    with pytest.raises(ValueError, match='explicit reconciliation'):
+        sleep_triage.run(binding, root, api_key='fixture', opener=openai)
+    assert len(server.requests) == 1

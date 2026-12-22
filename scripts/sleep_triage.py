@@ -313,13 +313,15 @@ def temporary(receipt):
 
 
 def set_aside(path, receipt):
-    """Keep a temporary refusal before its request is sent again: one file per request, with the
-    count and the latest (MAX_REJECTIONS bounds only decisions, never these)."""
+    """Keep a copy of a temporary refusal before its request is sent again: one file per request,
+    with the count and the latest (MAX_REJECTIONS bounds only decisions, never these). A refusal
+    counts once, by its own hash, however often an interrupted run archives it again."""
     archive = path.parent / 'rejections' / 'temporary'
     archive.mkdir(mode=0o700, parents=True, exist_ok=True)
     kept = archive / (receipt['request_sha256'] + '.json')
-    count = json.loads(kept.read_text())['count'] if kept.exists() else 0
-    checkpoint(kept, dict(count=count + 1, latest=receipt))
+    value = json.loads(kept.read_text()) if kept.exists() else dict(count=0)
+    if value.get('latest') != receipt:
+        checkpoint(kept, dict(count=value['count'] + 1, latest=receipt))
 
 
 def dispatch(request, path, api_key, *, opener=urllib.request.urlopen, transport=None):
@@ -332,8 +334,10 @@ def dispatch(request, path, api_key, *, opener=urllib.request.urlopen, transport
                 raise ValueError(f"{receipt['problem']['code']}: retried by the first run after {wait}")
             if transport is None and not api_key:
                 raise CredentialRequired('an OpenAI API credential is required for Decisions')
-            set_aside(path, receipt)  # one new attempt in this run; a new refusal ends the run
-            path.unlink()
+            # A copy is archived first; the active refusal stays until `started` replaces it
+            # atomically below, so an interruption never leaves the request without identity.
+            # One new attempt in this run; a new refusal ends the run.
+            set_aside(path, receipt)
         elif receipt['request_sha256'] != request_hash or receipt['state'] != 'complete':
             raise ValueError('retained dispatch needs explicit reconciliation; no automatic retry')
         else:
