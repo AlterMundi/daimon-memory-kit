@@ -86,7 +86,8 @@ def test_nothing_valid_omits_the_batch_with_its_records_kept(setup):
     result = process_once(memory, inbox, state, invalid, binding, retrieval='lexical')
     assert result['state'] == 'complete' and result['receipt']['state'] == 'omitted' and len(calls) == 3
     assert result['processed_through'] == 1 and len(result['set_aside']['reasons']) == 1
-    assert json.loads((state / 'batch-1.json').read_text())['proposal']['set_aside']['records'][0]['record'] == {}
+    kept = json.loads((state / 'batch-1.json').read_text())['proposal']['set_aside']['records']
+    assert kept[0]['selection']['records'] == [{}] and 'wrong type' in kept[0]['reason']
     assert process_once(memory, inbox, state, invalid, binding, retrieval='lexical')['state'] == 'idle'
     assert len(calls) == 3 and chapters(memory) == []
 
@@ -145,7 +146,8 @@ def test_a_deferral_without_arrays_stays_a_deferral(setup):
     calls = []
     propose = sequence(calls, lambda s: dict(outcome='deferred', reason='Evidence is missing'))
     result = process_once(memory, inbox, state, propose, binding, retrieval='lexical')
-    assert result['state'] == 'deferred' and result['reason'] == 'Evidence is missing' and len(calls) == 3
+    # Absent arrays of a non-applied selection are read as empty: a deferral, at once.
+    assert result['state'] == 'deferred' and result['reason'] == 'Evidence is missing' and len(calls) == 1
     assert not (state / 'index.json').exists()
 
 

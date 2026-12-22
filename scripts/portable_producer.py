@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import time
 
-from capturectl import CaptureLedger, CanonicalTitleConflict, title_conflicts, digest, wire
+from capturectl import CaptureLedger, CanonicalTitleConflict, digest, wire
 from codex_coordinator import checkpoint, sync_directory
 import codex_projection as artifacts
 import portable_capture as selection
@@ -102,7 +102,8 @@ def _refresh_changed_context(memory, job, job_path):
             decision = selection.selected_decision(job['proposal']['selection'],
                 selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]),
                 reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
-            job['title_conflicts'] = title_conflicts(con, decision)
+            job['title_conflicts'] = selection_navigation.bind_conflicts(
+                job, job['proposal']['selection'], decision, con)
         job['title_reconciliations'] = job.get('title_reconciliations', 0)+1
     job.setdefault('prior_attempts',[]).append(dict(reason=row['reason'],
         proposal=job.pop('proposal'),navigation=job.pop('navigation',{})))
@@ -598,11 +599,12 @@ def reconcile_failed_title(memory, inbox, state_dir):
                 raise ValueError('failed source event differs')
             decision = selection.selected_decision(job['proposal']['selection'],
                 selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]))
-            conflicts = title_conflicts(con, decision)
+            retained = json.loads(wire(job))  # preserved as it was, before the collision is bound
+            conflicts = selection_navigation.bind_conflicts(job, job['proposal']['selection'], decision, con)
         if not conflicts:
             raise ValueError('no title collision demonstrated; preserve failed work')
-        archive = state_dir/f"batch-{job['sequence']}-title-conflict-{digest(job)}.json"
-        checkpoint(archive, job)
+        archive = state_dir/f"batch-{job['sequence']}-title-conflict-{digest(retained)}.json"
+        checkpoint(archive, retained)
         job.setdefault('prior_attempts',[]).append(dict(reason='verified_title_conflict',
             proposal=job.pop('proposal'), navigation=job.pop('navigation',{})))
         job.pop('decision_hash', None)

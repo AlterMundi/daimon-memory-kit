@@ -8,7 +8,9 @@
   in the worker status), the valid ones are applied and the cursor moves on. Only an `applied`
   selection has records rescued: an invalid `omitted` stays omitted, an invalid `deferred` stays
   deferred, a malformed one is set aside whole. The disposition is saved before it is acted on.
-  A collision is bound to the proposal's key and sources, so renaming it does not resolve it. `repair_selection_titles.py` and
+  Every model answer passes one shape check before anything reads it. One rule decides a recorded
+  collision: the same key or the same evidence is the same proposal whatever its title, resolved
+  only by an update of the record it collided with or by omission. `repair_selection_titles.py` and
   `repair_selection_shape.py`, which only acted on halted batches, are removed.
 - Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
   itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it

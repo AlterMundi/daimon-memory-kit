@@ -112,6 +112,12 @@ its `source_ids` must be supplied and new, its dependencies are added, its conte
 the quoted source blocks (not the title), DMK's scope judges it, and an add whose
 title already exists is a collision.
 
+Every model answer passes one entry check (`selection_navigation.shape`) before any
+other code reads it: any JSON value, any field of any type. A lookup needs its closed
+request fields; a final selection needs a known outcome, a string reason and arrays
+of well-typed records and links (an omitted or deferred selection without arrays gets
+empty ones). An answer that fails it is a correction like any other invalid selection.
+
 A selection still invalid after two corrections no longer halts the batch. Its
 disposition is saved with the last diagnosis before anything acts on it, so a restart
 returns it without another model call:
@@ -125,11 +131,15 @@ returns it without another model call:
 
 The job file keeps what was set aside, the reasons, the original selection and every
 correction step (`proposal.set_aside`, `navigation.steps`); the worker status counts
-them under `set_aside` with the batch and the reasons. A collision is bound to the
-proposal by its key and `source_ids`, not its wording: a renamed add with the same key
-or the same sources is the same collision. It is reconciled by an update of that
-record at its current revision, or by omission; otherwise it is set aside with that
-reason, never renamed. Nothing re-sends set-aside records by itself.
+them under `set_aside` with the batch and the reasons. One function
+(`selection_navigation.unresolved_conflict`) decides every recorded collision. A
+record is the colliding proposal when it has the same key or the same evidence (its
+sources without repeats, with their dependencies, as a set), whatever its title. It
+resolves the collision only as an update of the record it collided with (that
+chapter ID) or by being omitted; anything else is refused and, once corrections run
+out, set aside with that reason. Collisions found at the ledger are recorded the same
+way. An add naming a shelf that does not exist is refused like any invalid record.
+Nothing re-sends set-aside records by itself.
 
 ## Codex terminal hook deadlines
 

@@ -72,10 +72,10 @@ def _repeated_lookups(state):
     repeated_rounds = 0
     canon = {(record['record_uid'], record['revision']) for record in state['canon']}
     for step in state['steps']:
-        selection = step.get('proposal', {}).get('selection', {})
-        requests = selection.get('requests', [])
+        value, fault = shape(step.get('proposal'))
+        requests = value['requests'] if fault is None and value['outcome'] == 'lookup' else []
         results = step.get('results', [])
-        if selection.get('outcome') != 'lookup' or not requests or len(requests) != len(results):
+        if not requests or len(requests) != len(results):
             repeated_rounds = 0
             continue
 
@@ -192,7 +192,8 @@ def request_for(job, *, final_only=False):
     # assistant narrative promoted into canonical evidence.
     for step in state['steps']:
         if 'results' in step or 'feedback' in step:
-            messages.append({'role':'assistant','content':wire(step['proposal']['selection'])})
+            messages.append({'role':'assistant','content':wire(step['proposal'].get('selection')
+                if isinstance(step['proposal'], dict) else step['proposal'])})
             if 'results' in step:
                 results = step['results']
                 if job['inputs'].get('source_window', {}).get('paging'):
@@ -252,76 +253,158 @@ def _lookup(reader, request, state):
 
 SET_ASIDE_REASON = 'selection remained invalid after two corrections'
 INVALID = (ValueError, KeyError, TypeError)
+LOOKUP_FIELDS = {'action': str, 'query': str, 'record_uid': str, 'offset': int, 'expected_revision': int}
+RECORD_TEXT = {'key', 'operation', 'title', 'shelf', 'engram_type', 'kind', 'why_durable', 'context',
+               'corrects', 'already_in'}
 
 
-def _collisions(job, value, decision, backend):
-    """An add that collided with existing memory stays bound to that collision by its key and
-    source_ids, never by its wording: renaming it does not resolve it. It is reconciled by an
-    update of that record or by omission. A new collision is bound here, then refused."""
+def _int(value):
+    return type(value) is int
+
+
+def shape(proposal, *, final_only=False):
+    """The one entry check for a model answer, before any other code reads it: (selection, None)
+    with every field of a known type (an omitted or deferred selection gets its absent arrays as
+    empty ones), or (None, why it cannot be read). Meaning is judged afterwards, on this value."""
+    value = proposal.get('selection') if isinstance(proposal, dict) else None
+    if not isinstance(value, dict):
+        return None, 'the selection must be a JSON object'
+    outcome = value.get('outcome')
+    if outcome == 'lookup' and not final_only:
+        requests = value.get('requests')
+        if set(value) != {'outcome', 'requests'} or not isinstance(requests, list) or not 1 <= len(requests) <= 8:
+            return None, 'a lookup has only outcome and one to eight requests'
+        for request in requests:
+            if (not isinstance(request, dict) or set(request) != set(LOOKUP_FIELDS)
+                    or any(type(request[k]) is not t for k, t in LOOKUP_FIELDS.items())
+                    or request['offset'] < 0 or request['expected_revision'] < 0
+                    or request['action'] not in tool_spec()['inputSchema']['properties']['action']['enum']
+                    + ['source_before']):
+                return None, 'each lookup request needs the closed fields of the supplied schema'
+            if request['action'] == 'source_before' and (request['query'] or request['offset']
+                                                          or request['expected_revision']):
+                return None, 'source context navigation requires a supplied anchor and zero offsets'
+        return value, None
+    if not isinstance(outcome, str) or outcome not in {'applied', 'omitted', 'deferred'}:
+        return None, 'outcome must be applied, omitted or deferred' + ('' if final_only else ', or lookup')
+    if not isinstance(value.get('reason'), str):
+        return None, 'reason must be a string'
+    value = dict(value)
+    for field in ('records', 'links'):
+        if field not in value and outcome != 'applied':
+            value[field] = []
+        if not isinstance(value.get(field), list) or any(not isinstance(i, dict) for i in value[field]):
+            return None, f'{field} must be an array of objects'
     for record in value['records']:
-        for bound in job.get('bound_conflicts', []):
-            if record.get('operation') == 'add' and (
-                    record['key'] == bound['key'] or sorted(record['source_ids']) == bound['source_ids']):
-                raise ValueError(f"add {record['key']!r} repeats a proposal that collided with existing "
-                                 f"memory {bound['conflicts']}; update that record at its current revision "
-                                 'or omit it. A different title does not resolve the collision.')
-    if backend is None:
-        return
+        if (any(k in record and not isinstance(record[k], str) for k in RECORD_TEXT)
+                or any(k in record and not _int(record[k]) for k in ('chapter_id', 'expected_revision'))
+                or not isinstance(record.get('source_ids'), list)
+                or any(not isinstance(ref, str) for ref in record['source_ids'])):
+            return None, 'a record has a field of the wrong type'
+    for link in value['links']:
+        if (any(not (isinstance(link.get(k), str) or _int(link.get(k))) for k in ('source', 'target'))
+                or not isinstance(link.get('link_type'), str)
+                or ('weight' in link and not (_int(link['weight']) or type(link['weight']) is float))
+                or ('note' in link and not (link['note'] is None or isinstance(link['note'], str)))):
+            return None, 'a link has a field of the wrong type'
+    return value, None
+
+
+def evidence(job, refs):
+    """A record's evidence as the writer keeps it: its sources without repeats, with their
+    dependencies, as a set."""
+    known = {s['id']: s for s in effective_sources(job)}
+    found, pending = set(refs), list(refs)
+    while pending:
+        for dep in known.get(pending.pop(), {}).get('dependencies', []):
+            if dep not in found:
+                found.add(dep)
+                pending.append(dep)
+    return found
+
+
+def unresolved_conflict(job, record):
+    """The one rule for a recorded collision: why `record` (a well-typed selection record) leaves
+    one unresolved, or None. A record is the colliding proposal when it has its key or its
+    evidence, whatever its title; it resolves the collision only as an update of the record it
+    collided with. Omitting it resolves it too."""
+    for bound in job.get('bound_conflicts', []):
+        if record.get('key') != bound['key'] and evidence(job, record['source_ids']) != set(bound['evidence']):
+            continue
+        if record.get('operation') == 'update' and record.get('chapter_id') in bound['conflicts']:
+            continue
+        return (f"{record.get('key')!r} is the proposal that collided with existing memory {bound['conflicts']}; "
+                'update that record at its current revision or omit it. Another title or another '
+                'record does not resolve the collision.')
+    return None
+
+
+def bind_conflicts(job, value, decision, con):
+    """Record each add of `decision` whose title collides, by the proposal's key and evidence."""
     proposed = {r['key']: r for r in value['records']}
     found = []
-    with backend.connect() as con:
-        for record in decision['records']:
-            if record.get('operation') == 'add':
-                rows = title_conflicts(con, dict(records=[record]))
-                if rows:
-                    found.append((record['key'], rows))
-    if found:
-        job['title_conflicts'] = [row for _, rows in found for row in rows]
-        for key, rows in found:
-            bound = dict(key=key, source_ids=sorted(proposed.get(key, {}).get('source_ids', [])),
-                         conflicts=[row['id'] for row in rows])
-            if bound not in job.setdefault('bound_conflicts', []):
-                job['bound_conflicts'].append(bound)
-        raise ValueError('Add title already exists. Read the listed original and reconcile; '
-                         'do not rename to bypass duplication.')
+    for record in decision['records']:
+        if record.get('operation') == 'add':
+            rows = title_conflicts(con, dict(records=[record]))
+            if rows:
+                found.append(rows)
+                bound = dict(key=record['key'], conflicts=sorted(row['id'] for row in rows),
+                             evidence=sorted(evidence(job, proposed.get(record['key'], record)['source_ids'])))
+                if bound not in job.setdefault('bound_conflicts', []):
+                    job['bound_conflicts'].append(bound)
+    return [row for rows in found for row in rows]
 
 
 def validate_final(job, value, backend):
-    """The validation every final selection passes; ValueError names the first fault."""
+    """The validation every well-typed final selection passes; ValueError names the first fault."""
     sources = effective_sources(job)
     decision = selection.selected_decision(value, sources, job['navigation']['canon'],
         reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
     source_pages.validate_citations(value, sources)
-    _collisions(job, value, decision, backend)
+    for record in value['records']:
+        reason = unresolved_conflict(job, record)
+        if reason:
+            raise ValueError(reason)
+    if backend is not None:
+        with backend.connect() as con:
+            for record in decision['records']:
+                if record.get('operation') == 'add' and not con.execute(
+                        'SELECT 1 FROM shelves WHERE name=?', (record['shelf'],)).fetchone():
+                    raise ValueError(f"records add {record['key']!r} names a shelf that does not exist")
+            conflicts = bind_conflicts(job, value, decision, con)
+        if conflicts:
+            job['title_conflicts'] = conflicts
+            raise ValueError('Add title already exists. Read the listed original and reconcile; '
+                             'do not rename to bypass duplication.')
     return decision
 
 
-def set_aside_invalid(job, proposal, backend, diagnosis):
-    """The disposition of the last selection once corrections run out. Only an explicit `applied`
-    decision has records rescued: each record and each link is checked on its own; the valid ones
-    are applied and every invalid one is set aside with its own reason. An invalid `omitted`
-    stays omitted and an invalid `deferred` stays deferred, with the selection set aside; a
-    malformed selection is set aside whole and the batch is omitted. Everything set aside is kept
-    in the proposal (`set_aside`) and reported in the status."""
-    value = proposal['selection']
-    outcome = value.get('outcome') if isinstance(value, dict) else None
-    reason = value.get('reason') if isinstance(value, dict) else None
+def set_aside_invalid(job, proposal, value, backend, diagnosis):
+    """The disposition of the last selection once corrections run out (`value` is its shaped
+    form, None when it could not be read). Only an explicit `applied` decision has records
+    rescued: each record and each link is checked on its own; the valid ones are applied and
+    every invalid one is set aside with its own reason. An invalid `omitted` stays omitted and an
+    invalid `deferred` stays deferred; anything else is omitted. Whatever is not applied is set
+    aside with a reason, kept in the proposal (`set_aside`) and reported in the status."""
+    raw = proposal.get('selection') if isinstance(proposal, dict) else None
+    outcome = raw.get('outcome') if isinstance(raw, dict) and isinstance(raw.get('outcome'), str) else None
+    reason = raw.get('reason') if isinstance(raw, dict) else None
     if not isinstance(reason, str) or not reason.strip():
         reason = SET_ASIDE_REASON
-    records, links = (value.get('records'), value.get('links')) if isinstance(value, dict) else (None, None)
-    aside = []
-    chosen = None
-    if outcome == 'applied' and isinstance(records, list) and isinstance(links, list):
+    aside, chosen = [], None
+    if value is not None and outcome == 'applied':
         kept = []
-        for record in records:
+        for record in value['records']:
             try:
                 validate_final(job, dict(outcome='applied', reason=reason, records=[record], links=[]), backend)
                 kept.append(record)
             except INVALID as error:
                 aside.append(dict(record=record, reason=str(error)))
         joined = []
-        for link in links if kept else []:
+        for link in value['links']:
             try:
+                if not kept:
+                    raise ValueError('its records were set aside')
                 validate_final(job, dict(outcome='applied', reason=reason, records=kept, links=[link]), backend)
                 joined.append(link)
             except INVALID as error:
@@ -334,14 +417,13 @@ def set_aside_invalid(job, proposal, backend, diagnosis):
                 aside += [dict(record=r, reason=str(error)) for r in kept]
                 aside += [dict(link=l, reason=str(error)) for l in joined]
                 chosen = None
-        aside += [dict(link=l, reason='its records were set aside') for l in (links if not kept else [])]
-    else:
-        aside.append(dict(selection=value, reason=diagnosis))
+    if not aside and chosen is None:
+        aside.append(dict(selection=raw, reason=diagnosis))
     if chosen is None:
         chosen = dict(outcome='deferred' if outcome == 'deferred' else 'omitted', records=[], links=[],
                       reason=reason if outcome in {'deferred', 'omitted'} else f'{SET_ASIDE_REASON}; set aside')
-    return dict(proposal, selection=chosen,
-                set_aside=dict(reason=SET_ASIDE_REASON, records=aside, original=value))
+    return dict(proposal if isinstance(proposal, dict) else {}, selection=chosen,
+                set_aside=dict(reason=SET_ASIDE_REASON, records=aside, original=raw))
 
 
 def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybrid', source_reader=None, backend=None):
@@ -388,10 +470,12 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
             step['proposal'] = proposer(step['request'],directory)
             dispatched += 1
             checkpoint(job_path,job)
-        value = step['proposal']['selection']
-        if (not isinstance(value,dict) or value.get('outcome') != 'lookup'
-                or step['request']['response_schema'] == selection.block_schema()):
+        final_only = step['request']['response_schema'] == selection.block_schema()
+        value, fault = shape(step['proposal'], final_only=final_only)
+        if fault is not None or value['outcome'] != 'lookup':
             try:
+                if fault is not None:
+                    raise ValueError(fault)
                 validate_final(job, value, backend)
             except INVALID as error:
                 step['feedback'] = dict(selection_error=str(error),
@@ -401,14 +485,13 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
                 if sum('feedback' in item for item in state['steps']) > 2:
                     # Never a halt. The disposition is persisted with the last diagnosis, before
                     # it is acted on: a restart returns it, with no further model call.
-                    state['disposition'] = set_aside_invalid(job, step['proposal'], backend, str(error))
+                    state['disposition'] = set_aside_invalid(job, step['proposal'], value, backend, str(error))
                 checkpoint(job_path,job)
                 if 'disposition' in state:
                     return state['disposition'], dispatched
                 continue
-            return step['proposal'], dispatched
-        if set(value) != {'outcome','requests'} or not isinstance(value['requests'],list) or not 1 <= len(value['requests']) <= 8:
-            raise ValueError('lookup requires one to eight read requests')
+            return (step['proposal'] if value == step['proposal']['selection']
+                    else dict(step['proposal'], selection=value)), dispatched
         # Preflight local source reads before canonical searches (which may
         # use paid embeddings). A budget obstruction leaves the lookup intact
         # without spending on searches whose results cannot yet be committed.
@@ -419,11 +502,6 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
         for i, request in enumerate(value['requests']):
             if not isinstance(request, dict) or request.get('action') != 'source_before':
                 continue
-            if (set(request) != {'action','query','record_uid','offset','expected_revision'}
-                    or request['query'] != '' or type(request['offset']) is not int
-                    or request['offset'] != 0 or type(request['expected_revision']) is not int
-                    or request['expected_revision'] != 0 or not isinstance(request['record_uid'],str)):
-                raise ValueError('source context navigation requires a supplied anchor and zero offsets')
             result = source_reader.before(request['record_uid'],known) if source_reader else dict(status='source_context_unavailable')
             if result['status'] == 'ok':
                 fresh = [block for block in result['sources'] if block['id'] not in known]
