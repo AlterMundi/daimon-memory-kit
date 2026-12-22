@@ -209,3 +209,19 @@ def test_once_writes_one_record_per_source_event_and_titles_may_repeat(mc):
         mc.create_once('library', 'Same title', 'Second text.', metadata=meta('r#2'))
     with pytest.raises(SystemExit, match='native record conflict'):
         mc.create_text('library', 'Same title', 'Third text.')
+
+
+def test_once_finds_the_event_in_the_first_revision_after_an_update_changed_it(mc):
+    """SabioAstra on #153 (5001c2b4): an update that changed or removed source_event_id made the
+    retry create a second record. The first revision in the history still names it."""
+    meta = lambda event: dict(source_event_id=event, source_version='fixture/v1', mode='reported')  # noqa: E731
+    for event, later in (('r#1', dict(source_version='fixture/v1', mode='reported')), ('r#2', meta('other#9'))):
+        first = mc.create_once('library', f'Title {event}', f'Text {event}.', metadata=meta(event))
+        mc.update_chapter(None, record_uid=first['record_uid'], metadata=later)
+        again = mc.create_once('library', f'Title {event}', f'Text {event}.', metadata=meta(event))
+        assert (again['created'], again['record_uid'], again['revision']) == (False, first['record_uid'], 2)
+        with pytest.raises(SystemExit, match='written differently'):
+            mc.create_once('library', f'Title {event}', 'Another text.', metadata=meta(event))
+    con = mc.connect()
+    assert con.execute('SELECT count(*) FROM chapters').fetchone()[0] == 2
+    con.close()

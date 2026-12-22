@@ -123,7 +123,8 @@ title. The title is fixed when the answer is accepted.
 
 **The identity is the source event `<request>#<item>`, not the title**
 (`source_event_id`). `memoryctl add-text --once` decides inside its own write
-transaction, by an exact lookup of that event. None: the record is created
+transaction, by an exact lookup of that event as the record carries it now or as
+its first revision carried it (an update may have changed it since). None: the record is created
 (titles may repeat). One whose first revision (the write itself, from its
 history when it was corrected since) has the same shelf, text and provenance:
 acknowledged, whatever later corrections changed in its title or content. One
@@ -132,7 +133,8 @@ that differs, or more than one: held for the owner, never overwritten.
 callers. Every value is passed as `--option=value`, so a title that starts
 with `-` is a title. The effect reports the title really stored.
 
-A write that fails for one item holds that item, reported and still pending,
+Control characters are removed when the answer is accepted. A write that fails
+(to start or to run) for one item holds that item, reported and still pending,
 and the other items go on. An answer accepted before titles existed (no
 `title` in its items) consolidates with a derived title; a record it already
 wrote under its earlier title is that item's write and is acknowledged.

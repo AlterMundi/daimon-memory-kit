@@ -925,7 +925,7 @@ def create_once(shelf_name, title, raw, *, metadata, **fields):
     """Write a record once per source event, with a receipt; titles may repeat.
 
     One `BEGIN IMMEDIATE` transaction looks up, exactly, the records whose metadata carries this
-    `source_event_id`. None: the record is created (another record's title is no obstacle). One,
+    `source_event_id`, now or in its first revision. None: the record is created (another record's title is no obstacle). One,
     whose first revision (the write itself, from its history when it was corrected since) has
     this shelf, text and metadata: acknowledged, whatever later revisions changed; the receipt
     names its current title and revision. One that differs, or more than one: a native record
@@ -941,10 +941,16 @@ def create_once(shelf_name, title, raw, *, metadata, **fields):
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
+        # The event as the record carries it now, or as its first revision carried it (an
+        # update may have changed or removed it since): either way it is that record.
         rows = con.execute(
             "SELECT c.*, s.name AS shelf FROM chapters c JOIN books b ON b.id=c.book_id "
             "JOIN shelves s ON s.id=b.shelf_id WHERE json_extract(CASE WHEN json_valid(c.source_metadata_json) "
-            "THEN c.source_metadata_json ELSE '{}' END, '$.source_event_id')=?", (event,)).fetchall()
+            "THEN c.source_metadata_json ELSE '{}' END, '$.source_event_id')=? OR c.record_uid IN ("
+            "SELECT record_uid FROM chapter_revisions WHERE revision=1 AND json_extract(CASE WHEN "
+            "json_valid(snapshot_json) AND json_valid(json_extract(snapshot_json, '$.source_metadata_json')) "
+            "THEN json_extract(snapshot_json, '$.source_metadata_json') ELSE '{}' END, '$.source_event_id')=?)",
+            (event, event)).fetchall()
         if len(rows) > 1:
             raise SystemExit(f"native record conflict: {len(rows)} records carry this source event; existing records preserved")
         if rows:

@@ -2140,3 +2140,25 @@ def test_a_title_starting_with_a_dash_is_written(core_profile, tmp_path):
     effects = harvest.consolidate(core_profile, apply=True, runner=run)
     assert [e.get('performed') for e in effects if e['action'] == 'add-text'] == [True, True]
     assert [r[0] for r in harvest_rows(db)] == ['-Escuchar', 'Then answer']
+
+
+def test_a_control_character_never_stops_the_batch(core_profile, tmp_path):
+    """SabioAstra on #153 (5001c2b4): a NUL in a title raised ValueError building the writer's
+    process and stopped every item. Control characters are removed when the answer is accepted;
+    an answer accepted earlier with one holds only that item, and the others are written."""
+    db, memoryctl, run = real_pool(tmp_path)
+    core_profile['routing']['dmk'].update(memoryctl=memoryctl)
+    asked = codex_request(core_profile)
+    items = [dict(kind='lesson', destination='dmk', why_durable='it holds', text=t, title=title)
+             for t, title in (('Listen\u0000 first.', 'Lis\u0000ten\u0007'), ('Then answer.', 'Then answer'),
+                              ('Rest well.', 'Rest well'))]
+    harvest.ingest(core_profile, asked['request_id'], '<harvest>' + json.dumps(dict(items=items)) + '</harvest>', now=NOW)
+    answer_file = Path(core_profile['state_dir']) / 'answers' / f"{asked['request_id']}.json"
+    answer = json.loads(answer_file.read_text())
+    assert [i['title'] for i in answer['items']] == ['Listen', 'Then answer', 'Rest well']
+    answer['items'][1]['title'] = 'Then\u0000answer'  # as an earlier reader accepted it
+    answer_file.write_text(json.dumps(answer))
+    effects = [e for e in harvest.consolidate(core_profile, apply=True, runner=run) if e['action'] != 'append-log']
+    assert [(e['action'], e.get('performed')) for e in effects] == [('add-text', True), ('hold', None), ('add-text', True)]
+    assert 'stays pending' in effects[1]['reason']
+    assert [r[0] for r in harvest_rows(db)] == ['Listen', 'Rest well'] and harvest_rows(db)[0][3] == 'Listen first.'

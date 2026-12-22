@@ -70,6 +70,7 @@ POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
 POSSIBLE_DUPLICATE_SEARCH_LIMIT = 10
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
+CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')  # removed when an answer is accepted
 TITLE_CHARS = 90  # a derived title: the text's first sentence, cut at a word near this length
 INVENTORY_KINDS = ('core-entries',)
 # Retired keys (Gateway addressing and negative lists); a profile naming one is refused, never read.
@@ -862,6 +863,7 @@ def parse_answer(raw):
     for item in items:
         if not isinstance(item, dict):
             raise ValueError('harvest item must be an object')
+        item = {k: CONTROL.sub('', v) if isinstance(v, str) else v for k, v in item.items()}
         kind, destination, text = item.get('kind'), item.get('destination'), item.get('text')
         kind = LEGACY_KINDS.get(kind, kind)
         if kind not in KINDS or destination not in DESTINATIONS:
@@ -1654,8 +1656,9 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                     effect.update(action='hold', reason=str(e))
                     effects.append(effect)
                     continue
-                except (subprocess.CalledProcessError, OSError) as e:
-                    # One failing item never stops the others: reported, and it stays pending.
+                except (subprocess.SubprocessError, OSError, ValueError) as e:
+                    # Any failure to start or run the writer for one item never stops the others:
+                    # that item is reported, and it stays pending.
                     detail = (getattr(e, 'stderr', None) or '').strip().splitlines()[-1:] or [type(e).__name__]
                     effect.update(action='hold', reason=f'the write failed ({detail[0][:200]}); it stays pending')
                     effects.append(effect)
