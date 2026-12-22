@@ -1,0 +1,223 @@
+"""One selected runtime and one configuration source per consumer."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+import dmk_host
+
+
+def body(tmp_path: Path, selected: str | None = "v1.2.4") -> tuple[Path, Path, Path]:
+    root = tmp_path / "share" / "daimon-memory-kit"
+    for tag in ("v1.2.3", "v1.2.4"):
+        (root / "runtime" / tag / "scripts").mkdir(parents=True)
+    if selected:
+        os.symlink(selected, root / "runtime" / "current")
+    units = tmp_path / "units"
+    units.mkdir()
+    return root, units, tmp_path / "host.json"
+
+
+def document(root: Path, unit_dir: Path, path: Path, **extra) -> Path:
+    doc = {
+        "schema": "dmk.host/v1",
+        "root": str(root),
+        "unit_dir": str(unit_dir),
+        "units": {
+            "hmk-memory-worker": {
+                "description": "Finite DMK worker",
+                "command": ["/usr/bin/python3", "-B", "{runtime}/scripts/memory_runtime.py",
+                            "run", "--profile", "/state/worker.json"],
+                "environment": {"PYTHONPATH": "{runtime}/scripts"},
+                "environment_file": "/state/provider.env",
+                "working_directory": "/state",
+                "output": "/state/logs/worker.log",
+                "memory_high": "8G",
+                "credentials": ["decisions:/state/key"],
+                "timeout": "30min",
+                "nice": 10,
+                "calendar": "*-*-* 08:00:00 America/Argentina/Buenos_Aires",
+            },
+        },
+        "files": {},
+    }
+    doc.update(extra)
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def healthy_host(tmp_path: Path) -> tuple[dict, Path, Path]:
+    root, units, path = body(tmp_path)
+    reader = tmp_path / "mcp-servers.json"
+    reader.write_text(json.dumps(
+        {"dmk": {"args": [f"{root}/runtime/current/scripts/dmk_mcp.py"]}}))
+    host = dmk_host.load(document(root, units, path, files={"reader": str(reader)}))
+    dmk_host.write(host, units)
+    return host, root, units
+
+
+def test_a_rendered_unit_names_current_and_never_a_tag(tmp_path):
+    root, units, path = body(tmp_path)
+    host = dmk_host.load(document(root, units, path))
+    rendered = dmk_host.render(host)
+    assert sorted(rendered) == ["hmk-memory-worker.service", "hmk-memory-worker.timer"]
+    service = rendered["hmk-memory-worker.service"]
+    assert service.count("ExecStart=") == 1
+    assert (f'ExecStart="/usr/bin/python3" "-B" "{root}/runtime/current/scripts/'
+            'memory_runtime.py" "run" "--profile" "/state/worker.json"') in service
+    assert f'Environment="PYTHONPATH={root}/runtime/current/scripts"' in service
+    assert "v1.2" not in service
+    for line in ("MemoryHigh=8G", "LoadCredential=decisions:/state/key", "Nice=10",
+                 "StandardOutput=append:/state/logs/worker.log",
+                 "StandardError=append:/state/logs/worker.log",
+                 "EnvironmentFile=/state/provider.env"):
+        assert line in service.splitlines()
+    assert ("OnCalendar=*-*-* 08:00:00 America/Argentina/Buenos_Aires"
+            in rendered["hmk-memory-worker.timer"].splitlines())
+
+
+def test_a_unit_without_a_calendar_has_no_timer_and_words_reach_the_program_as_written(tmp_path):
+    root, units, path = body(tmp_path)
+    doc = json.loads(document(root, units, path).read_text())
+    doc["units"] = {"harvest": {"command": ["/bin/x", "{runtime}/a", "50% of $HOME", 'say "hi"']}}
+    path.write_text(json.dumps(doc))
+    rendered = dmk_host.render(dmk_host.load(path))
+    assert list(rendered) == ["harvest.service"]
+    assert '"50%% of $$HOME" "say \\"hi\\""' in rendered["harvest.service"]
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"extra": 1}, "unknown keys"),
+    ({"units": {"w": {"command": ["/bin/x", "plain"]}}}, "must name"),
+    ({"units": {"w": {"command": ["python3", "{runtime}/a"]}}}, "absolute"),
+    ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"], "surprise": 1}}}, "unknown keys"),
+    ({"units": {"w": {"command": [
+        "/bin/x", "{runtime}/a", "/h/daimon-memory-kit/runtime/v1.2.3/scripts/b"]}}},
+     "not a tree"),
+    ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"],
+                      "environment": {"P": "/h/daimon-memory-kit/releases/old/scripts"}}}},
+     "not a tree"),
+    ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"], "calendar": "a\nExecStart=/bin/y"}}},
+     "one line"),
+    ({"units": {"w": {"command": ["/bin/x", "{runtime}/a"], "credentials": ["k:relative"]}}},
+     "credentials"),
+    ({"files": {"reader": "relative/path"}}, "absolute"),
+    ({"schema": "dmk.host/v2"}, "not a dmk.host/v1"),
+])
+def test_a_document_that_could_pin_a_tree_or_carry_unknown_words_is_refused(
+        tmp_path, change, message):
+    root, units, path = body(tmp_path)
+    document(root, units, path, **change)
+    with pytest.raises(dmk_host.HostError, match=message):
+        dmk_host.load(path)
+
+
+def test_one_runtime_and_one_source_per_consumer_is_healthy(tmp_path):
+    host, _root, _units = healthy_host(tmp_path)
+    report = dmk_host.census(host)
+    assert report["healthy"] and report["reasons"] == []
+    assert report["versions"] == ["runtime/v1.2.4"]
+    assert (report["version_count"], report["dropin_count"]) == (1, 0)
+    assert report["consumers"]["unit:hmk-memory-worker"] == {
+        "trees": ["runtime/v1.2.4"], "sources": 1, "dropins": 0, "reasons": []}
+    assert report["installed"] == ["v1.2.3", "v1.2.4"]
+
+
+def test_moving_current_moves_every_consumer_at_once(tmp_path):
+    host, root, _units = healthy_host(tmp_path)
+    os.remove(root / "runtime" / "current")
+    os.symlink("v1.2.3", root / "runtime" / "current")
+    report = dmk_host.census(host)
+    assert report["healthy"]
+    assert report["versions"] == ["runtime/v1.2.3"]
+    assert {tuple(c["trees"]) for c in report["consumers"].values()} == {("runtime/v1.2.3",)}
+
+
+def test_a_drop_in_is_counted_and_its_command_is_the_one_that_runs(tmp_path):
+    host, root, units = healthy_host(tmp_path)
+    extra = units / "hmk-memory-worker.service.d"
+    extra.mkdir()
+    (extra / "10-old.conf").write_text(
+        "[Service]\nExecStart=\nExecStart=/usr/bin/python3 "
+        f"{root.parent}/daimon-memory-kit/releases/old-abc/scripts/memory_runtime.py run\n")
+    (extra / "zz-new.conf").write_text(
+        "[Service]\nExecStart=\nExecStart=/usr/bin/python3 "
+        f"{root}/runtime/v1.2.3/scripts/memory_runtime.py run\n")
+    (extra / "notes.txt").write_text("not a drop-in\n")
+    report = dmk_host.census(host)
+    worker = report["consumers"]["unit:hmk-memory-worker"]
+    # The replaced commands are not counted; the PYTHONPATH line still is.
+    assert worker["trees"] == ["runtime/v1.2.3", "runtime/v1.2.4"]
+    assert (worker["sources"], worker["dropins"]) == (3, 2)
+    assert "2 drop-in(s)" in worker["reasons"] and "pins runtime/v1.2.3" in worker["reasons"]
+    assert not report["healthy"]
+    assert (report["version_count"], report["dropin_count"]) == (2, 2)
+
+
+def test_a_timer_drop_in_and_a_hand_edited_unit_are_reported(tmp_path):
+    host, _root, units = healthy_host(tmp_path)
+    extra = units / "hmk-memory-worker.timer.d"
+    extra.mkdir()
+    (extra / "override.conf").write_text("[Timer]\nOnCalendar=\nOnCalendar=hourly\n")
+    with (units / "hmk-memory-worker.service").open("a") as handle:
+        handle.write("Nice=5\n")
+    reasons = dmk_host.census(host)["consumers"]["unit:hmk-memory-worker"]["reasons"]
+    assert "1 drop-in(s)" in reasons
+    assert "installed unit differs from the rendered one" in reasons
+    os.remove(units / "hmk-memory-worker.timer")
+    reasons = dmk_host.census(host)["consumers"]["unit:hmk-memory-worker"]["reasons"]
+    assert "timer missing" in reasons
+
+
+def test_a_file_that_pins_a_tag_or_names_nothing_or_is_gone_is_reported(tmp_path):
+    root, units, path = body(tmp_path)
+    pinned = tmp_path / "wrapper"
+    pinned.write_text(f"target='{root}/runtime/v1.2.4/scripts/'\n")
+    legacy = tmp_path / "hooks.json"
+    legacy.write_text('{"command": "/h/.local/share/hermes-memory-kit/releases/3957d2/x.py"}')
+    silent = tmp_path / "silent.json"
+    silent.write_text("{}")
+    host = dmk_host.load(document(root, units, path, files={
+        "wrapper": str(pinned), "hooks": str(legacy), "silent": str(silent),
+        "gone": str(tmp_path / "nowhere.json")}))
+    dmk_host.write(host, units)
+    report = dmk_host.census(host)
+    consumers = report["consumers"]
+    # The same version as current, but named by tag: it would stay behind.
+    assert consumers["file:wrapper"]["reasons"] == ["pins runtime/v1.2.4"]
+    assert consumers["file:hooks"]["trees"] == ["releases/3957d2"]
+    assert consumers["file:silent"]["reasons"] == ["names no runtime"]
+    assert consumers["file:gone"] == {"trees": [], "sources": 0, "dropins": 0,
+                                      "reasons": ["missing"]}
+    assert report["versions"] == ["releases/3957d2", "runtime/v1.2.4"]
+    assert not report["healthy"]
+
+
+def test_nothing_selected_is_not_healthy(tmp_path):
+    root, units, path = body(tmp_path, selected=None)
+    host = dmk_host.load(document(root, units, path))
+    dmk_host.write(host, units)
+    report = dmk_host.census(host)
+    assert report["selected"] is None and not report["healthy"]
+    assert report["reasons"][0].startswith("no runtime is selected")
+    assert report["versions"] == ["runtime/current (not selected)"]
+
+
+def test_render_writes_only_what_changed_and_the_cli_reports_health(tmp_path, capsys):
+    root, units, path = body(tmp_path)
+    document(root, units, path)
+    assert dmk_host.main(["render", "--host", str(path)]) == 0
+    assert list(units.iterdir()) == []
+    assert dmk_host.main(["census", "--host", str(path), "--check"]) == 1
+    capsys.readouterr()
+    assert dmk_host.main(["render", "--host", str(path), "--out", str(units)]) == 0
+    assert len(json.loads(capsys.readouterr().out)["written"]) == 2
+    assert dmk_host.main(["render", "--host", str(path), "--out", str(units)]) == 0
+    assert json.loads(capsys.readouterr().out)["written"] == []
+    assert sorted(p.name for p in units.iterdir()) == [
+        "hmk-memory-worker.service", "hmk-memory-worker.timer"]
+    assert dmk_host.main(["census", "--host", str(path), "--check"]) == 0
+    assert dmk_host.main(["census", "--host", str(tmp_path / "absent.json")]) == 2

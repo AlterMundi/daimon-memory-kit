@@ -74,9 +74,12 @@ compatible implementation, not text substitution.
    control and the release's receipt-bound superseding attempt
    (`terminal_retries`). The original reservation and both dispatch receipts
    are kept. Nothing is replayed outside that control.
-5. **Select in a quiet window.** Generate the drop-in with
-   `dmk_release.py selection` from the current `ExecStart` (same profile and
-   interpreter). Add it as the last drop-in and reload. Keep the
+5. **Select in a quiet window.** With a release that has it, use
+   `dmk_release.py select` and a rendered unit
+   ([one configuration source](releases.md#one-configuration-source-per-consumer)),
+   moving the unit's drop-in directory aside for rollback. Releases up to
+   v3.14.0 select with `dmk_release.py selection` from the current `ExecStart`
+   (same profile and interpreter), added as the last drop-in; keep the
    `legacy-compatible` drop-in for rollback.
 6. **Entry points.** Point `dmk` at the release's `scripts/dmk` and let `hmk`
    forward, or leave the onboarding wrapper as a documented compatibility

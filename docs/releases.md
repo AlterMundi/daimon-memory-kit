@@ -62,28 +62,71 @@ A body without GitHub access installs from copied assets with
 
 ## Selecting a tag
 
+A host has one selected runtime: the link `runtime/current`. Every consumer
+names `runtime/current` and none names a tag, so selecting a release is one
+command for the worker, the harvest, the MCP readers, the wrapper and the
+harness hooks alike.
+
 Selection changes what the next scheduled run executes, so do it in a quiet
-window agreed with the owner, keep the previous selection for rollback, and
-follow the receiving owner's consent rules ([AGENTS.md](../AGENTS.md)).
+window agreed with the owner and follow the receiving owner's consent rules
+([AGENTS.md](../AGENTS.md)).
 
-1. Read the current command: `systemctl show hmk-memory-worker.service -p ExecStart`
-   (or `dmk-paired-sleep.service`; add `--user` for a user unit).
-2. Print the drop-in that points the same command, profile and interpreter at
-   the installed tag:
+```sh
+python3 dmk_release.py select "$tag"
+```
 
-   ```sh
-   python3 dmk_release.py selection "$tag" --execstart '<argv[] from step 1>'
-   ```
+It verifies the installed tree first, then moves `runtime/current` to it and
+leaves the tag it replaced as `runtime/previous`. It touches no unit and needs
+no `daemon-reload`: the timer starts the next run, and new or resumed harness
+processes pick the reader up while running ones keep theirs. Accept the
+selection only after its effect: the next scheduled run's receipt, and a read
+through a reader.
 
-   It verifies the installed tree first and writes nothing.
-3. Save it as a new drop-in that sorts after the existing ones, run
-   `systemctl daemon-reload` and confirm `systemctl show -p ExecStart`. The timer
-   starts the next run; no service restart is needed for the finite worker.
-4. Accept the selection only after the next scheduled run's receipt.
+Rollback: `python3 dmk_release.py select <the previous tag>`. Installed release
+trees are kept.
 
-Rollback: remove the new drop-in and `systemctl daemon-reload`; the previous
-drop-in is selected again. Installed release trees are kept.
+## One configuration source per consumer
 
-MCP readers select a tag the same way: point the existing server's
-`dmk_mcp.py` argument at `runtime/<tag>/scripts/dmk_mcp.py` with the same
-binding. New or resumed harness processes pick it up; running ones keep theirs.
+A host keeps its own values in one closed document, `dmk.host/v1`, with its
+history (for a being's host, in that being's state repository). It says which
+units run DMK and with what command, and which other files name a runtime:
+
+```json
+{
+  "schema": "dmk.host/v1",
+  "units": {
+    "hmk-memory-worker": {
+      "command": ["/usr/bin/python3", "-B", "{runtime}/scripts/memory_runtime.py",
+                  "run", "--profile", "/state/worker.json"],
+      "calendar": "*-*-* 08:00:00 America/Argentina/Buenos_Aires"
+    }
+  },
+  "files": {"reader": "~/.local/state/example/mcp-servers.json"}
+}
+```
+
+`{runtime}` is the only way a unit names a runtime; a document that names a
+tree is refused. Optional unit keys: `description`, `environment`,
+`environment_file`, `working_directory`, `output` (a log both streams append
+to), `memory_high`, `credentials`, `timeout`, `nice`. A unit without
+`calendar` gets no timer.
+
+```sh
+python3 scripts/dmk_host.py render --host host.json            # print, write nothing
+python3 scripts/dmk_host.py render --host host.json --out ~/.config/systemd/user
+python3 scripts/dmk_host.py census --host host.json --check
+```
+
+A unit is changed by changing the document and rendering again, never by a
+drop-in. `census` is the deterministic count for the daily signal: the runtime
+tree each consumer really resolves to (reading units as systemd does, with
+their drop-ins) and how many files define it. It is healthy only when every
+consumer names `runtime/current`, no unit has a drop-in and each installed unit
+is the rendered one. It reports a consumer that names the selected tag directly
+as pinned, because the next `select` would leave it behind.
+
+Earlier releases selected a tag by adding a systemd drop-in after the existing
+ones (`dmk_release.py selection`). That command is removed. On a host that
+used it: write the host document from the command `systemctl show -p ExecStart`
+reports, render, move the unit's `.d` directory aside as the rollback, and
+check with `census`.

@@ -154,19 +154,56 @@ def test_verify_reports_drift(repo, tmp_path):
         dmk_release.verify_tree(root / "runtime" / "v1.2.3", "v1.2.3")
 
 
-def test_selection_points_the_existing_command_at_the_tag(repo, tmp_path):
-    dist = built(repo, tmp_path)
+def test_select_moves_one_link_and_keeps_the_way_back(repo, tmp_path):
     root = tmp_path / "body"
-    dmk_release.install("v1.2.3", root, str(dist))
-    old = ("/usr/bin/python3 -B /home/example/.local/share/daimon-memory-kit/releases/"
-           "supervised-old/scripts/memory_runtime.py run --profile /state/worker.json")
-    dropin = dmk_release.selection("v1.2.3", root, old)
-    lines = dropin.splitlines()
-    assert lines[1:3] == ["[Service]", "ExecStart="]
-    assert lines[3] == (f"ExecStart=/usr/bin/python3 -B {root}/runtime/v1.2.3/"
-                        "scripts/memory_runtime.py run --profile /state/worker.json")
-    with pytest.raises(dmk_release.ReleaseError, match="does not reference"):
-        dmk_release.selection("v1.2.3", root, "/usr/bin/true")
+    dmk_release.install("v1.2.3", root, str(built(repo, tmp_path)))
+    dmk_release.install("v1.2.4", root, str(built(repo, tmp_path, "v1.2.4")))
+    assert dmk_release.selected(root) is None
+
+    first = dmk_release.select("v1.2.3", root)
+    assert (first["state"], first["previous"]) == ("selected", None)
+    assert os.readlink(root / "runtime" / "current") == "v1.2.3"
+    assert not (root / "runtime" / "previous").exists()
+
+    second = dmk_release.select("v1.2.4", root)
+    assert (second["state"], second["previous"]) == ("selected", "v1.2.3")
+    assert (root / "runtime" / "current" / "scripts" / "memory_runtime.py").is_file()
+    assert dmk_release.selected(root) == "v1.2.4"
+    assert dmk_release.selected(root, "previous") == "v1.2.3"
+
+    again = dmk_release.select("v1.2.4", root)
+    assert (again["state"], again["previous"]) == ("already_selected", "v1.2.3")
+    # Going back is the same command.
+    dmk_release.select("v1.2.3", root)
+    assert dmk_release.selected(root) == "v1.2.3"
+    assert dmk_release.selected(root, "previous") == "v1.2.4"
+    assert sorted(p.name for p in (root / "runtime").iterdir()) == [
+        "current", "previous", "v1.2.3", "v1.2.4"]
+
+
+def test_select_refuses_a_missing_or_changed_tree_and_leaves_the_link(repo, tmp_path):
+    root = tmp_path / "body"
+    dmk_release.install("v1.2.3", root, str(built(repo, tmp_path)))
+    dmk_release.select("v1.2.3", root)
+    with pytest.raises(dmk_release.ReleaseError):
+        dmk_release.select("v9.9.9", root)
+    dmk_release.install("v1.2.4", root, str(built(repo, tmp_path, "v1.2.4")))
+    target = root / "runtime" / "v1.2.4" / "scripts" / "memory_runtime.py"
+    target.parent.chmod(0o755)
+    target.chmod(0o644)
+    target.write_text("edited in place\n")
+    with pytest.raises(dmk_release.ReleaseError, match="memory_runtime.py"):
+        dmk_release.select("v1.2.4", root)
+    assert dmk_release.selected(root) == "v1.2.3"
+    assert dmk_release.selected(root, "previous") is None
+
+
+def test_a_link_that_names_no_tag_is_refused(repo, tmp_path):
+    root = tmp_path / "body"
+    dmk_release.install("v1.2.3", root, str(built(repo, tmp_path)))
+    os.symlink("../../elsewhere", root / "runtime" / "current")
+    with pytest.raises(dmk_release.ReleaseError, match="does not name"):
+        dmk_release.selected(root)
 
 
 def test_cli_refuses_a_branch_before_any_download(tmp_path, capsys):
