@@ -44,6 +44,95 @@
   through its own path and the files that define it, for the daily signal. A
   selection that is not installed, a separate selector and an unresolvable
   path are never healthy ([releases](docs/releases.md)).
+- Session harvest ingest on the core ingress `harvest` path, under the
+  arbiter's conditions on the split of #138:
+  - `ingress` prints a pending request's core ingress item: conversation,
+    dedup `harvest:<request>`, and payload `{module: harvest, dedup, text}`
+    (DaimonApp #1878).
+  - `collect` reads the answer from the Topic's core record, read-only, and
+    counts every linked turn. It is pending while any turn is unfinished. It
+    accepts exactly one completed turn in the request's conversation that
+    carries only the harvest original (exclusive coverage: a mixed
+    harvest/alert answer is held), with internal deliveries covering only
+    that original.
+  - The harness comes only from that turn's session. `--answering-harness`
+    is gone; a text-only `ingest` names no body.
+  - Only the turn's own final reply is recorded. Every delivery must cover
+    exactly the question at its internal return address, and only one
+    complete, uniquely numbered set of published `answer` parts supplies the
+    text. Notices are skipped. Uncovered (draft or interim) deliveries,
+    progress, files and late texts hold the answer (#140 review).
+  - The pool is resolved once, at acceptance, by the reader's binding
+    validation (absolute, unique databases). A relative retained pool is held
+    before any write or retry lookup (#140 review).
+  - Every path input (`PATH_INPUTS`: CLI, profile, entry.json, binding and
+    harvest state) is refused unless absolute, by one rule (`absolute_path`,
+    as in #142). Relative, `.`, `~`, `~user` and empty values are refused,
+    with exit 2, before use; nothing is expanded or resolved. Transcript roots
+    no longer default to the home directory or the environment. The whole
+    internal return address (surface, requested conversation, no message)
+    must match (#140 review r2).
+- The dmk writer is the bound runtime's `memoryctl.py`, called directly
+  (`routing.dmk.memoryctl`), with the binding's pool in `HMK_DB_PATH` and
+  `HMK_AGENT_MEMORY_BASE`. `routing.dmk.command` (a workspace wrapper that
+  can source another pool's `.env`) is not accepted. A test proves this with
+  two real pools.
+- A retry after a lost checkpoint compares every supplied provenance field,
+  `reported_at` included, and requires that no other field is present.
+- The labels registry is validated by daimon-matrix `validate_registry`'s
+  rules (exactly `schema`, `beings`, `overrides`). A registry with overrides
+  derives no label.
+- The harvest no longer reads the Gateway (rumbo on #140). The
+  `gateway-sqlite` inventory, the effective-target receiver, selectors,
+  `destinations` (and `destinations.json`), title exclusions, the sleep-topic
+  title and the `requests` command are removed, and their keys are refused
+  when the profile loads. Old-engine Topics (decided 2026-12-22: they wait
+  until they move) are no longer listed in the night report. A turn that only
+  answered a harvest question is not new work.
+- `ingress`, `collect` and `consolidate` take the plan's eligibility decision
+  again from current data before use. A request that is no longer eligible
+  stays pending with its reason (`ingress` exits 4) and is never admitted or
+  redirected; a kept answer is held until it is eligible again. Scalar
+  `transcript_roots` are refused at load.
+- Eligibility is declared; sessions only answer (SabioFable's rumbo on
+  eligibility, #140).
+  - The profile names entry + conversation pairs. What is not named is
+    neither asked nor read.
+  - `exclude_conversations` and `exclude_entries` are retired. A profile
+    with them, or with an entry that has no conversation key, is refused
+    with a message saying how to write it.
+  - `decide` takes one pair and decides it from that pair's own declarations
+    only, each an exact equality: its entry.json is readable and the
+    owner's, its `conversation.id` is exactly the pair key, its own store
+    has that conversation's record with that `id` and `arbiter: false`, and
+    the flag store its own entry.json names says `new` for the key. Absent,
+    empty, padded, other-format or other-type values hold. Nothing another
+    entry declares can hold or release a pair; a broken entry holds only its
+    own pair. The same decision holds the pair in `plan`, `ingress`,
+    `collect` and `consolidate`. The inventory-level `flag_store` is retired.
+  - `decide` never raises. A path in a pair's own entry.json that is not
+    absolute (`dir`, `flag_store`, an adapter `--state-dir`) holds that pair
+    as `path_rejected:<field>`, and any other error reading the pair's own
+    data holds it as `unreadable`; the other pairs are still asked, answered
+    and written. Before this, one such value on CoreClaude stopped `plan`
+    and `consolidate` for every pair (CoreCodex wrote 0 rows). Invalid
+    shared inputs (the profile, its entry paths, state and pool) still stop
+    the command with exit 2.
+  - "No session to answer yet" is a state after the decision. `plan` and
+    `collect` decode only the named pair's conversation, filtered in the
+    query.
+  - Consolidation validates one file list, one file at a time.
+  - Follow-up (owned by Rewrite): the night report should count the being's
+    existing entries that are not named. That needs a registry of a being's
+    entries, which does not exist yet; one source of a being's Topics should
+    also produce the pair list before Integradora.
+  - Follow-up (outside this change): core health should warn when two
+    entries declare the same home.
+- One SQLite opener (`open_core_readonly`, a `Path.as_uri()` URI) reads core
+  and engine flag stores; transcript roots are `glob.escape`d and used
+  literally. `%`, `?`, `#`, `[...]` and spaces in a name are ordinary: tests
+  name each store, flag store, transcript root, entry, profile, binding and
+  registry `a%20b`, `a?b`, `a#b` and `a[1]b`, with the misread name beside it.
 
 ## [3.14.0] — 2026-12-22
 
