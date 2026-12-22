@@ -14,9 +14,9 @@ original authored by module `harvest`, dedup `harvest:<request>`, admitted by
 the being's own sleep component); the answer is read back from that
 conversation's core record (`collect`), which alone names the answering
 harness. Eligibility is declared, and sessions only answer: the profile names
-entry + conversation pairs, and a pair is asked only when its entry.json home,
-that home's core conversation record (not an arbiter) and the engine flags all
-agree with it. No old-engine store is read; old-engine Topics are asked once
+entry + conversation pairs, and each pair is asked only when its own
+declarations (its entry.json home, its own conversation record with
+`arbiter: false`, its own engine flag) all say yes, exactly. No old-engine store is read; old-engine Topics are asked once
 they move to the new core. It never reads another
 being's sessions: the inventory is the owner's own new-core entries
 (core.sqlite plus the adapter's native transcript), opened read-only by one
@@ -60,7 +60,6 @@ DESTINATIONS = ('dmk', 'skill_change', 'new_skill', 'context', 'experiment')
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
 INVENTORY_KINDS = ('core-entries',)
-NO_CONVERSATION_RECORD = 'the core store has no record of the conversation; its arbiter status is unknown'
 # Retired keys (Gateway addressing and negative lists); a profile naming one is refused, never read.
 RETIRED_KEYS = ('destinations', 'exclude_titles', 'sleep_topic', 'exclude_session_ids', 'selector',
                 'exclude_conversations', 'exclude_entries')
@@ -326,135 +325,46 @@ def turn_ordinal(turn_id):
     return int(match.group(1))
 
 
-def entry_declaration(spec, name, being):
-    """What one named entry declares, read without any of its sessions: the home its entry.json
-    names, its engine flag store, and that home's conversation record in the entry's own store.
+def decide(spec, being):
+    """One pair's decision, from its own declarations only: None (ask) or why it is held.
 
-    `invalid` is set when the entry.json itself is absent, cannot be parsed or lacks a field the
-    core requires (`dir`, `conversation.id`, `flag_store`, `being`): its declarations are lost,
-    and `decide` then holds every pair. `unreadable` holds this pair only (another being's
-    entry, a core store that cannot be read). Nothing is raised but a path that is not absolute.
+    A conjunction of exact equalities, so anything absent, empty, padded or of another type
+    matches nothing and holds; nothing another entry declares can hold or release the pair.
     """
-    declared = dict(name=name, pair=spec['conversation'], title=spec.get('title') or spec['conversation'],
-                    home=None, flag_store=None, record=False, arbiter=None, unreadable=None, invalid=None)
-    path = entry_file(spec)
-    if not path.exists():
-        declared['invalid'] = f'no entry at {path}'
-        return declared
+    key = spec['conversation']
     try:
-        entry = checked_entry(json.loads(path.read_text()))
-        conversation = entry.get('conversation')
-        missing = [field for field, ok in (
-            ('dir', isinstance(entry.get('dir'), str)),
-            ('conversation.id', isinstance(conversation, dict) and isinstance(conversation.get('id'), str)),
-            ('flag_store', isinstance(entry.get('flag_store'), str)),
-            ('being', isinstance(entry.get('being'), str))) if not ok]
-        if missing:
-            declared['invalid'] = f"entry.json lacks {', '.join(missing)}"
-            return declared
+        entry = require(json.loads(entry_file(spec).read_text()), dict, 'entry.json')
+        if not isinstance(entry.get('being'), str) or entry['being'].casefold() != being.casefold():
+            return f"entry.json is not {being}'s"
+        if (entry.get('conversation') if isinstance(entry.get('conversation'), dict) else {}).get('id') != key:
+            return f'entry.json conversation.id is not exactly {key}'
+        checked_entry(entry)
+        with closing(open_core_readonly(Path(entry['dir']) / 'core.sqlite')) as con:
+            row = con.execute("SELECT body FROM docs WHERE kind='conversation' AND id=?", (key,)).fetchone()
+        record = json.loads(row[0]) if row else None
+        if not isinstance(record, dict) or record.get('id') != key or record.get('arbiter') is not False:
+            return f'its core store has no record of {key} with arbiter: false'
+        flags = entry.get('flag_store')
+        if not isinstance(flags, str) or ownership([flags], key, {}) != ('owner', 'new'):
+            return f'its own engine flag store does not say new for {key}'
     except PathRejected:
         raise  # a path that is not absolute stops the run; it is never read around
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        declared['invalid'] = f'entry.json unreadable ({type(error).__name__}: {error})'
-        return declared
-    declared.update(home=conversation['id'], flag_store=entry['flag_store'])
-    if not spec.get('title') and isinstance(conversation.get('name'), str):
-        declared['title'] = conversation['name']
-    if entry['being'].casefold() != being.casefold():
-        declared['unreadable'] = f"entry belongs to {entry['being'] or 'an unnamed being'}, not {being}"
-        return declared
-    try:
-        database = Path(entry['dir']) / 'core.sqlite'
-        if not database.exists():
-            declared['unreadable'] = f'no core store at {database}'
-            return declared
-        with closing(open_core_readonly(database)) as con:
-            row = con.execute("SELECT body FROM docs WHERE kind='conversation' AND id=?",
-                              (declared['home'],)).fetchone()
-        record = require(json.loads(row[0]), dict, 'core conversation document') if row else None
-        if record is not None and record.get('id') == declared['home']:  # the core loads by body id
-            declared['record'] = True
-            declared['arbiter'] = record.get('arbiter') if isinstance(record.get('arbiter'), bool) else None
-    except PathRejected:
-        raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as error:
-        declared['unreadable'] = f'unreadable core store ({type(error).__name__}: {error})'
-    return declared
-
-
-def declarations(profile):
-    return [entry_declaration(spec, name, profile['being']) for _, spec, name in named_entries(profile)]
-
-
-PROFILE_EVIDENCE_UNREADABLE = 'profile_evidence_unreadable'
-
-
-def decide(profile, declared):
-    """The eligibility decision for each named pair, from declarations alone.
-
-    It receives no sessions: a session, present or absent, never changes it. And it is
-    monotonic: removing or corrupting any declaration can only add holds, never remove one.
-    Every rule below is written so that lost evidence holds instead of dropping a vote:
-
-    - If any named entry.json is absent, unparseable or incomplete, its declarations (home,
-      flag store) are unknown, so every pair is held: `profile_evidence_unreadable:<entry>`.
-    - Each pair needs positive evidence from its own entry's flag store (the one its own
-      entry.json names, the profile owner's entry) saying `new`. A flag of another entry or
-      another being never authorizes; it can only veto.
-    - Every flag store a named entry declares (another being's included) is a veto: missing,
-      unreadable, no row (old by default) or `old` holds the pair.
-    - Every declared home counts for the duplicate check, whatever its store.
-    - The home must equal the pair, its record must exist with that id, and say
-      `arbiter: false`.
-    Returns {entry name: reason or None}.
-    """
-    invalid = [d for d in declared if d['invalid']]
-    if invalid:
-        reason = f"{PROFILE_EVIDENCE_UNREADABLE}:{','.join(d['name'] for d in invalid)} (" + \
-            '; '.join(f"{d['name']}: {d['invalid']}" for d in invalid) + '); every pair is held tonight'
-        return {d['name']: reason for d in declared}
-    stores = list(dict.fromkeys(d['flag_store'] for d in declared))
-    homes = {}
-    for d in declared:
-        homes.setdefault(d['home'], []).append(d['name'])
-    decisions, cache = {}, {}
-    for d in declared:
-        if len(homes[d['home']]) > 1 and d['home'] == d['pair']:
-            reason = f"{len(homes[d['home']])} named entries declare the same home {d['home']} " \
-                     f"({', '.join(homes[d['home']])})"
-        elif d['unreadable']:
-            reason = d['unreadable']
-        elif d['home'] != d['pair']:
-            reason = f"its entry.json declares home {d['home']}, not the profile's pair {d['pair']}"
-        elif len(homes[d['home']]) > 1:
-            reason = f"{len(homes[d['home']])} named entries declare the same home {d['home']} " \
-                     f"({', '.join(homes[d['home']])})"
-        elif not d['record']:
-            reason = NO_CONVERSATION_RECORD
-        elif d['arbiter'] is True:
-            reason = f"{d['pair']} is an arbiter conversation"
-        elif d['arbiter'] is not False:
-            reason = 'the conversation record does not state that it is not an arbiter'
-        else:
-            own_state, own_owner = ownership([d['flag_store']], d['pair'], {})
-            state, owner = ownership(stores, d['pair'], cache)
-            if (own_state, own_owner) != ('owner', 'new'):
-                reason = (f'engine flag unavailable (its own store: {own_owner})' if own_state == 'unavailable'
-                          else f"served by the {own_owner} engine (its own engine flag); asked once it moves to "
-                               'the new core')
-            elif (state, owner) != ('owner', 'new'):
-                reason = (f'engine flag unavailable ({owner})' if state == 'unavailable' else
-                          f"an engine flag of the profile says {owner} for {d['pair']}")
-            else:
-                reason = None
-        decisions[d['name']] = reason
-    return decisions
+        return f'unreadable ({type(error).__name__}: {error})'
+    return None
 
 
 def eligibility(profile):
-    """(declarations, decisions): the one decision, shared by plan, ingress, collect and consolidate."""
-    declared = declarations(profile)
-    return declared, decide(profile, declared)
+    """{entry name: decision}: one independent decision per named pair."""
+    return {name: decide(spec, profile['being']) for _, spec, name in named_entries(profile)}
+
+
+def entry_title(spec):
+    """For the report only: the profile's title, the entry's conversation name, or the key."""
+    try:
+        return spec.get('title') or json.loads(entry_file(spec).read_text())['conversation']['name']
+    except (OSError, ValueError, KeyError, TypeError):
+        return spec['conversation']
 
 
 def finish_time(state):
@@ -806,16 +716,13 @@ def plan(profile, *, now=None):
     lookback = now - dt.timedelta(days=float(budget.get('initial_lookback_days', 7)))
     quota = quota_state(profile)
     candidates, skipped = [], []
-    declared, decisions = eligibility(profile)
+    decisions = eligibility(profile)
     sessions, notes = [], []
-    for d in declared:
-        reason = decisions[d['name']]
-        if reason and (d['invalid'] or d['unreadable']) and not reason.startswith(PROFILE_EVIDENCE_UNREADABLE):
-            notes.append(f"{d['name']}: {reason}; skipped")
-        elif reason:
-            skipped.append(dict(session_id=None, title=d['title'], source=d['name'], reason=f'held: {reason}'))
     for source, spec, name in named_entries(profile):
-        if decisions.get(name) is None:
+        if decisions[name]:
+            skipped.append(dict(session_id=None, title=entry_title(spec), source=name,
+                                reason=f'held: {decisions[name]}'))
+        else:
             try:
                 sessions += core_entry_sessions(source, spec, name, notes)
             except PathRejected:
@@ -1093,8 +1000,7 @@ def ineligibility(profile, key, destination, view=None):
         return f'the profile no longer names a single core entry {name!r}'
     if specs[0]['conversation'] != destination:
         return f"entry {name} is named for {specs[0]['conversation']} now, not {destination}"
-    _, decisions = view or eligibility(profile)
-    return decisions.get(name) or None
+    return view[name] if view and name in view else decide(specs[0], profile['being'])
 
 
 def hold_pending(profile, key, request, reason, now=None):

@@ -283,29 +283,22 @@ an entry to override it); it is shown in the report and never used to
 address. The `plan` output and the night report list every source
 with its session and completed-turn counts, and every note.
 
-### Who is asked: declared, not discovered
+### Who is asked: each pair by its own declarations
 
-Eligibility is declared; sessions only answer. One function, `decide`, makes
-the decision for each named pair. It receives no sessions, and it is
-**monotonic**: removing or corrupting any declaration can only add holds,
-never remove them. It reads four declarations:
-- the profile's pair;
-- the home each named `entry.json` declares;
-- that home's conversation record in the entry's own store;
-- the engine flag store each `entry.json` names.
+A pair is asked only if its own declarations say yes, each with an exact
+value. `decide` takes one pair, receives no sessions, and checks:
+- its `entry.json` is readable and belongs to the profile's being;
+- its `conversation.id` is exactly the pair key;
+- its own store holds that conversation's record, with that `id` and an
+  explicit `arbiter: false`;
+- the flag store its own `entry.json` names says `new` for the key.
 
-If any named `entry.json` is absent, unparseable or lacks `dir`,
-`conversation.id`, `flag_store` or `being`, every pair is held that night as
-`profile_evidence_unreadable:<entry>`. Name a pair only once its entry
-exists.
-
-Otherwise any contradiction holds the pair:
-- the entry is another being's, or its store cannot be read;
-- the declared home differs from the pair;
-- two named entries declare the same home, whatever their stores;
-- the record is missing, its `id` is not the home, or `arbiter` is not `false`;
-- the pair's own flag store does not say `new`. Another entry's flag never
-  authorizes, but any declared store that is unreadable or not `new` holds.
+Anything absent, empty, padded, in another format or of another type does
+not match, so the pair is held. Nothing another entry declares can hold or
+release a pair, and a broken entry holds only its own pair. Two named entries
+cannot both be eligible for one conversation: pair keys are unique and each
+home must equal its own key. Core health should warn when two entries declare
+the same home (a follow-up outside the harvest).
 
 Only after the decision are the pair's sessions read, and only the pair's
 conversation is ever decoded: `plan` and `collect` filter in the query, so
@@ -323,7 +316,7 @@ that pair. A held request stays pending, with the reason under
 eligible again. A renewal, a harness change or a late reply keeps the request.
 
 Example: CompAII's harvested Topics, each named with its conversation key,
-once its entry exists (a named entry that is missing holds every pair). A Topic that is
+A named entry that is missing or broken holds only its own pair. A Topic that is
 not named, such as the reviewers or the sleep Topic, is neither asked nor
 read.
 

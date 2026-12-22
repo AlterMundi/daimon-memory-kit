@@ -101,27 +101,25 @@
   - `exclude_conversations` and `exclude_entries` are retired. A profile
     with them, or with an entry that has no conversation key, is refused
     with a message saying how to write it.
-  - One function, `decide`, takes no sessions. It decides from the pair, the
-    home the entry.json declares, that home's conversation record and the
-    engine flags. A different home, two entries with one home, a missing
-    record, `arbiter` true or unstated, or a flag that does not say `new`
-    holds the pair in `plan`, `ingress`, `collect` and `consolidate`.
-  - "No session to answer yet" is a state after the decision.
-  - `decide` is monotonic: losing or corrupting a declaration only adds
-    holds. A pair needs positive `new` from its own entry's flag store;
-    another entry's or another being's flag never authorizes. One absent,
-    unparseable or incomplete named entry.json holds every pair that night
-    (`profile_evidence_unreadable:<entry>`). The inventory-level `flag_store`
-    is retired.
-  - Unreadable evidence never removes a contradiction: a declared home counts
-    for the duplicate check even when its store cannot be read, and a record
-    counts only when its document `id` is the home. `plan` and `collect`
-    decode only the named pair's conversation, filtered in the query.
+  - `decide` takes one pair and decides it from that pair's own declarations
+    only, each an exact equality: its entry.json is readable and the
+    owner's, its `conversation.id` is exactly the pair key, its own store
+    has that conversation's record with that `id` and `arbiter: false`, and
+    the flag store its own entry.json names says `new` for the key. Absent,
+    empty, padded, other-format or other-type values hold. Nothing another
+    entry declares can hold or release a pair; a broken entry holds only its
+    own pair. The same decision holds the pair in `plan`, `ingress`,
+    `collect` and `consolidate`. The inventory-level `flag_store` is retired.
+  - "No session to answer yet" is a state after the decision. `plan` and
+    `collect` decode only the named pair's conversation, filtered in the
+    query.
   - Consolidation validates one file list, one file at a time.
   - Follow-up (owned by Rewrite): the night report should count the being's
     existing entries that are not named. That needs a registry of a being's
     entries, which does not exist yet; one source of a being's Topics should
     also produce the pair list before Integradora.
+  - Follow-up (outside this change): core health should warn when two
+    entries declare the same home.
 - One SQLite opener (`open_core_readonly`, a `Path.as_uri()` URI) reads core
   and engine flag stores; transcript roots are `glob.escape`d and used
   literally. `%`, `?`, `#`, `[...]` and spaces in a name are ordinary: tests
