@@ -210,6 +210,10 @@ The exact text, including the closed answer block, is `QUESTIONNAIRE` in
 new-core entries. Another daimon uses the same mechanism with its own profile
 and entries; nobody harvests another being's sessions.
 
+Exclusions belong on the source: `exclude_conversations` or `exclude_entries`
+on the profile or on an entry is refused. `transcript_roots` maps each
+harness to a list of absolute directories; a scalar is refused at load.
+
 **Retired keys are refused, not ignored.** The Gateway addressing keys
 `destinations`, `exclude_titles`, `sleep_topic`, `exclude_session_ids` and
 `selector` make `load_profile` fail, wherever they appear (profile, source or
@@ -305,6 +309,23 @@ any, may be asked for each conversation. Only core data decides:
 
 No old-engine store, and no other database, is opened to decide any of this,
 so none can change who is asked.
+
+**The same rule is applied again before anything is used.** `ingress`,
+`collect` and `consolidate` re-check the request against current core data
+(`ineligibility`). The entry must still be in the profile and the owner's,
+and its conversation (by `entry.json` and by its core record now) must be the
+recorded destination. The session must belong to it. The core record must
+say positively that it is not an arbiter; a missing conversation record, or
+one without `arbiter`, is a doubt. It must not be excluded, and the engine
+flag must say `new`.
+- On any mismatch the request stays pending, with the reason recorded under
+  `pending_request.held`, and nothing is redirected.
+- `ingress` prints `{"state": "held", "reason": ...}` and exits 4; nothing is
+  admitted.
+- `collect` returns `held` and records nothing.
+- `consolidate` holds every item of a kept answer and performs it once the
+  conversation is eligible again.
+- Answers record their `destination`.
 
 Example: CompAII's new-core Topics plus the Integradora's future entry
 (skipped with a note until it exists). The reviewer Topics are excluded by

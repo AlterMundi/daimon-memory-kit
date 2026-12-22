@@ -61,6 +61,7 @@ MAX_ITEM_CHARS = 2000
 INVENTORY_KINDS = ('core-entries',)
 EXCLUDED = 'excluded (arbiter, or by conversation key or entry)'
 # Keys of the retired Gateway addressing; a profile naming one is refused, never read.
+NO_CONVERSATION_RECORD = 'the core store has no record of the conversation; its arbiter status is unknown'
 RETIRED_KEYS = ('destinations', 'exclude_titles', 'sleep_topic', 'exclude_session_ids', 'selector')
 
 QUESTIONNAIRE = """[{being} sleep harvest, low priority; answer when convenient, it never needs to interrupt work]
@@ -169,6 +170,27 @@ def profile_path_inputs(profile):
             yield 'profile routing.experiments[].log', experiment['log']
 
 
+EXCLUSION_KEYS = ('exclude_conversations', 'exclude_entries')
+
+
+def check_shapes(profile):
+    """Keys that would otherwise be silently ignored or misread are refused when the profile loads:
+    exclusions belong on a source, and transcript roots are lists of paths, per harness."""
+    sources = [s for s in inventory_sources(profile) if isinstance(s, dict)]
+    specs = [spec for s in sources for spec in s.get('entries') or [] if isinstance(spec, dict)]
+    misplaced = [k for k in EXCLUSION_KEYS if k in profile] + [
+        f'entries[].{k}' for spec in specs for k in EXCLUSION_KEYS if k in spec]
+    if misplaced:
+        raise ValueError('exclusions belong on the inventory source, not here: ' + ', '.join(misplaced))
+    for where in sources + specs:
+        roots = where.get('transcript_roots')
+        if roots is None:
+            continue
+        if not isinstance(roots, dict) or not all(
+                isinstance(v, list) and all(isinstance(r, str) for r in v) for v in roots.values()):
+            raise ValueError('transcript_roots must map each harness to a list of absolute directories')
+
+
 def load_profile(path):
     profile = json.loads(Path(absolute_path(path, 'cli --profile')).read_text())
     if profile.get('schema') != PROFILE_SCHEMA:
@@ -178,6 +200,7 @@ def load_profile(path):
             raise ValueError(f'harvest profile requires {key}')
     if profile['mode'] not in {'dry-run', 'live'}:
         raise ValueError('mode must be dry-run or live')
+    check_shapes(profile)
     for what, value in profile_path_inputs(profile):  # before any source, state or pool is read
         absolute_path(value, what)
     sources = inventory_sources(profile)
@@ -411,6 +434,9 @@ def core_entry_sessions(cfg, spec, name, being, notes):
         inactive = None
         if not own:
             inactive = "not the entry's own conversation; only the entry's conversation is asked"
+        elif not isinstance(conversations.get(session.get('conversation'), {}).get('arbiter'), bool):
+            # Arbiter status needs positive evidence: no conversation record, no question.
+            inactive = NO_CONVERSATION_RECORD
         elif (session.get('state') or {}).get('state') != 'open':
             # A renewed conversation answers from its open native session; the old one is gone.
             inactive = 'archived native session; the conversation no longer holds its context'
@@ -926,7 +952,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
         since_turn = (planned_range(profile, request) or {}).get('since_turn')
     record = dict(schema=ANSWER_SCHEMA, being=profile['being'], session_id=int(key) if key.isdigit() else key,
                   # The request's own range, never a later cursor; unknown provenance is marked.
-                  request_id=request, since_turn=since_turn,
+                  request_id=request, destination=pending.get('destination') or core_conversation_of(key),
+                  since_turn=since_turn,
                   through_turn=pending['through_turn'], through_at=pending['through_at'],
                   answered_at=now.isoformat(), items=items,
                   # Attribution is fixed here, at acceptance (the #138 r3 invariant, pool_owner):
@@ -1010,18 +1037,105 @@ def core_store_of(profile, key):
     return name, Path(entry['dir']) / 'core.sqlite'
 
 
-def ingress_item(profile, request):
+class IneligibleRequest(ValueError):
+    """The recorded conversation is no longer one the harvest may ask, by current core data."""
+
+
+def ineligibility(profile, key, destination):
+    """Why `key` may not be asked (or its answer used) for `destination` now, or None.
+
+    The plan's addressing rule, applied again to current data at ingress, collect and
+    consolidate: the entry is still in the profile and the owner's; its conversation, by
+    its entry.json and by its core record now, is the recorded destination; the session
+    belongs to it; the core record positively says it is not an arbiter; it is not excluded
+    by conversation key or entry; and the engine flag gives it to the new core. Any doubt
+    is a reason. A mismatch is never redirected to another conversation.
+    """
+    match = CORE_SESSION_KEY.fullmatch(str(key))
+    if not match:
+        return f'session {key} is not a new-core session'
+    if not isinstance(destination, str) or not destination:
+        return 'the request names no conversation'
+    name, core_session = match.groups()
+    sources = [source for source in inventory_sources(profile) if source.get('kind') == 'core-entries']
+    owners = [(source, spec) for source in sources for spec in source['entries'] if entry_name(spec) == name]
+    if len(owners) != 1:
+        return f'the profile no longer names a single core entry {name!r}'
+    source, spec = owners[0]
+    if any(destination in s.get('exclude_conversations', []) for s in sources):
+        return f'{destination} is excluded (exclude_conversations)'
+    if any(name in s.get('exclude_entries', []) for s in sources):
+        return f'entry {name} is excluded (exclude_entries)'
+    try:
+        path = entry_file(spec)
+        if not path.exists():
+            return f'entry {name} has no entry.json now'
+        entry = checked_entry(json.loads(path.read_text()))
+        if str(entry.get('being', '')).casefold() != profile['being'].casefold():
+            return f'entry {name} is not {profile["being"]}\'s own'
+        serves = (entry.get('conversation') or {}).get('id') if isinstance(entry.get('conversation'), dict) else None
+        if serves != destination:
+            return f'entry {name} now serves {serves!r}, not {destination}'
+        database = Path(entry['dir']) / 'core.sqlite'
+        if not database.exists():
+            return f'entry {name} has no core store now'
+        with closing(open_core_readonly(database)) as con:
+            rows = {kind: body for kind, body in con.execute(
+                "SELECT kind, body FROM docs WHERE (kind='conversation' AND id=?) OR (kind='session' AND id=?)",
+                (destination, core_session))}
+        if 'conversation' not in rows:
+            return NO_CONVERSATION_RECORD
+        conversation = require(json.loads(rows['conversation']), dict, 'core conversation document')
+        if conversation.get('arbiter') is not False:
+            return f'{destination} is an arbiter conversation' if conversation.get('arbiter') else \
+                NO_CONVERSATION_RECORD.replace('has no record of the conversation', 'does not say the conversation is not an arbiter')
+        session = require(json.loads(rows['session']), dict, 'core session document') if 'session' in rows else {}
+        if session.get('conversation') != destination:
+            return f'core session {core_session} is not a session of {destination} now'
+        stores = list(dict.fromkeys([s['flag_store'] for s in sources if s.get('flag_store')] +
+                                    ([entry['flag_store']] if isinstance(entry.get('flag_store'), str) else [])))
+    except PathRejected:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as error:
+        return f'entry {name} is unreadable now ({type(error).__name__}: {error})'
+    state, owner = ownership(stores, destination, {})
+    if state == 'none':
+        return 'no engine flag configured; a core question needs ownership proof'
+    if state == 'unavailable':
+        return f'engine flag unavailable ({owner})'
+    if owner != 'new':
+        return f'{destination} is served by the {owner} engine now'
+    return None
+
+
+def hold_pending(profile, key, request, reason, now=None):
+    """Keep the request pending and record why it was not admitted or accepted."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    found = find_request(state, request)
+    if found is None:
+        return
+    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat())
+    checkpoint(cursor_path, state)
+
+
+def ingress_item(profile, request, *, now=None):
     """What the sleep component admits at the core ingress for one pending request: the
-    conversation, the dedup key and the `harvest` module payload. Nothing is sent here."""
+    conversation, the dedup key and the `harvest` module payload. Nothing is sent here.
+    The request is revalidated against current core data first (`ineligibility`); a request
+    whose conversation is no longer eligible stays pending with the reason recorded, and
+    IneligibleRequest is raised: it is never admitted, and never redirected."""
     state = load_cursors(state_paths(profile)[1])
     found = next(((key, entry['pending_request']) for key, entry in state['sessions'].items()
                   if entry.get('pending_request', {}).get('request_id') == request), None)
     if found is None:
         raise ValueError('no pending harvest request with that ID')
     key, pending = found
+    reason = ineligibility(profile, key, pending.get('destination'))
+    if reason:
+        hold_pending(profile, key, request, reason, now)
+        raise IneligibleRequest(f'request {request} is held, not admitted: {reason}')
     name, _ = core_store_of(profile, key)
-    if not pending.get('destination'):
-        raise ValueError('the pending request names no conversation')
     dedup = harvest_dedup(request)
     return dict(request_id=request, entry=name, session_id=key, conversation=pending['destination'], dedup=dedup,
                 payload=dict(module=HARVEST_MODULE, dedup=dedup,
@@ -1045,8 +1159,12 @@ def read_core_answer(profile, request):
     if found is None:
         raise ValueError('unknown or already answered harvest request')
     key, _, pending = found
-    name, database = core_store_of(profile, key)
     conversation = pending.get('destination')
+    reason = ineligibility(profile, key, conversation)
+    if reason:
+        hold_pending(profile, key, request, reason)
+        return dict(state='held', reason=f'not eligible now: {reason}')
+    name, database = core_store_of(profile, key)
     with closing(open_core_readonly(database)) as con:
         originals = con.execute("SELECT id, body FROM docs WHERE kind='original' "
                                 "AND json_extract(body, '$.dedup') = ?", (harvest_dedup(request),)).fetchall()
@@ -1295,8 +1413,14 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
     for path in sorted(answers.glob('*.json')):
         answer = json.loads(path.read_text())
         done = set(answer.get('consolidated', []))
+        reason = ineligibility(profile, answer.get('session_id'),
+                               answer.get('destination') or core_conversation_of(answer.get('session_id')))
         for index, item in enumerate(answer['items']):
             if index in done:
+                continue
+            if reason:  # kept, never performed, until the conversation is eligible again
+                effects.append(dict(destination=item.get('destination'), action='hold', request_id=answer['request_id'],
+                                    item=index, reason=f'not eligible now: {reason}'))
                 continue
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
@@ -1475,7 +1599,11 @@ def command(args, profile):
         record = ingest(profile, args.request_id, Path(args.answer_file).read_text())
         print(json.dumps(dict(request_id=record['request_id'], items=len(record['items']))))
     elif args.command == 'ingress':
-        print(json.dumps(ingress_item(profile, args.request_id), ensure_ascii=False))
+        try:
+            print(json.dumps(ingress_item(profile, args.request_id), ensure_ascii=False))
+        except IneligibleRequest as held:
+            print(json.dumps(dict(state='held', reason=str(held)), ensure_ascii=False))
+            return 4
     elif args.command == 'collect':
         found = collect_answer(profile, args.request_id)
         record = found.pop('record', None)

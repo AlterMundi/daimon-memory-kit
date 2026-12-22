@@ -94,6 +94,14 @@
   Old-engine Topics (decided 2026-12-22: they wait until they move) are no
   longer listed in the night report. A turn that only answered a harvest
   question is not new work.
+- `ingress`, `collect` and `consolidate` re-check a request's eligibility
+  against current core data before use (SabioAstra on the redesign). The
+  entry, the conversation it serves by its core record, the session, the
+  arbiter status (positive evidence required, also in `plan`), the exclusions
+  and the engine flag are all checked. A request that is no longer eligible
+  stays pending with its reason (`ingress` exits 4) and is never admitted or
+  redirected. A kept answer is held until its conversation is eligible again.
+  Misplaced exclusion keys and scalar `transcript_roots` are refused at load.
 - One SQLite opener (`open_core_readonly`, a `Path.as_uri()` URI) reads core
   and engine flag stores; transcript roots are `glob.escape`d and used
   literally. `%`, `?`, `#`, `[...]` and spaces in a name are ordinary: tests

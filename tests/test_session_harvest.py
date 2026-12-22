@@ -1598,3 +1598,105 @@ def test_retired_gateway_addressing_is_refused_not_ignored(core_profile, tmp_pat
     target[key] = {'database': '/srv/gateway.sqlite'} if key in ('destinations', 'selector') else ['General']
     with pytest.raises(ValueError, match='retired Gateway addressing'):
         harvest.load_profile(save_profile(core_profile, tmp_path))
+
+
+# SabioAstra on the redesign (sabioastra-dmk-140-redesign.md): a planned question whose conversation
+# stops being eligible before ingress is held where it is, never admitted and never redirected.
+
+def drop_conversation_record(tmp_path, entry='corecodex'):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
+        con.execute("DELETE FROM docs WHERE kind='conversation'")
+        con.commit()
+
+
+def change_after_plan(core_profile, tmp_path, change):
+    if change == 'excluded':
+        core_profile['inventory'][0]['exclude_conversations'].append('100:2')
+    elif change == 'arbiter':
+        make_arbiter(tmp_path)
+    elif change == 'entry-changed':  # same entry name, now the owner's 100:1 entry
+        entries = core_profile['inventory'][0]['entries']
+        entries[1] = dict(entry=str(tmp_path / 'state' / 'daimon-coreclaude'), name='corecodex')
+        del entries[0]
+    elif change == 'no-conversation-record':
+        drop_conversation_record(tmp_path)
+
+
+CHANGES = ['excluded', 'arbiter', 'entry-changed', 'no-conversation-record']
+
+
+def one_question(core_profile):
+    """Two eligible core Topics, a budget of one: the plan picks 100:2."""
+    core_profile['budget']['max_sessions_per_night'] = 1
+    [asked] = harvest.plan(core_profile, now=NOW)['requests']
+    assert (asked['title'], asked['destination']) == ('CoreCodex', '100:2')
+    return asked
+
+
+@pytest.mark.parametrize('change', CHANGES)
+def test_ingress_holds_a_question_whose_conversation_is_no_longer_eligible(core_profile, tmp_path, capsys, change):
+    asked = one_question(core_profile)
+    change_after_plan(core_profile, tmp_path, change)
+    path = save_profile(core_profile, tmp_path)
+    capsys.readouterr()
+    assert harvest.main(['ingress', '--profile', path, '--request-id', asked['request_id']]) == 4
+    out = json.loads(capsys.readouterr().out)
+    assert out['state'] == 'held' and '100:1' not in out.get('conversation', '')
+    with pytest.raises(harvest.IneligibleRequest):
+        harvest.ingress_item(core_profile, asked['request_id'])
+    cursor = cursor_sessions(core_profile)[asked['session_id']]
+    assert cursor['pending_request']['request_id'] == asked['request_id']  # kept for review, not expired
+    assert cursor['pending_request']['held']['reason'] and 'through_turn' not in cursor
+
+
+@pytest.mark.parametrize('change', CHANGES)
+def test_collect_holds_an_answer_whose_conversation_is_no_longer_eligible(core_profile, tmp_path, change):
+    asked = one_question(core_profile)
+    oid = f"o-{asked['request_id'][:12]}"
+    put_docs(core_store(core_profile), harvest_original(asked['request_id']),
+             *answering_turn(oid, ONE_PRACTICE.format('x')))
+    change_after_plan(core_profile, tmp_path, change)
+    found = harvest.collect_answer(core_profile, asked['request_id'])
+    assert found['state'] == 'held' and 'not eligible now' in found['reason']
+    assert pending_of(core_profile, asked) == asked['request_id']
+    assert not (Path(core_profile['state_dir']) / 'answers').exists()
+
+
+@pytest.mark.parametrize('change', CHANGES)
+def test_consolidate_holds_the_answer_of_a_conversation_that_is_no_longer_eligible(core_profile, tmp_path, change):
+    asked = one_question(core_profile)
+    harvest.ingest(core_profile, asked['request_id'], ONE_PRACTICE.format('kept'), now=NOW)
+    pristine = json.loads(json.dumps(core_profile))
+    change_after_plan(core_profile, tmp_path, change)
+    calls = []
+    effects = harvest.consolidate(core_profile, apply=True, runner=lambda argv, **kw: calls.append(argv))
+    assert [e['action'] for e in effects] == ['hold'] and 'not eligible now' in effects[0]['reason']
+    assert calls == []
+    if change in ('excluded', 'entry-changed'):  # undone, the kept answer is performed once
+        effects = harvest.consolidate(pristine, apply=True, runner=lambda argv, **kw: calls.append(argv))
+        assert [e.get('performed') for e in effects] == [True] and len(calls) == 1
+
+
+def test_without_a_conversation_record_the_plan_asks_the_other_topic(core_profile, tmp_path):
+    drop_conversation_record(tmp_path)
+    core_profile['budget']['max_sessions_per_night'] = 1
+    plan = harvest.plan(core_profile, now=NOW)
+    assert [(r['title'], r['destination']) for r in plan['requests']] == [('CoreClaude', '100:1')]
+    assert any(s['title'] == 'CoreCodex' and s['reason'] == harvest.NO_CONVERSATION_RECORD for s in plan['skipped'])
+
+
+@pytest.mark.parametrize('where', ['profile', 'entry'])
+@pytest.mark.parametrize('key', ['exclude_conversations', 'exclude_entries'])
+def test_an_exclusion_outside_the_source_is_refused_not_ignored(core_profile, tmp_path, where, key):
+    target = core_profile if where == 'profile' else core_profile['inventory'][0]['entries'][1]
+    target[key] = ['100:2']
+    with pytest.raises(ValueError, match='exclusions belong on the inventory source'):
+        harvest.load_profile(save_profile(core_profile, tmp_path))
+
+
+@pytest.mark.parametrize('where', ['source', 'entry'])
+def test_a_scalar_transcript_root_is_refused_at_load(core_profile, tmp_path, where):
+    target = core_profile['inventory'][0] if where == 'source' else core_profile['inventory'][0]['entries'][1]
+    target['transcript_roots'] = dict(claude=str(tmp_path / 'claude' / 'seat-b' / 'projects'))
+    with pytest.raises(ValueError, match='list of absolute directories'):
+        harvest.load_profile(save_profile(core_profile, tmp_path))
