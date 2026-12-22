@@ -229,7 +229,7 @@ def apply_correction(memory, target_id, correction, dependent_ids, out):
                source_version=digest(source),content=json.dumps(source,ensure_ascii=False),
                metadata=dict(mode='reported',source_instance=source['originating_body'],evidence=[source['id']]))
     decision=dict(outcome='applied',reason='An attributed later correction to a significant trial outcome.',
-                  selection_version='fictional-exact-correction/v1',records=[dict(key='correction',operation='update',
+                  selection_version='fictional-exact-correction/v1',records=[dict(key='correction',operation='update',scope=dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier success report'),
                   chapter_id=old['id'],expected_revision=old['revision'],title=old['title'],raw=old['raw']+'\n\n'+block,
                   engram_type=old['engram_type'],metadata=dict(mode='reported',correction_of=f"mem:{old['record_uid']}@{old['revision']}"))],links=[])
     ledger=CaptureLedger(memory);staged=ledger.stage(event);receipt=ledger.assess(staged['event_key'],decision)

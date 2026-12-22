@@ -10,6 +10,7 @@ import time
 import memoryctl as mc
 import native_records
 from capture_schema import RECORD_FIELDS, decision_schema
+import dmk_scope
 from sqlite_snapshot import verified_snapshot
 
 
@@ -149,6 +150,23 @@ class CaptureLedger:
             event = json.loads(row['payload_json'])
             if _validator:
                 _validator(con)
+            # DMK's scope (dmk_scope.py), the one admission check of every writer: a record outside
+            # it is reported in the receipt (`held`), never written; links to it are not made.
+            held = []
+            for record in records:
+                reason = dmk_scope.admit_record(record) if isinstance(record, dict) else None
+                if reason:
+                    scope = record.get('scope') if isinstance(record.get('scope'), dict) else {}
+                    held.append(dict(key=record.get('key'), operation=record.get('operation'),
+                                     title=record.get('title'), chapter_id=record.get('chapter_id'),
+                                     kind=scope.get('kind'), reason=reason))
+            held_keys = {h['key'] for h in held}
+            held_ids = {h['chapter_id'] for h in held if h['operation'] == 'update'}
+            records = [r for r in records if r.get('key') not in held_keys]
+            links = [l for l in links if not (isinstance(l, dict) and (l.get('source') in held_keys
+                     or l.get('target') in held_keys or l.get('source') in held_ids))]
+            if outcome == 'applied' and not (records or links):
+                outcome = 'omitted'  # everything selected was outside the scope: reported, nothing written
             selected = {}
             for record in records:
                 cid = self._write_record(con, event, record, selection, selected)
@@ -163,6 +181,7 @@ class CaptureLedger:
                 selected[record['key']] = {'chapter_id': cid, 'record_uid': chapter['record_uid'],
                                            'revision': chapter['revision'], 'lexical_ready': True,
                                            'embedding_status': 'disabled' if chapter['embed_disabled'] else readiness}
+                selected[record['key']]['scope'] = record['scope']  # the admitted declaration
             for link in links:
                 if not isinstance(link, dict) or set(link) - {'source','target','link_type','weight','note'} or not {'source','target','link_type'}.issubset(link):
                     raise ValueError('invalid selected link')
@@ -176,8 +195,11 @@ class CaptureLedger:
                     raise ValueError('link reference must be a selected record key or an existing integer chapter ID')
                 self.mc.add_link(resolve(link['source']), resolve(link['target']), link['link_type'],
                                  weight=link.get('weight', 1.0), note=link.get('note'), _con=con)
+            receipt_value = {'records': selected, 'selection_version': selection}
+            if held:
+                receipt_value['held'] = held
             con.execute('UPDATE capture_events SET state=?,reason=?,decision_hash=?,receipt_json=?,payload_json=?,updated_at=? WHERE event_key=?',
-                        (outcome, decision['reason'], digest(decision), wire({'records': selected, 'selection_version': selection}),
+                        (outcome, decision['reason'], digest(decision), wire(receipt_value),
                          None if outcome in {'applied','omitted'} else row['payload_json'], self.mc.now_ts(), key))
             self._advance(con, row['stream_id'])
             if _fault_hook:

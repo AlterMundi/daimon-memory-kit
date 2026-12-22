@@ -112,7 +112,7 @@ def collided(setup,tmp_path):
 def reconciled(job,cid):
     result=copy.deepcopy(job['navigation']['steps'][-1]['proposal'])
     r=result['selection']['records'][0];r.pop('shelf')
-    r.update(operation='update',chapter_id=cid,expected_revision=1)
+    r.update(operation='update',chapter_id=cid,expected_revision=1,corrects='the earlier uncertain result')
     r['source_ids'].append('memory:'+str(cid))
     return result
 

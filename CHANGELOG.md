@@ -1,5 +1,23 @@
 ## [Unreleased]
 
+- DMK's scope governs every path that writes DMK by itself (`scripts/dmk_scope.py`):
+  one scope text and one admission check, shared by the harvest and the capture
+  ledger. The worker wrote project detail (indexing, repair procedure) because
+  the scope had reached only the harvest.
+  - The worker's capture proposer, its organization, the sleep triage and the
+    harvest questionnaire state the same `SCOPE`. Capture records and accounts
+    declare `kind` and `why_durable` (plus `context`, `corrects`, `already_in`).
+  - `CaptureLedger.assess` admits each record with `dmk_scope.admit_record`. A
+    record outside the scope, or with no declaration, is reported in the receipt
+    (`held`) and never written. Links to it are not made, and a batch with
+    nothing admitted is `omitted`. The worker's status shows `held_from_dmk`.
+  - An update is judged as the record it leaves and must say what it corrects.
+  - **Behaviour change:** a caller of the ledger that declares no scope (dream
+    consolidation, Codex projection, sleep review, retained worker proposals
+    made before this release) has its records reported, not written.
+  - Tests remove their temporary trees, including the read-only release
+    installs, when the session ends.
+
 - Harvest follow-up (SabioAstra's non-blocking notes on #145):
   - Keyed log lines (experiment log, project notes) escape every line
     boundary `str.splitlines` breaks on, not only CR and LF: VT, FF, FS, GS,

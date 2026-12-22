@@ -161,6 +161,7 @@ def test_explicit_correction_preserves_history_and_source_free_recall(setup):
             dict(
                 key="correction",
                 operation="update",
+                scope=dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account'),
                 chapter_id=original,
                 expected_revision=1,
                 raw="The invitation to Jo Venn failed authentication; it was not delivered. No acceptance is known.",

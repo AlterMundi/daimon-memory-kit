@@ -18,6 +18,7 @@ import time
 import urllib.request
 
 from capture_inbox import sha, wire
+import dmk_scope
 from paired_sleep import FOREGROUND_SCHEMA
 import paired_claude
 from codex_coordinator import checkpoint
@@ -36,8 +37,12 @@ VSOCK = re.compile(r'vsock:2:([1-9][0-9]{3,9})')
 POLICY = 'dmk.sleep-triage/v2'
 LEGACY_MEMORY_PRIORITY = 'something of lasting value that would help this being recognize its history, understand what changed, or find the thread again. Visits, encounters, relationships, first evidenced appearances of ideas, preferences and lessons are examples, never a closed list. Casual disclosures count. Routine work status alone does not'
 PREVIOUS_MEMORY_PRIORITY = 'a memorable interaction or lived experience, including people, relationships, places and what made it matter. Casual disclosures, evolving ideas and enduring preferences may qualify. A lasting decision or transferable lesson may qualify if it adds value beyond the project record. Omit operational details already answered there'
+# The memory route before DMK's scope was shared; kept to recognize retained requests.
+MEMORY_PRIORITY_V2 = 'a memorable shared experience or biographical detail about this being or its human since they met, including people, relationships, places, and events. Casual disclosures count. A first reference establishing that a project exists or existed, a major team milestone worth celebrating, a lasting decision or a transferable lesson can also qualify. Omit routine operational details'
+MEMORY_SCOPE = ("something inside DMK's scope, not a project item. DMK's scope:\n" + dmk_scope.SCOPE)
 ROUTES = {
-    'memory': 'a memorable shared experience or biographical detail about this being or its human since they met, including people, relationships, places, and events. Casual disclosures count. A first reference establishing that a project exists or existed, a major team milestone worth celebrating, a lasting decision or a transferable lesson can also qualify. Omit routine operational details',
+    # DMK's scope, the one text every DMK writer follows (dmk_scope.py); never a copy.
+    'memory': MEMORY_SCOPE,
     'work_map': 'a meaningful change to a shared project, relationship between efforts, decision, actual milestone or blocker that changes the shared picture. Routine commands and minor status do not count',
     'bitacora': 'source evidence for a potential story: a meaningful human question, discovery, obstacle, turning point or outcome that could matter outside this task. Routine progress and a proposal without a turning point are insufficient',
 }
@@ -601,7 +606,7 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
                 if active.exists():
                     retained_hash = json.loads(active.read_text())['request_sha256']
                     if sha(wire(request).encode()) != retained_hash:
-                        for previous in (PREVIOUS_MEMORY_PRIORITY, LEGACY_MEMORY_PRIORITY):
+                        for previous in (MEMORY_PRIORITY_V2, PREVIOUS_MEMORY_PRIORITY, LEGACY_MEMORY_PRIORITY):
                             prior = request_for(page, memory_priority=previous, model=model)
                             prior['input'][0]['content'][0]['data']['window'] = scope
                             if sha(wire(prior).encode()) == retained_hash:
@@ -612,7 +617,7 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
                             # A rejected request retained from the earlier provider is
                             # released only by an explicit retry; the current provider's
                             # request then replaces it.
-                            for previous in (None, PREVIOUS_MEMORY_PRIORITY, LEGACY_MEMORY_PRIORITY):
+                            for previous in (None, MEMORY_PRIORITY_V2, PREVIOUS_MEMORY_PRIORITY, LEGACY_MEMORY_PRIORITY):
                                 prior = request_for(page, memory_priority=previous)
                                 prior['input'][0]['content'][0]['data']['window'] = scope
                                 if model != MODEL and sha(wire(prior).encode()) == retained_hash:

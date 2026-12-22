@@ -24,7 +24,8 @@ def client(calls, *, reject=False, change=None):
         packet=json.loads(request['messages'][1]['content'])
         if request['phase']=='consolidation':
             source=packet['manifest']['supports'][0]
-            value={'claims':[dict(text=source['raw'],support=[source['id']])]}
+            value={'claims':[dict(text=source['raw'],support=[source['id']])],
+                   'scope':dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account')}
         else:
             text=packet['candidate']['claims'][0]['text']
             cid=packet['evidence'][0]['id']

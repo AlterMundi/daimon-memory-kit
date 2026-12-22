@@ -174,3 +174,34 @@ def cli_module():
     spec.loader.exec_module(mod)
     sys.modules[name] = mod
     return mod
+
+
+def _remove_tree(path):
+    """Remove a test tree, including the read-only release trees dmk_release seals."""
+    import shutil
+    import stat
+
+    def writable(function, target, _exc):
+        Path(target).parent.chmod(Path(target).parent.stat().st_mode | stat.S_IWUSR)
+        try:
+            Path(target).chmod(Path(target).stat().st_mode | stat.S_IWUSR)
+        except OSError:
+            pass
+        function(target)
+    shutil.rmtree(path, onexc=writable) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=writable)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Leave nothing in the temporary directory (often RAM): this session's base temp, which holds
+    read-only installed releases pytest cannot remove, and the `garbage-*` trees earlier sessions
+    left behind for that reason."""
+    factory = getattr(session.config, '_tmp_path_factory', None)
+    base = getattr(factory, '_basetemp', None)
+    if base is None or os.environ.get('DMK_KEEP_TEST_TMP'):
+        return
+    for path in [base, *Path(base).parent.glob('garbage-*')]:
+        try:
+            if path.is_dir() and path.stat().st_uid == os.getuid():
+                _remove_tree(path)
+        except OSError:
+            pass

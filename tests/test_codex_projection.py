@@ -146,7 +146,7 @@ def test_native_original_bytes_selected_learning_and_replay_are_preserved(setup)
              'original.bin': b'\xff\x00\n'}
     bundle = p.learning_bundle(files, source_instance='fixture:body:code', subject='fixture:being:ilex',
                                source_event_id='native-thread:one', inherited_projection={'projection_id':'old'})
-    selected = [dict(key='lesson', operation='add', shelf='library', title='Replay lesson',
+    selected = [dict(key='lesson', operation='add', shelf='library', title='Replay lesson', scope=dict(kind='experience',why_durable='it shapes the shared story'),
                      raw='Choose the explicit offline fixture before trusting the check.',
                      engram_type='procedural')]
     result = p.incorporate(mc, bundle, sequence=1, selected_records=selected,
@@ -179,7 +179,7 @@ def test_invalid_artifact_cannot_mutate_canon_and_replay_cannot_change_selection
     with pytest.raises(ValueError, match='integrity'):
         p.incorporate(mc, bad, sequence=1, selected_records=[{}], reason='invalid', selection_version='v1')
     assert mc.DB_PATH.read_bytes() == before
-    selected = [dict(key='lesson', operation='add', shelf='library', title='A lesson', raw='An actual lesson')]
+    selected = [dict(key='lesson', operation='add', shelf='library', title='A lesson', raw='An actual lesson', scope=dict(kind='experience',why_durable='it shapes the shared story'))]
     p.incorporate(mc, bundle, sequence=1, selected_records=selected, reason='Source support', selection_version='v1')
     selected[0]['raw'] = 'An invented lesson'
     with pytest.raises(ValueError, match='replay differs'):
@@ -202,7 +202,8 @@ def test_failed_selection_preserves_pending_source_without_partial_artifact_comm
     bundle = p.learning_bundle({'lesson.md': b'A new learning candidate'}, source_instance='body:a',
                                subject='being:a', source_event_id='thread:a')
     invalid = [dict(key='lesson', operation='update', chapter_id=cid, expected_revision=9,
-                    raw='Stale overwrite')]
+                    raw='Stale overwrite', scope=dict(kind='lesson', why_durable='it generalizes',
+                                                     corrects='the earlier account'))]
     with pytest.raises(SystemExit, match='revision conflict'):
         p.incorporate(mc, bundle, sequence=1, selected_records=invalid, reason='Candidate', selection_version='v1')
     assert mc._read_chapter(cid)['raw'] == 'A legitimate subsequent correction.'
@@ -216,7 +217,7 @@ def test_artifact_loss_blocks_successful_replay_and_subject_mixing_is_refused(se
     mc.add_text('library', 'Existing', 'Keep this')
     bundle = p.learning_bundle({'lesson.md': b'An actual lesson'}, source_instance='body:a',
                                subject='being:a', source_event_id='thread:a')
-    records = [dict(key='lesson', operation='add', shelf='library', title='A lesson', raw='An actual lesson')]
+    records = [dict(key='lesson', operation='add', shelf='library', title='A lesson', raw='An actual lesson', scope=dict(kind='experience',why_durable='it shapes the shared story'))]
     wrong = [dict(records[0], metadata=dict(subject='being:b'))]
     before = mc.DB_PATH.read_bytes()
     with pytest.raises(ValueError, match='another subject'):

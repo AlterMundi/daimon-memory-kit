@@ -140,7 +140,7 @@ def test_failed_plans_resume_without_losing_capture_or_pending_question(pilot, t
         {'id':'source', 'originating_body':'fixture:body', 'content':'Tavi proposed labels.'}],
         'questions':[{'query':'Who proposed labels?'}]}]}
     decision = {'outcome':'applied','reason':'Meaningful encounter', 'records':[
-        {'key':'event','operation':'add','shelf':'episodes','title':'Label proposal',
+        {'key':'event','operation':'add','scope':{'kind':'experience','why_durable':'it shapes the shared story'},'shelf':'episodes','title':'Label proposal',
          'raw':'Tavi proposed labels.', 'engram_type':'episodic'}], 'links':[]}
     responses = iter([decision, {'queries':[None]}, {'expand_ids':['1']}])
     monkeypatch.setattr(pilot, 'chat', lambda *a: next(responses))
@@ -188,7 +188,7 @@ def test_source_review_precedes_commit_and_never_sees_hidden_rubric(pilot, tmp_p
         {'id':'source','originating_body':'fixture:body:voice','content':'The human reports an encounter.'}],
         'expected':{'secret':'HIDDEN_RUBRIC'},'questions':[{'query':'HIDDEN_RECALL_QUESTION'}]}]}
     candidate = {'outcome':'applied','reason':'Meaningful encounter','records':[
-        {'key':'event','operation':'add','shelf':'episodes','title':'Encounter',
+        {'key':'event','operation':'add','scope':{'kind':'experience','why_durable':'it shapes the shared story'},'shelf':'episodes','title':'Encounter',
          'raw':'We attended the encounter.'}], 'links':[]}
     corrected = json.loads(json.dumps(candidate))
     corrected['records'][0]['raw'] = 'The human reported an encounter; the receiving voice body did not attend.'
@@ -227,7 +227,7 @@ def test_source_blocks_preserve_reporter_uncertainty_and_refuse_generated_facts(
     sources=[{'id':'report','channel':'human_message','originating_body':'fixture:voice',
               'received_at':'2026-06-15','content':'I met Leto in late May, I think. You were not present.'}]
     candidate={'outcome':'applied','reason':'A meaningful report','records':[
-        {'key':'event','operation':'add','shelf':'episodes','title':'Leto',
+        {'key':'event','operation':'add','scope':{'kind':'experience','why_durable':'it shapes the shared story'},'shelf':'episodes','title':'Leto',
          'source_ids':['report']}],'links':[]}
     result=pilot.source_decision(candidate,sources,[])
     text=result['records'][0]['raw']

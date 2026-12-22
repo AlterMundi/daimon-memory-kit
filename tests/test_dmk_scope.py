@@ -44,11 +44,12 @@ def pool(core_profile, tmp_path):
 
 def test_the_questionnaire_scopes_dmk_and_sends_project_knowledge_to_the_project():
     text = harvest.QUESTIONNAIRE.format(being='B', since='then')
-    assert "does this shape B's experience as a whole, or is it a milestone or first idea" in text
-    assert 'worth remembering across projects? If not, it is not dmk.' in text
+    assert "does this shape the being's experience as a whole, or is it a milestone or first idea" in text
+    assert 'worth remembering across projects? If not, it is not DMK.' in text
     for kind in ('milestone', 'first_idea', 'people', 'lesson', 'experience'):
         assert f'- {kind}:' in text
-    assert 'Project decisions, state, commands, routes, paths and traps are never dmk' in text
+    assert 'Project decisions, state, commands, routes, paths, traps, indexing, deployment, CI and status are never\nDMK' in text
+    assert 'kind\n"project" and destination "project"' in text
     assert 'Operational knowledge and traps' not in text and 'operational' not in text
     assert '"why_durable"' in text and '"context"' in text and 'dmk|project|' in text
 
@@ -114,7 +115,7 @@ def test_text_dominated_by_paths_commands_references_or_hashes_is_held(text, hel
 
 def test_the_questionnaire_asks_the_topic_to_check_memory_and_declare_redundancy():
     text = harvest.QUESTIONNAIRE.format(being='B', since='then')
-    assert 'check memory with dmk_recall' in text and '"already_in"' in text and '"corrects"' in text
+    assert 'Check memory with dmk_recall' in text and '"already_in"' in text and '"corrects"' in text
     assert 'a correction is always kept' in text
 
 

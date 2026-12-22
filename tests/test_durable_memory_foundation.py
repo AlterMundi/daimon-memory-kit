@@ -92,7 +92,7 @@ def test_invalid_selected_link_preserves_pending_source_and_rolls_back(mc):
                  content='Mara proposed a replay queue.', metadata={'mode':'reported'})
     key = ledger.stage(event)['event_key']
     decision = dict(outcome='applied', reason='Lasting collaboration', selection_version='fixture:v1',
-                    records=[dict(key='episode',operation='add',shelf='episodes',title='Mara proposal',raw=event['content'])],
+                    records=[dict(scope=dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account'),key='episode',operation='add',shelf='episodes',title='Mara proposal',raw=event['content'])],
                     links=[dict(source='episode',target='1',link_type='concerns')])
     with pytest.raises(ValueError, match='integer chapter ID'):
         ledger.assess(key,decision)
@@ -373,7 +373,7 @@ def event(sequence=1, content='Mara proposed a replay queue.', version='1'):
 def selection(title='Mara encounter'):
     return {'outcome': 'applied', 'reason': 'Significant proposal in our own project',
             'selection_version': 'fixture:policy:v1', 'records': [
-                {'key': 'episode', 'operation': 'add', 'shelf': 'episodes', 'title': title,
+                {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key': 'episode', 'operation': 'add', 'shelf': 'episodes', 'title': title,
                  'raw': 'Mara proposed a replay queue for HarborMesh in an issue; it may enable offline work. Outcome unknown.',
                  'importance': 0.9}]}
 
@@ -439,7 +439,7 @@ def test_capture_batch_rolls_back_prior_writes_on_stale_update(mc):
     ledger = CaptureLedger(mc)
     key = ledger.stage(event())['event_key']
     decision = selection()
-    decision['records'].append({'key':'account', 'operation':'update', 'chapter_id':target,
+    decision['records'].append({'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'account', 'operation':'update', 'chapter_id':target,
                                 'expected_revision':1, 'raw':'Stale account'})
     with pytest.raises(SystemExit, match='revision conflict'):
         ledger.assess(key, decision)
@@ -460,7 +460,7 @@ def test_consolidation_preserves_full_sources_and_original_encounters(mc):
     manifest = preview([first,second], mc)
     assert 'Mara proposed' in manifest['supports'][0]['raw']
     decision = {'outcome':'applied', 'reason':'Proposed supported lesson', 'records':[
-        {'operation':'add','key':'lesson','shelf':'library','title':'HarborMesh recovery lesson',
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'operation':'add','key':'lesson','shelf':'library','title':'HarborMesh recovery lesson',
          'raw':'The HarborMesh encounters suggest that replay should be idempotent; this is an inferred lesson.'}]}
     options = {'stream_id':'fixture:dream','sequence':1,'event_id':'dream:1','selection_version':'fixture:policy:v1','memory':mc}
     receipt = apply(manifest, decision, **options)
@@ -485,12 +485,12 @@ def test_consolidation_rejects_stale_sources_and_episode_overwrites(mc):
     manifest = preview([cid], mc)
     mc.update_chapter(cid, content='Mara corrected the proposal.')
     decision = {'outcome':'applied','reason':'Lesson','records':[{
-        'operation':'add','key':'lesson','shelf':'library','title':'A lesson','raw':'This is an inferred lesson.'}]}
+        'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'operation':'add','key':'lesson','shelf':'library','title':'A lesson','raw':'This is an inferred lesson.'}]}
     options = {'stream_id':'fixture:dream','sequence':1,'event_id':'dream:1','selection_version':'fixture:policy:v1','memory':mc}
     with pytest.raises(ValueError, match='support changed'):
         apply(manifest, decision, **options)
     assert not mc.search('lesson')
-    decision['records'][0] = {'operation':'update','key':'lesson','chapter_id':cid,'expected_revision':2,'raw':'Overwrite original episode'}
+    decision['records'][0] = {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'operation':'update','key':'lesson','chapter_id':cid,'expected_revision':2,'raw':'Overwrite original episode'}
     with pytest.raises(ValueError, match='cannot overwrite'):
         apply(preview([cid],mc), decision, **dict(options, sequence=2, event_id='dream:2'))
     assert mc.expand(cid)['raw'] == 'Mara corrected the proposal.'
@@ -506,7 +506,7 @@ def test_late_capture_correction_preserves_attribution_and_history(mc):
     corrected['event_id'] = event()['event_id']
     key = ledger.stage(corrected)['event_key']
     decision = {'outcome':'applied','reason':'Reported attribution correction', 'selection_version':'fixture:policy:v1', 'records':[
-        {'key':'episode','operation':'update','chapter_id':cid,'expected_revision':1,
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'episode','operation':'update','chapter_id':cid,'expected_revision':1,
          'raw':'Ivo (@ivo-test) proposed replay for HarborMesh; Mara was an earlier, superseded attribution.',
          'metadata':{'correction_of':event()['event_id']}}]}
     ledger.assess(key, decision)
@@ -615,9 +615,9 @@ def test_native_consolidation_uses_exact_per_account_supports_and_preserves_orig
         preview([own],mc)
     manifest = preview([own,first,other],mc,profile='native')
     proposal = {'outcome':'applied','reason':'Source-bound current accounts','records':[
-        {'key':'project','operation':'add','shelf':'library','title':'Project account',
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'project','operation':'add','shelf':'library','title':'Project account',
          'raw':'Our scheduler work and Mara replay discussion are connected.'},
-        {'key':'workshop','operation':'add','shelf':'library','title':'Workshop account',
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'workshop','operation':'add','shelf':'library','title':'Workshop account',
          'raw':'Our mobile workshop experience includes Jo beat-listening.'}]}
     options=dict(stream_id='fixture:organization', sequence=1,event_id='pass:1',selection_version='fixture:v2',memory=mc)
     mapping={'project':[own,first], 'workshop':[other]}
@@ -634,7 +634,7 @@ def test_native_consolidation_uses_exact_per_account_supports_and_preserves_orig
     assert mc.expand(workshop)['support_status']=='current'
     # A newly inspected support manifest permits updating the dependent account.
     update={'outcome':'applied','reason':'Reconcile changed evidence','records':[
-        {'key':'project','operation':'update','chapter_id':project,'expected_revision':1,
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'project','operation':'update','chapter_id':project,'expected_revision':1,
          'raw':'Our scheduler authorship remains; Mara later withdrew replay.'}]}
     apply(preview([own,first],mc,profile='native'),update,supports_by_record={'project':[own,first]},
           **dict(options,sequence=2,event_id='reconcile:2'))
@@ -647,7 +647,7 @@ def test_native_consolidation_rejects_self_support_external_sources_and_stale_de
     original=mc.add_text('library','Scheduler account','We authored it.')
     opts=dict(stream_id='fixture:organization',sequence=1,event_id='pass:1',selection_version='fixture:v2',memory=mc)
     proposal={'outcome':'applied','reason':'Invalid self-support','records':[
-        {'key':'account','operation':'update','chapter_id':original,'expected_revision':1,'raw':'New account.'}]}
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'account','operation':'update','chapter_id':original,'expected_revision':1,'raw':'New account.'}]}
     with pytest.raises(ValueError,match='own update'):
         apply(preview([original],mc,profile='native'),proposal,supports_by_record={'account':[original]},**opts)
     assert mc.expand(original)['revision']==1
@@ -676,7 +676,7 @@ def test_transitive_account_currency_and_atomic_consolidation_dependency_check(m
     assert status['status']=='needs_reconciliation'
     assert status['dependencies']==[{'record_uid':uid,'revision':1,'status':'changed'}]
     proposal={'outcome':'applied','reason':'Stale dependent account','records':[
-        {'key':'insight','operation':'add','shelf':'library','title':'Trial insight','raw':'An inferred lesson.'}]}
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'insight','operation':'add','shelf':'library','title':'Trial insight','raw':'An inferred lesson.'}]}
     with pytest.raises(ValueError,match='support dependency changed'):
         apply(manifest,proposal,supports_by_record={'insight':[account]},memory=mc,
               stream_id='fixture:dream',sequence=1,event_id='stale:1',selection_version='fixture:v2')
@@ -772,18 +772,18 @@ def test_consolidation_relabels_obsolete_support_edges_and_rejects_batch_stale_d
     later=mc.add_text('episodes','Later encounter','A distinct later decision.')
     opts=dict(stream_id='fixture:organization',sequence=1,event_id='pass:1',selection_version='fixture:v2',memory=mc)
     proposal={'outcome':'applied','reason':'Selected account','records':[
-        {'key':'account','operation':'add','shelf':'library','title':'Current account','raw':'Old proposal account.'}]}
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'account','operation':'add','shelf':'library','title':'Current account','raw':'Old proposal account.'}]}
     receipt=apply(preview([first],mc,profile='native'),proposal,supports_by_record={'account':[first]},**opts)
     account=receipt['records']['account']['chapter_id']
     update={'outcome':'applied','reason':'Reconciled account','records':[
-        {'key':'account','operation':'update','chapter_id':account,'expected_revision':1,'raw':'Later decision account.'}]}
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'account','operation':'update','chapter_id':account,'expected_revision':1,'raw':'Later decision account.'}]}
     opts=dict(opts,sequence=2,event_id='pass:2')
     apply(preview([later],mc,profile='native'),update,supports_by_record={'account':[later]},**opts)
     edges={row['id']:row['link_type'] for row in mc.expand(account)['neighbors']}
     assert edges=={first:'formerly-supported-by',later:'supported-by'}
     assert f"mem:{mc.expand(first)['record_uid']}@1" in mc.history(account)[0]['source_metadata_json']
     stale={'outcome':'applied','reason':'Stale target CAS','records':[
-        {'key':'account','operation':'update','chapter_id':account,'expected_revision':1,'raw':'Stale account update.'}]}
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'account','operation':'update','chapter_id':account,'expected_revision':1,'raw':'Stale account update.'}]}
     with pytest.raises(SystemExit,match='revision conflict'):
         apply(preview([first],mc,profile='native'),stale,supports_by_record={'account':[first]},
               **dict(opts,sequence=3,event_id='stale-cas:3'))
@@ -791,8 +791,8 @@ def test_consolidation_relabels_obsolete_support_edges_and_rejects_batch_stale_d
     # Updating an account and deriving from its old revision in one batch would
     # publish an immediately stale dependent, even without direct self-support.
     bad={'outcome':'applied','reason':'Invalid simultaneous dependency','records':[
-        {'key':'account','operation':'update','chapter_id':account,'expected_revision':2,'raw':'New account.'},
-        {'key':'insight','operation':'add','shelf':'library','title':'New understanding','raw':'Derived understanding.'}]}
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'account','operation':'update','chapter_id':account,'expected_revision':2,'raw':'New account.'},
+        {'scope':{'kind':'experience','why_durable':'it shapes the shared story','corrects':'the earlier account'},'key':'insight','operation':'add','shelf':'library','title':'New understanding','raw':'Derived understanding.'}]}
     with pytest.raises(ValueError,match='also uses as support'):
         apply(preview([later,account],mc,profile='native'),bad,
               supports_by_record={'account':[later],'insight':[account]},**dict(opts,sequence=4,event_id='pass:4'))

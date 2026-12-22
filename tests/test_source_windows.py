@@ -118,7 +118,7 @@ def test_new_delta_ignores_large_already_processed_history(setup):
         sources=json.loads(request['messages'][1]['content'])['sources']
         assert len(sources)==1 and sources[0]['content']=='Jo corrected the encounter.'
         return dict(selection=dict(outcome='applied',reason='Correction',records=[
-            dict(key='jo',operation='add',shelf='episodes',title='Jo',source_ids=[sources[0]['id']])],links=[]))
+            dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='jo',operation='add',shelf='episodes',title='Jo',source_ids=[sources[0]['id']])],links=[]))
     result=process_once(memory,inbox,state,select_correction,binding)
     assert result['state']=='complete' and result['source_group_complete']
     assert (state/'batch-3-before.sqlite').exists()
@@ -157,7 +157,7 @@ def test_prior_context_navigation_resumes_without_relearning_old_experience(setu
         assert context['content']=='Jo taught a clamp technique on June 3.'
         assert sources.index(context)<sources.index(new)
         return dict(selection=dict(outcome='applied',reason='Dated correction with its original referent',
-            records=[dict(key='correction',operation='add',shelf='episodes',title='That encounter',
+            records=[dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='correction',operation='add',shelf='episodes',title='That encounter',
                 source_ids=[context['id'],new['id']])],links=[]))
     pending=process_once(memory,inbox,state,proposer,binding,navigation_steps=1)
     assert pending['state']=='pending' and pending['processed_through']==1
@@ -285,14 +285,14 @@ def test_oversized_utf8_dependency_progress_reuses_commit_and_preserves_ranges(s
         if first:
             chooser.append(first)
             return dict(selection=dict(outcome='applied',reason='Fictional finding',records=[
-                dict(key='lamp',operation='add',shelf='episodes',title='Lámpara de Ada.',source_ids=[first['id']])],links=[]))
+                dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='lamp',operation='add',shelf='episodes',title='Lámpara de Ada.',source_ids=[first['id']])],links=[]))
         dependent=next((b for b in fresh if 'paged_dependencies' in b),None)
         if dependent:
             tail=next(b for b in sources if b['id'] in dependent['dependencies'])
             assert tail['source_range']['end_byte']==len(opener.encode())
             assert tail['content'].endswith('Fin del informe.')
             return dict(selection=dict(outcome='applied',reason='Fictional reply with its source',records=[
-                dict(key='test',operation='add',shelf='episodes',title='Confirmamos el próximo ensayo.',
+                dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account',key='test',operation='add',shelf='episodes',title='Confirmamos el próximo ensayo.',
                      source_ids=[tail['id'],dependent['id']])],links=[]))
         return omitted(request,path)
 

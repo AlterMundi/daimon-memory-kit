@@ -174,6 +174,41 @@ and never overwritten.
 
 This section is the single statement of the boundary. Other documents link here.
 
+The scope governs every path that writes DMK by itself, not only the harvest.
+`scripts/dmk_scope.py` holds the one scope text (`SCOPE`) and the one admission
+check (`hold`, `hold_update`, `admit_record`):
+
+| Writer | States `SCOPE` in | Admitted by |
+|---|---|---|
+| Session harvest | the questionnaire | `route` (`dmk_scope.hold`) |
+| Worker capture (`portable_producer`) | the proposer's policy (`portable_capture.BLOCK_POLICY`); each record declares `kind` and `why_durable` | the capture ledger |
+| Worker organization (`account_reconciliation`, through `consolidationctl.apply`) | the account prompt; the account declares `scope` | the capture ledger |
+| Sleep triage and its review (`sleep_memory_review`) | the triage memory route | the capture ledger |
+| Dream consolidation, Codex projection | the caller's declaration | the capture ledger |
+
+The capture ledger (`capturectl.CaptureLedger.assess`) is the single write path of
+every automatic writer except the harvest's `add-text`. Each record carries a
+`scope` declaration (`kind`, `why_durable`, and `context`, `corrects` or
+`already_in` when they apply). A record with no declaration, a `project` kind or
+any other guard failure is not written. It is reported in the receipt (`held`,
+with its reason), links to it are not made, and a batch with nothing admitted is
+`omitted`. The worker's status counts these as `held_from_dmk`.
+
+**How an update is judged.** An update is judged as the record it leaves: the
+same guards as a new record on its declaration and written text, and it must say
+what it corrects (`corrects`). An existing record changes only to correct it or
+to add a genuinely new interpretation of the same thing. Anything else is a new
+record or nothing.
+
+The capture's raw text is a verbatim source excerpt, kept as evidence, so the
+technical guard reads what the writer chose (title and summary) and the declared
+fields. Whether an excerpt is project detail is judged through the declared kind.
+
+Writers that are not automatic keep their own authority: the being's deliberate
+curation (`memoryctl add-text`/`revise` and the curation tool), operator imports
+(`ingest_any.py`, `backfill-semantic.py`) and replication of records already
+written (`same_being_sync.py`).
+
 The owner's decisions (2026-12-22):
 
 > "decisiones y lecciones puede contaminarse con muchas cosas específicas de

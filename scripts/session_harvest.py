@@ -52,22 +52,18 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent) not in sys.path:  # `python -I` drops the script's directory
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from codex_coordinator import checkpoint  # noqa: E402 - the sibling module of this release
+import dmk_scope  # noqa: E402 - the one scope text and admission check
 
 PROFILE_SCHEMA = 'dmk.session-harvest-profile/v1'
 PLAN_SCHEMA = 'dmk.session-harvest-plan/v1'
 ANSWER_SCHEMA = 'dmk.session-harvest-answer/v1'
 CURSOR_SCHEMA = 'dmk.session-harvest-cursors/v1'
 NAMESPACE = uuid.UUID('6f1d7c3e-4a52-5b8e-9a51-2c1e0e6d9b7a')
-DMK_KINDS = ('milestone', 'first_idea', 'people', 'lesson', 'experience')
-KINDS = DMK_KINDS + ('project',)
-# Answers to questions asked before the boundary: operational knowledge is project-specific.
-LEGACY_KINDS = {'practice': 'lesson', 'mistake': 'lesson', 'operational': 'project'}
+# DMK's scope: the one text and the one check, shared by every path that writes DMK (dmk_scope.py).
+DMK_KINDS, KINDS, LEGACY_KINDS = dmk_scope.DMK_KINDS, dmk_scope.KINDS, dmk_scope.LEGACY_KINDS
 DESTINATIONS = ('dmk', 'project', 'skill_change', 'new_skill', 'context', 'experiment')
 ENGRAM_TYPES = {'milestone': 'episodic', 'experience': 'episodic', 'first_idea': 'semantic', 'people': 'semantic',
                 'lesson': 'procedural'}
-# The DMK boundary's deterministic guards (docs/session-harvest.md, "What goes to DMK").
-TECHNICAL_RATIO = 0.3     # held from DMK when at least this share of the words are technical...
-TECHNICAL_MIN = 2         # ...and at least this many (a single path or PR number never holds a lesson)
 # The report's "possible duplicate" note. A note only: it never changes what is written.
 POSSIBLE_DUPLICATE_JACCARD = 0.6   # a pool record sharing this share of content words is named
 POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
@@ -85,21 +81,9 @@ HOW_TO_NAME = ('name each harvested Topic as an entry + conversation pair in inv
 QUESTIONNAIRE = """[{being} sleep harvest, low priority; answer when convenient, it never needs to interrupt work]
 What from this conversation since {since} is worth keeping? Answer only from what actually happened
 here; say "nothing new" if that is the case.
-Durable memory (dmk) keeps only what shapes {being}'s experience as a whole, across projects:
-- milestone: an important project milestone or achievement worth celebrating;
-- first_idea: an idea appearing for the first time, with its full context (where it appeared, who was
-  there, what it connects to) in "context";
-- people: people and relationships linked to this work, present or absent when they matter;
-- lesson: a lesson that generalizes beyond this project;
-- experience: a lived experience or a place that matters.
-Test each dmk item: does this shape {being}'s experience as a whole, or is it a milestone or first idea
-worth remembering across projects? If not, it is not dmk. Say in "why_durable", in one line, why it
-lasts.
-Before giving a dmk item, check memory with dmk_recall. If memory already holds it, leave it out. If the
-item adds to a record, name that record's UID in "already_in". If it corrects an earlier belief, say
-what it corrects (and the record's UID when there is one) in "corrects"; a correction is always kept.
-Project decisions, state, commands, routes, paths and traps are never dmk: give them kind "project" and
-destination "project", and this conversation keeps them in its own project record.
+{scope}
+Check memory with dmk_recall. In the block, a dmk item has destination "dmk"; a project item has kind
+"project" and destination "project", and this conversation keeps it in its own project record.
 Other destinations: skill_change (name the shared skill), new_skill, context (role contract or AGENTS),
 experiment (name it).
 Then, in this same turn and with your own tools, bring your project's own record up to date wherever
@@ -110,6 +94,7 @@ or give "project_updates":"nothing to update". This harvest never writes project
 Do not include secrets, tokens, private keys or credentials.
 End with one block, exactly:
 <harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
+QUESTIONNAIRE = QUESTIONNAIRE.replace('{scope}', dmk_scope.SCOPE)  # the one scope text, never a copy
 
 SECRET_PATTERNS = [
     re.compile(p) for p in (
@@ -1482,53 +1467,14 @@ def one_line(text):
     return ''.join(LINE_BOUNDARIES.get(c, c) for c in text.replace('\\', '\\\\'))
 
 
-TECHNICAL = re.compile(
-    r"""^(?:[~.]?/\S*/\S*|/\S+|\S+/\S+/\S*        # paths with two segments, or absolute
-        |https?://\S+                              # URLs
-        |\#\d+|(?:PR|pr|issue)\#?\d+              # PR and issue numbers
-        |[0-9a-f]{7,40}                             # hashes (checked below to mix digits and letters)
-        |--?[a-z][\w-]*(?:=\S*)?                    # command flags
-        |\w+=\S+                                    # assignments
-        |[\w.-]+\.(?:py|rs|sh|js|ts|json|toml|ya?ml|md|sqlite|db|service|timer|conf)  # file names
-        |`[^`]+`)$""", re.X)
-
-
-def technical_words(text):
-    """(technical words, words): paths, URLs, PR/issue numbers, hashes, flags, assignments, file
-    names and code spans, counted per whitespace-separated word (punctuation trimmed)."""
-    words = [w.strip('.,;:()[]{}"\'') for w in re.findall(r'`[^`]+`|\S+', text)]
-    words = [w for w in words if w]
-    count = 0
-    for word in words:
-        if TECHNICAL.match(word) and not (re.fullmatch(r'[0-9a-f]{7,40}', word)
-                                           and not (re.search(r'\d', word) and re.search(r'[a-f]', word))):
-            count += 1
-    return count, len(words)
-
-
-WRITTEN_FIELDS = ('text', 'context', 'corrects', 'why_durable')  # free text a dmk record stores
-RECORD_UID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')  # already_in: a UID only
+TECHNICAL, technical_words, WRITTEN_FIELDS, RECORD_UID = (dmk_scope.TECHNICAL, dmk_scope.technical_words,
+                                                     dmk_scope.WRITTEN_FIELDS, dmk_scope.RECORD_UID)
+TECHNICAL_RATIO, TECHNICAL_MIN = dmk_scope.TECHNICAL_RATIO, dmk_scope.TECHNICAL_MIN
 
 
 def dmk_scope_hold(item):
-    """Why a dmk item is outside the DMK boundary, or None. Deterministic and conservative:
-    a kind outside DMK_KINDS, no why_durable, a first_idea without context, or any field that
-    reaches the pool (WRITTEN_FIELDS) dominated by technical words (at least TECHNICAL_MIN and
-    TECHNICAL_RATIO of that field's words)."""
-    if item['kind'] not in DMK_KINDS:
-        return f"kind {item['kind']} is project-specific"
-    if not (item.get('why_durable') or '').strip():
-        return 'no why_durable: nothing says why it lasts beyond this project'
-    if item['kind'] == 'first_idea' and not (item.get('context') or '').strip():
-        return 'a first_idea needs its context (where it appeared, who was there, what it connects to)'
-    if item.get('already_in') and (not RECORD_UID.fullmatch(item['already_in'])
-                                   or not item['already_in'].strip('0-')):  # the nil UUID names no record
-        return 'already_in must be a record UID'
-    for field in WRITTEN_FIELDS:
-        technical, words = technical_words(item.get(field) or '')
-        if technical >= TECHNICAL_MIN and technical >= TECHNICAL_RATIO * words:
-            return f'{field} is dominated by paths, commands, references or hashes ({technical} of {words} words)'
-    return None
+    """Why a dmk item is outside DMK's scope, or None: the one admission check (dmk_scope.hold)."""
+    return dmk_scope.hold(item)
 
 
 def project_note(profile, answer, item, index, stamp, held):

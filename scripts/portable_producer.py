@@ -48,6 +48,9 @@ COMPATIBLE_PAGE_BUDGET_PREDECESSOR = 'b3b37f136837afd72ca7ded81a85c68a4db3d013ec
 # navigation invocations and treats a legacy journal's retained steps as one, so
 # batches pending under that fingerprint resume instead of being refused.
 COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR = 'a56c4cc30dce36d3d341778373fdae29ac769ab51d93b34316e8eb84ecbdcb81'
+# v3.18 (before DMK's scope governed the worker): a retained job resumes; a proposal it kept without a
+# scope declaration is reported by the ledger, never written.
+COMPATIBLE_DMK_SCOPE_PREDECESSOR = 'e5688c733b18b295ff49ad901b724a95f7ec9f60f3f74f3a4bb62a04e0a4b057'
 
 
 class CanonicalContextChanged(ValueError):
@@ -72,7 +75,7 @@ def compatible_code_hash(fingerprint, *, current=None):
                            COMPATIBLE_TOOL_MEDIA_PREDECESSOR, COMPATIBLE_LOOKUP_LIMIT_PREDECESSOR,
                            COMPATIBLE_SOURCE_ENVELOPE_PREDECESSOR, COMPATIBLE_MEMORY_PRIORITY_PREDECESSOR,
                            COMPATIBLE_PROJECT_MILESTONES_PREDECESSOR,
-                           COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR}
+                           COMPATIBLE_NAVIGATION_INVOCATIONS_PREDECESSOR, COMPATIBLE_DMK_SCOPE_PREDECESSOR}
 
 
 def _refresh_changed_context(memory, job, job_path):
@@ -436,6 +439,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         checkpoint(index_path,index)
         return {'state':'complete','processed_through':index['after'],'receipt':receipt,
                 'proposer_invoked':proposer_invoked,'artifact_id':artifact_id,
+                # Records outside DMK's scope: reported in the receipt (`held`), never written.
+                'held_from_dmk':len(receipt.get('held',[])),
                 'source_group_complete':window is None or window['complete'],
                 'source_progress':window['progress'] if window else None}
 

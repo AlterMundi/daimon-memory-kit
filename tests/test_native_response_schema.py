@@ -28,7 +28,9 @@ def test_navigation_contract_is_closed_at_every_object_and_keeps_variants():
         dict(action='search', query='fixture', record_uid='', offset=0, expected_revision=0)])
     assert json.loads(decode(json.dumps({'result':lookup}), original, wrapped)) == lookup
     add = {'key':'one','operation':'add','title':'a','source_ids':['new'],
-           'shelf':'episodes','expected_revision':None,'chapter_id':None,'engram_type':None}
+           'shelf':'episodes','expected_revision':None,'chapter_id':None,'engram_type':None,
+           'kind':'experience','why_durable':'it shapes the shared story','context':None,'corrects':None,
+           'already_in':None}
     decision = {'outcome':'applied','reason':'a','records':[add],'links':[]}
     wire = {'result':decision}
     decoded = json.loads(decode(json.dumps(wire), original, wrapped))

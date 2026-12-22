@@ -30,7 +30,7 @@ def test_three_passes_replay_correction_and_topological_reconciliation(setup,tmp
             target=project if phase=='project' else understanding
             current=mc._read_chapter(target) if target else None
             value=dict(manifest=m.consolidationctl.preview([support],mc,profile='native'),current_account=current)
-            r=dict(key='account',operation='update' if current else 'add',title=phase,raw=f'Attributed {phase} pass {n}',engram_type=kind)
+            r=dict(key='account',operation='update' if current else 'add',title=phase,raw=f'Attributed {phase} pass {n}',engram_type=kind,scope=dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account'))
             if current:r.update(chapter_id=target,expected_revision=current['revision'])
             else:r['shelf']='library'
             p=dict(decision=dict(outcome='applied',reason='Source-based understanding',records=[r],links=[]),supports_by_record={'account':[support]})
@@ -49,7 +49,7 @@ def test_three_passes_replay_correction_and_topological_reconciliation(setup,tmp
     for phase,target,support,kind in [('project',project,original,'semantic'),('understanding',understanding,project,'procedural')]:
         current=mc._read_chapter(target)
         value=dict(manifest=m.consolidationctl.preview([support],mc,profile='native'),current_account=current)
-        p=dict(decision=dict(outcome='applied',reason='Reconciled later report',records=[dict(key='account',operation='update',chapter_id=target,expected_revision=current['revision'],title=phase,raw='The later human report corrects earlier success: readings were lost.',engram_type=kind)],links=[]),supports_by_record={'account':[support]})
+        p=dict(decision=dict(outcome='applied',reason='Reconciled later report',records=[dict(key='account',operation='update',scope=dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account'),chapter_id=target,expected_revision=current['revision'],title=phase,raw='The later human report corrects earlier success: readings were lost.',engram_type=kind)],links=[]),supports_by_record={'account':[support]})
         m.reviewed_apply(mc,value,p,tmp_path/f'reconciled-{phase}',phase=phase,pass_number=4,reviewed_sha256=m.digest(p))
     assert all(mc._read_chapter(cid)['support_status']=='current' for cid in [project,understanding])
     assert old[0]['raw'] in mc.history(original)[0]['raw']

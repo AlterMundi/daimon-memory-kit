@@ -29,7 +29,7 @@ def setup(tmp_path,monkeypatch):
         calls.append(request)
         sources=json.loads(request['messages'][1]['content'])['sources']
         return {'selection':dict(outcome='applied',reason='Significant encounter',records=[
-            dict(key='jo',operation='add',shelf='episodes',title='Jo',source_ids=[sources[0]['id']])],links=[]),
+            dict(key='jo',operation='add',shelf='episodes',title='Jo',source_ids=[sources[0]['id']],kind='experience',why_durable='it shapes the shared story')],links=[]),
             'dispatch':{'model':'fixture','calls':1}}
     return memory,inbox,tmp_path/'processor',propose,binding,calls,raw
 
@@ -147,7 +147,7 @@ def test_one_processor_while_capture_continues_from_another_session(setup):
     def next_session(request,path):
         sources=json.loads(request['messages'][1]['content'])['sources']
         assert len(sources)==1 and 'Rin taught' in sources[0]['content']
-        return {'selection':dict(outcome='applied',reason='Another encounter',records=[dict(key='rin',operation='add',shelf='episodes',title='Rin',source_ids=[sources[0]['id']])],links=[])}
+        return {'selection':dict(outcome='applied',reason='Another encounter',records=[dict(key='rin',operation='add',shelf='episodes',title='Rin',source_ids=[sources[0]['id']],kind='experience',why_durable='it shapes the shared story')],links=[])}
     assert process_once(memory,inbox,state,next_session,binding)['processed_through']==2
     with memory.connect() as con:assert con.execute('select count(*) from chapters').fetchone()[0]==2
 
