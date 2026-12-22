@@ -453,3 +453,36 @@ def test_settings_reach_the_script_in_its_environment_and_never_on_a_command_lin
     assert shown["argv"] == [str(kit / "show.py"), "one", "two words"]
     assert shown["cmdline"] == [shown["exe"], str(kit / "show.py"), "one", "two words"]
     assert "fixture-secret" not in " ".join(shown["cmdline"]) and not shown["leak"]
+
+
+BOOTSTRAP = SCRIPTS / "bootstrap_agent.py"
+
+
+@pytest.mark.parametrize("parent", [
+    "plain", "two words", "trial#2", "tab\there", "all three #\tof them"])
+def test_a_bootstrapped_workspace_is_one_its_own_launchers_accept(tmp_path, parent):
+    workspace = tmp_path / parent / "alpha"
+    made = subprocess.run([sys.executable, "-B", str(BOOTSTRAP), str(workspace)],
+                          env=clean_env(), capture_output=True, text=True)
+    assert made.returncode == 0, made.stderr
+    pool, elsewhere = workspace / "agent-memory", tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    for launcher in LAUNCHERS:
+        started = run(workspace / "scripts" / launcher, clean_env(), "memoryctl.py", "init",
+                      cwd=elsewhere)
+        assert started.returncode == 0, started.stderr
+        done = write(workspace / "scripts" / launcher, clean_env(), f"via-{launcher}",
+                     cwd=elsewhere)
+        assert done.returncode == 0, done.stderr
+    assert titles(pool) == ["via-dmk", "via-hmk"]
+    assert present(elsewhere) == []
+
+
+@pytest.mark.parametrize("mark", ["'", '"', "$", "`", "{{", "}}", "\n"])
+def test_bootstrap_refuses_a_workspace_its_launchers_would_refuse(tmp_path, mark):
+    workspace = tmp_path / f"odd{mark}name" / "alpha"
+    made = subprocess.run([sys.executable, "-B", str(BOOTSTRAP), str(workspace)],
+                          env=clean_env(), capture_output=True, text=True)
+    assert made.returncode == 2, made.stdout
+    assert "workspace path" in made.stderr
+    assert present(tmp_path) == []

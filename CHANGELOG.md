@@ -27,6 +27,12 @@
     verifying and clearing agree. `embed_clear.py` and `embed_verify.py` no
     longer guess `agent-memory/library.db` under the working directory; they
     need a named, absolute pool.
+  - `.env.template` writes every rendered path in single quotes, so a
+    workspace under a directory with a blank, a tab or a `#` in its path
+    bootstraps into a `.env` the launcher accepts. An existing `.env` in such
+    a directory needs its path values quoted in place. `bootstrap_agent.py`
+    refuses a workspace path with a quote, `$`, a backquote, `{{`/`}}` or a
+    line break instead of rendering a workspace the launcher would refuse.
 - One selected runtime per host. `dmk_release.py select <tag>` points
   `runtime/current` at a verified installed tag and keeps the one it replaced
   as `runtime/previous`. `dmk_release.py selection`, which printed a systemd

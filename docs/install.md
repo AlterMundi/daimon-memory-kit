@@ -37,7 +37,9 @@ cp .env.example .env
 $EDITOR .env
 ```
 
-`.env.example` is the template: replace every `{{WORKSPACE_ROOT}}` with the workspace's absolute path (the bootstrap scripts do this when they render it). Workspace and pool paths must be absolute; a relative path, a literal `~` or an unrendered placeholder is refused.
+`.env.example` is the template: replace every `{{WORKSPACE_ROOT}}` with the workspace's absolute path (the bootstrap scripts do this when they render it). Workspace and pool paths must be absolute; a relative path, a literal `~` or an unrendered placeholder is refused. The template writes each path in single quotes, so a workspace path with a blank or a `#` is read as one literal path; keep the quotes when you fill it in by hand. The bootstrap refuses a workspace path containing a quote, `$`, a backquote, `{{`/`}}` or a line break, because the launcher would refuse the `.env` rendered from it.
+
+An existing `.env` under a directory whose path has a blank or a `#` needs its path values put in single quotes in place (`HMK_DB_PATH='/srv/my data/agent-memory/library.db'`); nothing else in the file changes.
 
 Paths you can set:
 
