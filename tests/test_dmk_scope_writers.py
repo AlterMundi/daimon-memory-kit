@@ -127,3 +127,49 @@ def test_the_worker_proposer_declaration_reaches_the_ledger_as_scope():
 def test_a_job_retained_by_the_previous_producer_still_resumes():
     import portable_producer
     assert portable_producer.compatible_code_hash(portable_producer.COMPATIBLE_DMK_SCOPE_PREDECESSOR)
+
+
+def test_a_held_capture_input_is_never_proposed_again(tmp_path, monkeypatch):
+    """The worker's batch whose only record is held completes: its cursor moves on, so the same
+    input is never offered to the proposer again, and the hold is reported once."""
+    from tests.test_portable_producer import setup as producer_setup
+    from portable_producer import process_once
+    memory, inbox, state, _, binding, _, _ = producer_setup.__wrapped__(tmp_path, monkeypatch)
+    calls = []
+
+    def propose(request, path):
+        calls.append(request)
+        sources = json.loads(request['messages'][1]['content'])['sources']
+        return {'selection': dict(outcome='applied', reason='Status', links=[], records=[
+            dict(key='jo', operation='add', shelf='episodes', title='Jo', source_ids=[sources[0]['id']],
+                 kind='project', why_durable='status')]), 'dispatch': {'model': 'fixture', 'calls': 1}}
+    first = process_once(memory, inbox, state, propose, binding)
+    assert first['state'] == 'complete' and first['held_from_dmk'] == 1 and first['receipt']['state'] == 'omitted'
+    assert process_once(memory, inbox, state, propose, binding)['state'] == 'idle'
+    assert len(calls) == 1
+    with memory.connect() as con:
+        assert con.execute('SELECT count(*) FROM chapters').fetchone()[0] == 0
+
+
+def test_a_target_held_again_is_not_rewritten_and_is_reported_once(mc, monkeypatch):
+    """Batch 138-140 shape: later batches keep proposing to retitle the same record. Each is held,
+    the record keeps its revision and title, and the hold is reported once per target revision and
+    scope text."""
+    cid = mc.add_text('episodes', 'CompAII ya terminó la indexación', 'Indexing finished.')
+    receipts = []
+
+    def propose_retitle(name, title):
+        ledger, key = ledger_for(mc, name, 'More repair detail.')
+        receipts.append(ledger.assess(key, dict(outcome='applied', reason='Retitle', selection_version='fixture:v1',
+            records=[dict(key='r', operation='update', chapter_id=cid, expected_revision=1, title=title,
+                          raw='More repair detail.', scope=dict(kind='project', why_durable='x', corrects='y'))],
+            links=[])))
+    for n, title in enumerate(['Recover halted recognition titles', 'La reparación cambió sólo el título',
+                               'original navigation/input preserved']):
+        propose_retitle(f'scope_retitle_{n}', title)
+    row = mc._read_chapter(cid)
+    assert (row['revision'], row['title']) == (1, 'CompAII ya terminó la indexación')
+    assert [bool(r['held'][0].get('reported_before')) for r in receipts] == [False, True, True]
+    monkeypatch.setattr(dmk_scope, 'SCOPE', dmk_scope.SCOPE + '\nA changed scope.')
+    propose_retitle('scope_retitle_new_scope', 'Another title')
+    assert 'reported_before' not in receipts[-1]['held'][0]  # judged anew under the changed text

@@ -194,6 +194,21 @@ any other guard failure is not written. It is reported in the receipt (`held`,
 with its reason), links to it are not made, and a batch with nothing admitted is
 `omitted`. The worker's status counts these as `held_from_dmk`.
 
+**A held decision is not repeated.** Each hold is recorded against the exact
+input it judged, under the current scope text:
+- **Organization:** an account held outside the scope is recorded with its
+  revision, its supports' revisions and the scope text
+  (`account_reconciliation.held_fingerprint`). It is not offered to the model
+  again until one of those changes.
+- **Capture:** a batch whose records are all held ends `omitted` and its cursor
+  moves on, so the same input is never proposed again. A later batch that
+  proposes to change the same record again, at the same revision and under the
+  same scope text, is held again. The record is not rewritten, and the hold
+  carries `reported_before` instead of being counted a second time (ledger
+  table `dmk_scope_holds`).
+
+Each hold appears once in the worker's status, on the run that decided it.
+
 **How an update is judged.** An update is judged as the record it leaves: the
 same guards as a new record on its declaration and written text, and it must say
 what it corrects (`corrects`). An existing record changes only to correct it or

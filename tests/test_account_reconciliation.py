@@ -18,14 +18,14 @@ def prepare(fixture):
     return memory,inbox,state,context,original,target
 
 
-def client(calls, *, reject=False, change=None):
+def client(calls, *, reject=False, change=None, scope=None):
     def invoke(request,path):
         calls.append(request['phase'])
         packet=json.loads(request['messages'][1]['content'])
         if request['phase']=='consolidation':
             source=packet['manifest']['supports'][0]
             value={'claims':[dict(text=source['raw'],support=[source['id']])],
-                   'scope':dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account')}
+                   'scope':scope or dict(kind='experience',why_durable='it shapes the shared story',corrects='the earlier account')}
         else:
             text=packet['candidate']['claims'][0]['text']
             cid=packet['evidence'][0]['id']
@@ -157,3 +157,27 @@ def test_one_review_guided_revision_is_bounded_and_plain_sources_remain_quotable
     assert process_once(memory,inbox,state,client(calls,reject=True),context,
                         model_policy='fixture')['reason_code']=='account_review_rejected'
     assert len(calls)==4 and memory._read_chapter(target)['revision']==1
+
+
+PROJECT=dict(kind='project',why_durable='delivery status',corrects='the earlier account')
+
+
+def test_a_held_account_is_recorded_against_its_input_and_not_offered_again(setup,monkeypatch):  # noqa: F811
+    import dmk_scope
+    memory,inbox,state,context,original,target=prepare(setup)
+    calls=[]
+    model=client(calls,scope=PROJECT)
+    held=process_once(memory,inbox,state,model,context,model_policy='fixture')
+    assert held['held_from_dmk']==1 and held['reason_code']=='account_held_outside_dmk_scope'
+    assert memory._read_chapter(target)['revision']==1  # reported, never written
+    assert calls==['consolidation','consolidation_review']
+    for _ in range(2):  # the same input is not offered again, and the hold is not reported again
+        again=process_once(memory,inbox,state,model,context,model_policy='fixture')
+        assert again['state']=='idle' and 'held_from_dmk' not in again
+    assert calls==['consolidation','consolidation_review']
+    monkeypatch.setattr(dmk_scope,'SCOPE',dmk_scope.SCOPE+'\nA changed scope.')  # the scope text changed
+    assert process_once(memory,inbox,state,model,context,model_policy='fixture')['held_from_dmk']==1
+    assert len(calls)==4
+    memory.update_chapter(original,content='Human correction: delivery failed twice; no receipt.')  # new evidence
+    assert process_once(memory,inbox,state,client(calls),context,model_policy='fixture')['state']=='complete'
+    assert len(calls)==6 and memory._read_chapter(target)['revision']==2

@@ -440,7 +440,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         return {'state':'complete','processed_through':index['after'],'receipt':receipt,
                 'proposer_invoked':proposer_invoked,'artifact_id':artifact_id,
                 # Records outside DMK's scope: reported in the receipt (`held`), never written.
-                'held_from_dmk':len(receipt.get('held',[])),
+                'held_from_dmk':len([h for h in receipt.get('held',[]) if not h.get('reported_before')]),
                 'source_group_complete':window is None or window['complete'],
                 'source_progress':window['progress'] if window else None}
 

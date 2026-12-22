@@ -12,6 +12,11 @@
     (`held`) and never written. Links to it are not made, and a batch with
     nothing admitted is `omitted`. The worker's status shows `held_from_dmk`.
   - An update is judged as the record it leaves and must say what it corrects.
+  - A held decision is recorded against the exact input it judged and the
+    scope text. A held organization account is not offered to the model again
+    until its evidence or the scope text changes. A held capture batch moves
+    its cursor on, and a repeated hold of the same target is reported once
+    (`reported_before`).
   - **Behaviour change:** a caller of the ledger that declares no scope (dream
     consolidation, Codex projection, sleep review, retained worker proposals
     made before this release) has its records reported, not written.

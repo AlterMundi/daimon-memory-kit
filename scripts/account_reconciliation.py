@@ -43,6 +43,23 @@ def _policy(model_policy,max_revisions):
     return digest([POLICY,model_policy,max_revisions,Path(__file__).read_text(),Path(assertions.__file__).read_text()])
 
 
+def held_fingerprint(hint):
+    """The exact input a held account was judged on: the account's revision, its supports'
+    revisions and DMK's scope text. A held account is not offered again until one changes."""
+    return digest([hint['record_uid'],hint['expected_revision'],
+                   sorted((s['record_uid'],s['revision']) for s in hint['supports']),
+                   digest(dmk_scope.SCOPE)])
+
+
+def _next_ready(memory,held):
+    """The first ready account whose held decision no longer matches its input, or None."""
+    plan=consolidation.reconciliation_plan(memory,limit=1)
+    if plan['ready'] and held.get(plan['ready'][0]['record_uid'])==held_fingerprint(plan['ready'][0]):
+        plan=consolidation.reconciliation_plan(memory,limit=max(1,plan['ready_count']))
+    ready=[h for h in plan['ready'] if held.get(h['record_uid'])!=held_fingerprint(h)]
+    return plan,(ready[0] if ready else None)
+
+
 def _queue_revision(job):
     job.setdefault('revisions',[]).append(dict(generation=job.pop('generation'),review=job.pop('review')))
     job['state']='revision_pending'
@@ -200,18 +217,20 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
         else:
             job=None
         if job is None or job.get('state')=='refresh':
-            plan=consolidation.reconciliation_plan(memory,limit=1)
-            if not plan['ready']:
+            # An account held outside DMK's scope is not offered again until its evidence or the
+            # scope text changes (held_fingerprint): no repeated model calls on the same input.
+            plan,hint=_next_ready(memory,index.get('held',{}))
+            if hint is None:
                 return dict(state='pending' if plan['blocked_count'] else 'idle',
                             reason_code='blocked_account_support' if plan['blocked_count'] else 'accounts_current',
                             ready_accounts=0,blocked_accounts=plan['blocked_count'],organized_through=index['after'])
-            hint=plan['ready'][0]
             target=memory._read_chapter(hint['chapter_id'])
             manifest=consolidation.preview(list(dict.fromkeys(r['chapter_id'] for r in hint['supports'])),memory,profile='native')
             value=dict(current_account=target,manifest=manifest,receiving_binding=context,
                        purpose='Maintain this account: '+target['title'])
             job=dict(owner=owner,policy=policy,attempt=(job or {}).get('attempt',0),
-                     input=value,input_hash=digest(value),state='prepared')
+                     input=value,input_hash=digest(value),state='prepared',
+                     held_fingerprint=held_fingerprint(hint),account_record_uid=hint['record_uid'])
             checkpoint(path,job)
         required=len(wire(job['input']).encode())
         if required>source_budget_bytes:
@@ -278,10 +297,11 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
                 title=old['title'],raw=raw,summary=raw,engram_type=old['engram_type'],metadata={'mode':'inferred'},
                 **({'scope':declared['scope']} if isinstance(declared.get('scope'),dict) else {}))],links=[])
         snapshot_store.ensure(memory,state_dir,f'organization-{sequence}-before.sqlite',snapshot_policy,owner)
-        try:
+        try:  # the event id names the input and the scope text it is judged under
             receipt=consolidation.apply(job['input']['manifest'],proposal,memory=memory,
                 supports_by_record={'account':supports},stream_id=stream,sequence=sequence,
-                event_id='account:'+job['input_hash'],selection_version=POLICY+':'+policy)
+                event_id='account:'+(digest([job['input_hash'],job['held_fingerprint']]) if job.get('held_fingerprint')
+                                     else job['input_hash']),selection_version=POLICY+':'+policy)
         except (ValueError,SystemExit):
             # The existing ledger retains the failed event. A demonstrated
             # source conflict is superseded on reentry; other failures stay put.
@@ -292,5 +312,12 @@ def process_once(memory,inbox,state_dir,model,context,*,model_policy,source_budg
         job.update(state='complete',receipt=receipt,review_is_proof=False)
         checkpoint(path,job)
         index['after']=sequence
+        held=receipt.get('held',[])
+        if held and job.get('held_fingerprint'):
+            # Recorded against the exact input it judged; reported once, in this result.
+            index.setdefault('held',{})[job['account_record_uid']]=job['held_fingerprint']
         checkpoint(index_path,index)
-        return dict(state='complete',organized_through=sequence,account_uid=old['record_uid'])
+        result=dict(state='complete',organized_through=sequence,account_uid=old['record_uid'])
+        if held:
+            result.update(held_from_dmk=len(held),reason_code='account_held_outside_dmk_scope')
+        return result

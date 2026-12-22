@@ -160,6 +160,23 @@ class CaptureLedger:
                     held.append(dict(key=record.get('key'), operation=record.get('operation'),
                                      title=record.get('title'), chapter_id=record.get('chapter_id'),
                                      kind=scope.get('kind'), reason=reason))
+            if held:
+                # Each held decision is recorded against the exact input it judged: the target's
+                # revision (or the new title) and DMK's scope text. A later identical judgment is
+                # still held, but reported once: it carries `reported_before`.
+                con.execute('CREATE TABLE IF NOT EXISTS dmk_scope_holds(hold_key TEXT PRIMARY KEY, '
+                            'event_key TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL)')
+                scope_text = digest(dmk_scope.SCOPE)
+                for h in held:
+                    target = (con.execute('SELECT record_uid,revision FROM chapters WHERE id=?', (h['chapter_id'],)).fetchone()
+                              if h['operation'] == 'update' and type(h['chapter_id']) is int else None)
+                    hold_key = digest(['update', *target, scope_text] if target
+                                      else [h['operation'], h['title'], scope_text])
+                    first = con.execute('SELECT event_key FROM dmk_scope_holds WHERE hold_key=?', (hold_key,)).fetchone()
+                    if first and first[0] != key:
+                        h['reported_before'] = first[0]
+                    elif not first:
+                        con.execute('INSERT INTO dmk_scope_holds VALUES(?,?,?,?)', (hold_key, key, h['reason'], self.mc.now_ts()))
             held_keys = {h['key'] for h in held}
             held_ids = {h['chapter_id'] for h in held if h['operation'] == 'update'}
             records = [r for r in records if r.get('key') not in held_keys]
