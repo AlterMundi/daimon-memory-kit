@@ -33,14 +33,37 @@ describes. So an interrupted run always finds where it stopped.
 | `accepting` | the answer was about to be accepted into DMK | `ingested` if DMK saved the answer; back to `journaled` if DMK still holds the request; otherwise STOP |
 | `ingested` | DMK holds the answer; its effects wait for review | resumes: `collect --apply` |
 | `applying` | the reviewed effects were about to be performed | resumes: performing again is idempotent (one row per item) |
+| `empty` | a valid empty harvest | final: resolved without a receipt (no row, so no step-1 gate) |
 | `applied` | every effect was performed and read back | final |
 | `refused` | the admission was refused | STOP until a human reviews it |
 
-Before anything else, every run reconciles the records with DMK. A pending DMK
-request with no record means the run stopped between planning and recording, so
-the request was never sent. That case stops for review. An invalid answer (no
-harvest block, malformed items) stops with its reason, on every retry, without
-raising.
+Every transition is idempotent and keyed by the request ID. Before anything
+else, every run reconciles the records with DMK, the engine-flag journal and the
+core:
+
+- **An acceptance interrupted between its two writes** (the answer, then the
+  cursor) is completed from the saved answer, by `session_harvest.settle_accepted`
+  (which `plan` also runs). The cursor moves to the end of the answer's range and
+  never back from newer progress. The request is never waited for again. An
+  answer naming another session than the cursor holding its request stops for
+  review.
+- **A pending DMK request with no record** was never sent, because the admission
+  follows the record. It is adopted as `planned` by the current wake, if DMK
+  planned it during that wake and the wake carries nothing yet. Otherwise it stops
+  for review.
+- **The wake's budget** is the set of records it carries: those it planned, in any
+  phase including `applied`, plus those it resumed. So at most one question per
+  wake per Topic, whatever was interrupted. A conversation the wake already
+  carried is removed from the profile before planning.
+- **Every answer shape ends in a defined phase**:
+  - items give `ingested`;
+  - an empty list gives `empty`;
+  - anything else stops with its reason, on every retry, without raising. This
+    covers a missing block, a top-level list, malformed JSON, items that are not a
+    list, and more than 24 items.
+
+The watcher adopts a wake record it wrote but did not make active, so an
+interruption there never yields a second wake.
 
 ## STOP and the human's return are checked before every effect
 
@@ -48,7 +71,9 @@ The checks run immediately before each effect, not only when planning, because
 a running pipeline can outlive a disabled timer:
 - before the admission, after the owner lookup;
 - before accepting an answer;
-- before the apply.
+- before **each** pool write, through `session_harvest.consolidate(before_effect=...)`.
+  Writes already made stay checkpointed, and the rest waits for an authorized run.
+  A replay leaves exactly one row per item.
 
 If STOP is present, nothing is performed and the request stays where it is. If
 a human turn arrived after the silence began, the sleep ends `interrupted` and
@@ -67,11 +92,37 @@ sleep open, `waiting`, for its review. Then a human runs, once:
 
     harvest_sueno.py collect --config sueno.json --apply
 
-That command checks STOP and the human's return, performs the effects, and reads
-each one back from its destination. A DMK record must hold exactly this write,
-with every provenance field (`session_harvest.committed_as_expected`). Only
-then is the request `applied` and the sleep `done`. A read-back that does not
-agree stops for review and never closes the sleep.
+That command checks STOP and the human's return before each write, performs
+the effects, and reads each one back from its destination. The read-back needs
+positive evidence for every item:
+- a DMK record holding exactly this write, with every provenance field
+  (`session_harvest.committed_as_expected`);
+- a proposal file with exactly its body;
+- a log containing its entry.
+
+A hold, an unavailable reader or a failed read is a failure, never a success.
+Only then is the request `applied` and the sleep `done`. A read-back that does
+not agree stops for review and never closes the sleep.
+
+## Crash injection
+
+`tests/test_sueno.py` enumerates every persisted write boundary from a clean
+run, so the boundaries are not hand-picked. They are:
+- the Sueño records and STOP;
+- the watcher's state and wakes;
+- DMK's checkpoints;
+- the admission;
+- each pool write.
+
+For each boundary, the test kills the run before it and after it, restarts the
+deployed service until the sleep is done or stopped, and checks these invariants:
+- at most one question per wake per Topic;
+- exactly one row per accepted item;
+- the cursor consistent with the pool;
+- no `done` while work is unapplied.
+
+The only boundary allowed to stop is the admission with an unknown outcome and no
+receipt.
 
 ## Configuration
 

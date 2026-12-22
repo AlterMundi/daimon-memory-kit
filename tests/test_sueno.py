@@ -20,8 +20,8 @@ import harvest_sueno
 import session_harvest as harvest
 import sueno_watch
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    NOW, ONE_PRACTICE, answering_turn, core_profile, core_store, flag_path, harvest_original, harvest_rows,
-    profile, put_docs, real_pool, save_profile)
+    NOW, ONE_PRACTICE, add_codex_turn, answering_turn, core_profile, core_store, flag_path, harvest_original,
+    harvest_rows, make_profile, profile, put_docs, real_pool, save_profile)
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 HUMAN = 4242
@@ -89,6 +89,10 @@ def human_turn(gateway, at):
 
 @pytest.fixture
 def sueno(core_profile, tmp_path, monkeypatch):
+    return build(core_profile, tmp_path, monkeypatch)
+
+
+def build(core_profile, tmp_path, monkeypatch):
     monkeypatch.setenv('SUENO_NOW', NOW.isoformat())
     core_profile['budget']['max_sessions_per_night'] = 1
     db, memoryctl, run = real_pool(tmp_path)
@@ -169,11 +173,11 @@ def next_sleep(s, monkeypatch):
     assert s.wake() == 'woke (silence)'
 
 
-def journaled_with_answer(s):
+def journaled_with_answer(s, raw=None):
     assert s.wake() == 'woke (silence)'
     s.service()
     assert s.the_item()['phase'] == 'journaled'
-    s.answer()
+    s.answer(raw=raw)
 
 
 def last_report(capsys):
@@ -327,15 +331,16 @@ def finish(s):
     assert s.current_wake()['state'] == 'done'
 
 
-def test_crash_between_planning_and_the_record_stops_and_never_sends(sueno, monkeypatch):
+def test_crash_between_planning_and_the_record_is_adopted_by_the_wake_and_sent_once(sueno, monkeypatch):
     s = sueno
     crash_when(monkeypatch, harvest_sueno, 'record', phase_is('planned'))
     assert s.wake() == 'woke (silence)'
     with pytest.raises(Crash):
         s.sh('night')
+    assert not s.outbox.exists() or not list(s.outbox.glob('*.json'))  # DMK holds it pending; no record
     s.service()
-    assert 'never sent' in json.loads(s.stop.read_text())['reason']
-    assert s.calls() == []
+    assert s.the_item()['adopted'] is True and s.the_item()['phase'] == 'journaled'
+    finish(s)
 
 
 def test_crash_after_the_record_before_admission_resumes(sueno, monkeypatch):
@@ -431,7 +436,11 @@ def test_crash_just_after_acceptance_resumes_from_the_saved_answer(sueno, monkey
     finish(s)
 
 
-@pytest.mark.parametrize('raw', ['no harvest block at all', '<harvest>{"items": "not a list"}</harvest>'])
+@pytest.mark.parametrize('raw', ['no harvest block at all', '<harvest>{"items": "not a list"}</harvest>',
+                                 '<harvest>[]</harvest>', '<harvest>{"items": [' + ','.join(
+                                     ['{"kind":"practice","text":"x","destination":"dmk"}'] * 25) + ']}</harvest>',
+                                 '<harvest>{"items": [</harvest>'],
+                         ids=['no-block', 'items-not-a-list', 'top-level-list', 'oversized', 'malformed-json'])
 def test_an_invalid_answer_stops_with_its_reason_on_every_retry(sueno, raw, monkeypatch):
     s = sueno
     assert s.wake() == 'woke (silence)'
@@ -641,3 +650,232 @@ def test_the_unit_templates_run_the_selected_release_and_never_a_separate_copy()
         assert '.local/share/dmk-harvest-sueno' not in text
         assert not any('--apply' in line for line in starts)  # the apply is a reviewed, manual step
     assert '[Install]' not in (units / 'dmk-harvest-sueno.service').read_text()  # only the watcher starts it
+
+
+# SabioAstra on DMK #143 (sabioastra-dmk-143.md): her five repros.
+
+TWO_ITEMS = ('<harvest>{"items":[{"kind":"practice","text":"the first practice","destination":"dmk"},'
+             '{"kind":"practice","text":"the second practice","destination":"dmk"}]}</harvest>')
+EMPTY = '<harvest>{"items":[]}</harvest>'
+
+
+def at_ms(when):
+    return int(when.timestamp() * 1000)
+
+
+def test_r1_a_crash_right_after_planning_never_lets_the_wake_carry_a_second_request(sueno, monkeypatch):
+    s = sueno
+    crash_when(monkeypatch, harvest_sueno, 'record', phase_is('planned'), after=True)
+    assert s.wake() == 'woke (silence)'
+    with pytest.raises(Crash):
+        s.sh('night')
+    s.service()
+    s.answer()
+    s.service()
+    s.sh('collect', '--apply')
+    assert len(s.rows()) == 1 and s.current_wake()['state'] == 'done'
+    add_codex_turn(s.tmp, 9001, at_ms(NOW - HOUR))  # two more completed turns for the same pair
+    add_codex_turn(s.tmp, 9002, at_ms(NOW - HOUR / 2))
+    s.wake()
+    s.service()
+    assert len(s.calls()) == 1 and len(list(s.outbox.glob('*.json'))) == 1
+
+
+def test_r2_an_acceptance_interrupted_before_its_cursor_move_is_completed_from_the_answer(sueno, monkeypatch):
+    s = sueno
+    journaled_with_answer(s)
+    rid = s.the_item()['request_id']
+    crash_when(monkeypatch, harvest, 'checkpoint', lambda path, value: path.parent.name == 'answers', after=True)
+    with pytest.raises(Crash):
+        s.sh('collect')
+    s.service()
+    s.sh('collect', '--apply')
+    assert len(s.rows()) == 1 and s.current_wake()['state'] == 'done'
+    state = harvest.load_cursors(harvest.state_paths(s.profile)[1])
+    answer = json.loads((harvest.state_paths(s.profile)[2] / f'{rid}.json').read_text())
+    assert harvest.find_request(state, rid) is None  # no longer waited for
+    entry = state['sessions'][str(answer['session_id'])]
+    assert entry['through_turn'] == answer['through_turn']  # the next delta starts after the answer's range
+    assert not harvest.outstanding(state['sessions'], [])[0].get('100:2')
+
+
+@pytest.mark.parametrize('arrives', ['stop', 'human'])
+def test_r3_stop_or_a_human_between_two_writes_holds_the_second_and_never_closes(sueno, monkeypatch, arrives):
+    s = sueno
+    journaled_with_answer(s, raw=TWO_ITEMS)
+    s.service()
+    real = harvest_sueno.RUNNER
+
+    def runner(argv, **kw):
+        done = real(argv, **kw)
+        if 'add-text' in argv:
+            if arrives == 'stop':
+                s.stop.write_text('{"reason": "placed by hand"}')
+            else:
+                human_turn(s.gateway, NOW - dt.timedelta(minutes=1))
+        return done
+    monkeypatch.setattr(harvest_sueno, 'RUNNER', runner)
+    s.sh('collect', '--apply')
+    assert len(s.rows()) == 1 and s.the_item()['phase'] == 'applying'
+    assert s.current_wake()['state'] != 'done'
+    monkeypatch.setattr(harvest_sueno, 'RUNNER', real)
+    if arrives == 'stop':
+        s.stop.unlink()
+    else:
+        assert s.current_wake()['state'] == 'interrupted' and s.wake() == 'sleep ended'
+        monkeypatch.setenv('SUENO_NOW', (NOW + 3 * HOUR).isoformat())
+        assert s.wake() == 'woke (silence)'
+    s.sh('collect', '--apply')
+    rows = s.rows()
+    assert len(rows) == 2 and len({json.loads(r[4])['source_event_id'] for r in rows}) == 2
+    assert s.current_wake()['state'] == 'done'
+
+
+@pytest.mark.parametrize('reader', ['available', 'unavailable'])
+def test_r4_a_read_back_that_disagrees_or_cannot_read_is_a_failure(sueno, monkeypatch, reader):
+    s = sueno
+    journaled_with_answer(s)
+    s.service()
+    crash_when(monkeypatch, harvest_sueno, 'readback', lambda *a: True)
+    with pytest.raises(Crash):
+        s.sh('collect', '--apply')
+    assert len(s.rows()) == 1
+    with closing(sqlite3.connect(s.db)) as con:
+        con.execute("UPDATE chapters SET raw = 'altered by hand' WHERE tags_json LIKE '%session-harvest%'")
+        con.commit()
+    if reader == 'unavailable':
+        s.profile['routing']['dmk']['memoryctl'] = str(s.tmp / 'gone' / 'memoryctl.py')
+        save_profile(s.profile, s.tmp)
+    s.sh('collect', '--apply')
+    assert 'read-back does not agree' in json.loads(s.stop.read_text())['reason']
+    assert s.the_item()['phase'] == 'applying' and s.current_wake()['state'] == 'stopped'
+
+
+def test_r4_a_valid_empty_harvest_resolves_empty_with_no_receipt(sueno):
+    s = sueno
+    journaled_with_answer(s, raw=EMPTY)
+    s.service()
+    item = s.the_item()
+    assert item['phase'] == 'empty' and item['receipt'] is None and s.rows() == []
+    wake = s.current_wake()
+    assert wake['state'] == 'done' and 'no receipt' in wake['end_reason']
+
+
+def test_r5_follow_up_a_stop_made_with_touch_is_reported(sueno, capsys):
+    s = sueno
+    s.outbox.mkdir()
+    s.stop.touch()
+    s.sh('status')
+    assert last_report(capsys)['stopped'] == {'present': True, 'reason': None}
+
+
+# Crash injection at every persisted write boundary, enumerated from a clean run (never hand-picked).
+
+class Boundaries:
+    """Wraps every persisted write (Sueño records and STOP, watcher state and wakes, DMK checkpoints)
+    and every external effect (admission, pool write). Records each in order; crashes once, before
+    or after the n-th."""
+
+    def __init__(self, crash_at=None):
+        self.seen, self.crash_at = [], crash_at
+
+    def cross(self, label, call):
+        n = len(self.seen)
+        self.seen.append(label)
+        if self.crash_at == (n, 'before'):
+            raise Crash(label)
+        result = call()
+        if self.crash_at == (n, 'after'):
+            raise Crash(label)
+        return result
+
+    def install(self, mp, s):
+        write, write_json, checkpoint, flag = (harvest_sueno.write, sueno_watch.write_json, harvest.checkpoint,
+                                               harvest_sueno.flag)
+        runner = harvest_sueno.RUNNER
+        mp.setattr(harvest_sueno, 'write', lambda path, value: self.cross(
+            f"record:{value.get('phase', path.name)}" if path.name != 'STOP' else 'STOP',
+            lambda: write(path, value)))
+        mp.setattr(sueno_watch, 'write_json', lambda path, value: self.cross(
+            f"watch:{path.parent.name}/{value.get('state', path.name) if path.parent.name == 'wakes' else path.name}",
+            lambda: write_json(path, value)))
+        mp.setattr(harvest, 'checkpoint', lambda path, value: self.cross(
+            f'dmk:{path.parent.name if path.parent.name == "answers" else path.name}',
+            lambda: checkpoint(path, value)))
+        mp.setattr(harvest_sueno, 'flag', lambda cfg, *args: self.cross('admit', lambda: flag(cfg, *args))
+                   if args[0] == 'admit' else flag(cfg, *args))
+        mp.setattr(harvest_sueno, 'RUNNER', lambda argv, **kw: self.cross('pool:add-text', lambda: runner(argv, **kw))
+                   if 'add-text' in argv else runner(argv, **kw))
+
+
+def drive(s):
+    """The service as deployed, restarted after every crash, until the sleep is done or stopped."""
+    answered = []
+    for _ in range(20):
+        try:
+            if s.stop.exists():
+                return 'stopped'
+            if any(json.loads(p.read_text()).get('state') == 'done' for p in (s.tmp / 'watch' / 'wakes').glob('*.json')):
+                return 'done'
+            s.wake()
+            s.service()
+            records = [json.loads(p.read_text()) for p in sorted(s.outbox.glob('*.json'))]
+            if any(r['phase'] == 'journaled' for r in records) and not answered:
+                s.answer(raw=TWO_ITEMS)
+                answered.append(True)
+            if any(r['phase'] in ('ingested', 'applying') for r in records):
+                s.sh('collect', '--apply')
+        except Crash:
+            continue
+    return 'stuck'
+
+
+def invariants(s, outcome):
+    """At most one question per wake per Topic, one row per accepted item, the cursor consistent
+    with the pool, no `done` while work is unapplied."""
+    assert outcome in ('done', 'stopped'), outcome
+    records = [json.loads(p.read_text()) for p in sorted(s.outbox.glob('*.json'))]
+    admits = s.calls()
+    assert len(admits) <= 1 and len({(r.get('wake') or {}).get('id') for r in records}) <= 1
+    journal = s.tmp / 'flagcli' / 'flag-journal.json'
+    assert len({e['dedup'] for e in json.loads(journal.read_text())} if journal.exists() else set()) <= 1
+    events = [json.loads(r[4])['source_event_id'] for r in s.rows()]
+    assert len(events) == len(set(events))  # never two rows for one item
+    state = harvest.load_cursors(harvest.state_paths(s.profile)[1])
+    answers = harvest.state_paths(s.profile)[2]
+    for path in sorted(answers.glob('*.json')) if answers.exists() else []:
+        answer = json.loads(path.read_text())
+        assert harvest.find_request(state, answer['request_id']) is None
+        assert state['sessions'][str(answer['session_id'])]['through_turn'] >= answer['through_turn']
+    wakes = [json.loads(p.read_text()) for p in (s.tmp / 'watch' / 'wakes').glob('*.json')]
+    if any(w.get('state') == 'done' for w in wakes):
+        assert all(r['phase'] in getattr(harvest_sueno, 'TERMINAL', ('applied',)) for r in records)
+        assert len(events) == 2  # exactly one row per accepted item
+    if outcome == 'stopped':
+        assert json.loads(s.stop.read_text())['reason']
+
+
+def test_every_persisted_write_boundary_recovers_to_the_invariants(tmp_path):
+    def scenario(name, crash_at):
+        root = tmp_path / name
+        root.mkdir()
+        with pytest.MonkeyPatch.context() as mp:
+            s = build(make_profile(root), root, mp)
+            boundaries = Boundaries(crash_at)
+            boundaries.install(mp, s)
+            outcome = drive(s)
+            invariants(s, outcome)
+            return boundaries.seen, outcome
+    clean, outcome = scenario('clean', None)
+    assert len(clean) >= 20  # every write of a full cycle, enumerated, not chosen
+    assert outcome == 'done'
+    assert {'admit', 'pool:add-text', 'dmk:answers', 'dmk:cursors.json', 'record:planned', 'record:admitting',
+            'record:journaled', 'record:accepting', 'record:ingested', 'record:applying', 'record:applied'} <= set(clean)
+    stopped = set()
+    for n, label in enumerate(clean):
+        for mode in ('before', 'after'):
+            _, outcome = scenario(f'{n}-{mode}', (n, mode))
+            if outcome == 'stopped':
+                stopped.add((label, mode))
+    # The only boundary that may stop: the admission's outcome is unknown and no receipt exists.
+    assert stopped == {('record:admitting', 'after'), ('admit', 'before')}, stopped

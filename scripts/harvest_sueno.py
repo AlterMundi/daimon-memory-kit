@@ -27,6 +27,7 @@ interrupted run always finds where it stopped:
   journaled  the core's journal holds the question
   accepting  the answer was about to be accepted into DMK
   ingested   DMK holds the answer; its effects wait for review and `collect --apply`
+  empty      a valid empty harvest: resolved, terminal, no receipt
   applying   the reviewed effects were about to be performed (performing again is idempotent)
   applied    every effect was performed and read back from its destination
   refused    the admission was refused; a human reviews it (STOP)
@@ -38,7 +39,10 @@ Rules:
 - every run first reconciles the records with DMK, the journal and the core: an
   interrupted step resumes when its outcome is known, and stops for review (STOP, with
   the reason) when it is not. A question is never sent again on a missing receipt alone;
-- one request at a time: nothing is planned while an earlier one is not applied;
+- one request at a time, at most one question per wake per Topic; the wake's budget is counted
+  from the durable records (every phase, applied included), never from a list that can lag;
+- each pool write is checked against STOP and the human's return immediately before it, and
+  the read-back needs positive evidence (content compared) for every item;
 - the sleep ends `done` only after the reviewed effects were performed and read back;
 - the first refusal stops: a STOP file is written and every later run (and the watcher)
   does nothing until a human removes it;
@@ -65,7 +69,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
 import sueno_watch  # noqa: E402
 
-PHASES = ('planned', 'admitting', 'journaled', 'accepting', 'ingested', 'applying', 'applied', 'refused')
+PHASES = ('planned', 'admitting', 'journaled', 'accepting', 'ingested', 'empty', 'applying', 'applied',
+          'refused')
 RUNNER = subprocess.run  # the writer's runner (tests bind it to a disposable pool)
 
 
@@ -245,10 +250,15 @@ def settle_admission(cfg, profile, harvest, item):
     return False
 
 
-def ingested_from(cfg, rid, answer):
-    return record(cfg, rid, phase='ingested', resolved=False, ingested_at=now().isoformat(),
-                  items=len(answer['items']), turn=(answer.get('answered_by') or {}).get('turn'),
-                  answering_harness=answer.get('harness'), source_instance=answer.get('source_instance'))
+def accepted_from(cfg, rid, answer):
+    """The transition out of `accepting`: `ingested` when the answer has items, `empty` (resolved,
+    terminal, no receipt) when it is a valid empty harvest."""
+    common = dict(ingested_at=now().isoformat(), items=len(answer['items']),
+                  turn=(answer.get('answered_by') or {}).get('turn'), answering_harness=answer.get('harness'),
+                  source_instance=answer.get('source_instance'))
+    if not answer['items']:
+        return record(cfg, rid, phase='empty', resolved=True, receipt=None, **common)
+    return record(cfg, rid, phase='ingested', resolved=False, **common)
 
 
 def saved_answer(profile, harvest, rid):
@@ -256,15 +266,36 @@ def saved_answer(profile, harvest, rid):
     return json.loads(path.read_text()) if path.exists() else None
 
 
+TERMINAL = ('applied', 'empty')
+
+
 def reconcile(cfg, profile, harvest):
-    """Bring every record to a known phase before anything else runs. True when it stopped."""
+    """Bring every record to a known phase before anything else runs. True when it stopped.
+
+    Each transition is idempotent and keyed by request ID; the evidence is DMK's state (saved
+    answers and cursors), the engine-flag journal and the core. Missing or contradicting
+    evidence stops for review with the reason; nothing is guessed and nothing is resent."""
+    try:
+        harvest.settle_accepted(profile)  # an answer saved without its cursor move: completed from the answer
+    except (OSError, ValueError) as error:
+        return stop(cfg, f'DMK state does not agree: {error}')
     state = harvest.load_cursors(harvest.state_paths(profile)[1])
     pending = {e['pending_request']['request_id'] for e in state['sessions'].values() if e.get('pending_request')}
     known = {item['request_id']: item for _, item in items(cfg)}
     orphans = sorted(pending - set(known))
     if orphans:
-        return stop(cfg, f"DMK holds pending request(s) {', '.join(orphans)} with no Sueño record: the run stopped "
-                         'between planning and recording it, so it was never sent; review, then expire it in DMK')
+        # Planned by DMK, interrupted before its record: never sent (admission follows the record).
+        _, wake = wake_of(cfg)
+        found = harvest.find_request(state, orphans[0])
+        planned_at = found[2].get('planned_at') if found else None
+        if len(orphans) == 1 and wake is not None and not carried(cfg, wake) and planned_at \
+                and sueno_watch.iso_time(planned_at) >= sueno_watch.iso_time(wake['at']):
+            record(cfg, orphans[0], phase='planned', resolved=False, conversation=found[2].get('destination'),
+                   adopted=True, wake=wake_ref(wake))
+            known[orphans[0]] = json.loads(item_path(cfg, orphans[0]).read_text())
+        else:
+            return stop(cfg, f"DMK holds pending request(s) {', '.join(orphans)} with no Sueño record that this "
+                             'wake can adopt; they were never sent; review, then expire them in DMK')
     for rid, item in known.items():
         phase, answer = item.get('phase'), saved_answer(profile, harvest, rid)
         if phase == 'refused':
@@ -273,41 +304,52 @@ def reconcile(cfg, profile, harvest):
         if phase == 'admitting':
             if settle_admission(cfg, profile, harvest, item):
                 return True
-        elif phase == 'accepting':
+        elif phase in ('planned', 'journaled', 'accepting'):
             if answer is not None:
-                ingested_from(cfg, rid, answer)  # accepted before the interruption
-            elif harvest.find_request(state, rid) is not None:
-                record(cfg, rid, phase='journaled')  # not accepted yet: the next collect accepts it
-            else:
-                return stop(cfg, f'request {rid} was being accepted, and DMK has neither its answer nor the request')
-        elif phase in ('ingested', 'applying', 'applied'):
+                if phase == 'planned':
+                    return stop(cfg, f'request {rid} was never admitted, yet DMK holds an answer for it')
+                accepted_from(cfg, rid, answer)  # accepted before the interruption (or outside Sueño)
+            elif harvest.find_request(state, rid) is None:
+                return stop(cfg, f'request {rid} is {phase} but DMK holds neither its answer nor the request')
+            elif phase == 'accepting':
+                record(cfg, rid, phase='journaled')  # not accepted: the next collect accepts it
+        elif phase in ('ingested', 'applying', 'applied', 'empty'):
             if answer is None:
                 return stop(cfg, f'request {rid} is {phase} but DMK has no saved answer for it')
-        elif phase in ('planned', 'journaled'):
-            if answer is not None:
-                ingested_from(cfg, rid, answer)  # accepted outside this pipeline
-            elif harvest.find_request(state, rid) is None:
-                return stop(cfg, f'request {rid} is {phase} but DMK no longer holds it')
         else:
             return stop(cfg, f'request {rid} has an unknown phase {phase!r}')
     return False
 
 
 def open_items(cfg):
-    return [item for _, item in items(cfg) if item.get('phase') != 'applied']
+    return [item for _, item in items(cfg) if item.get('phase') not in TERMINAL]
 
 
-def spent(wake):
-    return len(set(wake['requests']) | set(wake.get('resumed', [])))
+def carried(cfg, wake):
+    """The records this wake carries, from the durable records alone: those it planned (any phase,
+    applied included) and those from earlier wakes it resumed."""
+    resumed = set(wake.get('resumed', []))
+    return [item for _, item in items(cfg)
+            if (item.get('wake') or {}).get('id') == wake['id'] or item['request_id'] in resumed]
 
 
 def finish_if_done(cfg):
-    """End the sleep `done` once its budget is spent and every request it carried was applied."""
+    """End the sleep `done` once its budget is spent and every request it carried is terminal."""
     _, wake = wake_of(cfg)
-    if wake and not open_items(cfg) and spent(wake) >= int(cfg.get('max_requests_per_sleep', 1)):
-        end_wake(cfg, 'done', f'{spent(wake)} request(s) carried, applied and read back')
-        return report('done', wake=wake['id'])
-    return None
+    if wake is None or open_items(cfg):
+        return None
+    mine = carried(cfg, wake)
+    if len(mine) < int(cfg.get('max_requests_per_sleep', 1)):
+        return None
+    empty = [i['request_id'] for i in mine if i['phase'] == 'empty']
+    end_wake(cfg, 'done', f'{len(mine)} request(s) carried and resolved; {len(mine) - len(empty)} applied and read '
+                          f'back' + (f"; {len(empty)} empty (no receipt)" if empty else ''))
+    return report('done', wake=wake['id'], empty=empty)
+
+
+def wake_ref(wake):
+    return dict(id=wake['id'], trigger=wake['trigger'], last_human_turn=wake.get('last_human_turn'),
+                silence_hours=wake.get('silence_hours'), author=wake['author'])
 
 
 def night(cfg, profile, harvest):
@@ -333,8 +375,17 @@ def night(cfg, profile, harvest):
         return report('waiting', open={i['request_id']: i['phase'] for i in waiting}, wake=wake['id'])
     if finish_if_done(cfg):
         return 'done'
+    mine = carried(cfg, wake)
+    if len(mine) >= int(cfg.get('max_requests_per_sleep', 1)):
+        return report('waiting', note='the budget is spent', wake=wake['id'])
+    # At most one question per wake per Topic: a conversation this wake already carried is not planned.
+    asked_here = {i.get('conversation') for i in mine}
+    scoped = json.loads(json.dumps(profile))
+    for source in harvest.inventory_sources(scoped):
+        if source.get('kind') == 'core-entries':
+            source['entries'] = [e for e in source['entries'] if e.get('conversation') not in asked_here]
     try:
-        planned = harvest.plan(profile, now=now())
+        planned = harvest.plan(scoped, now=now())
     except getattr(harvest, 'HarvestDisabled', ()) as refused:
         end_wake(cfg, 'done', f'harvest disabled in this DMK release: {refused}')
         return report('disabled', reason=str(refused), wake=wake['id'])
@@ -346,10 +397,8 @@ def night(cfg, profile, harvest):
         end_wake(cfg, 'done', 'nothing left to ask', skipped=len(planned['skipped']))
         return report('nothing', skipped=len(planned['skipped']), wake=wake['id'])
     rid = asked[0]['request_id']
-    record(cfg, rid, phase='planned', resolved=False,
-           wake=dict(id=wake['id'], trigger=wake['trigger'], last_human_turn=wake.get('last_human_turn'),
-                     silence_hours=wake.get('silence_hours'), author=wake['author']))
-    update_wake(cfg, requests=wake['requests'] + [rid])
+    record(cfg, rid, phase='planned', resolved=False, conversation=asked[0]['destination'], wake=wake_ref(wake))
+    update_wake(cfg, requests=sorted({*wake['requests'], rid}))  # informational; the records are the truth
     return admit(cfg, profile, harvest, rid)
 
 
@@ -394,7 +443,8 @@ def admit(cfg, profile, harvest, rid):
 
 
 def accept(cfg, profile, harvest, item):
-    """Accept one journaled request's answer when the core has it. False when the run must stop."""
+    """Accept one journaled request's answer when the core has it. False when the run must stop.
+    Every answer shape ends in a defined phase: `ingested`, `empty`, or STOP with its reason."""
     rid = item['request_id']
     try:
         # DMK reads the core record: counted linked turns, exclusive coverage, the turn's harness.
@@ -415,30 +465,50 @@ def accept(cfg, profile, harvest, item):
     record(cfg, rid, phase='accepting')
     try:
         found = harvest.collect_answer(profile, rid, now=now())
-    except ValueError as error:  # an invalid answer (no harvest block, bad items): nothing was saved
+    except Exception as error:  # noqa: BLE001 - invalid, oversized or unexpected: never a silent loop
+        answer = saved_answer(profile, harvest, rid)
+        if answer is not None:  # it was saved before the failure: the acceptance stands
+            accepted_from(cfg, rid, answer)
+            return True
         record(cfg, rid, phase='journaled')
-        return not stop(cfg, f'the answer to request {rid} was refused: {error}')
+        return not stop(cfg, f'the answer to request {rid} was refused ({type(error).__name__}: {error})')
     if found['state'] != 'answered':  # changed between the two reads; nothing was accepted
         record(cfg, rid, phase='journaled')
         return True
-    item = ingested_from(cfg, rid, found['record'])
-    report('ingested', request_id=rid, items=item['items'], turn=item['turn'])
+    item = accepted_from(cfg, rid, found['record'])
+    report(item['phase'], request_id=rid, items=item['items'], turn=item['turn'])
     return True
 
 
 def readback(profile, harvest, rid, runner):
-    """Problems found reading an applied answer back from its destinations ([] when they agree)."""
+    """Problems reading an applied answer back from its destinations ([] only on positive
+    evidence for every item). A hold, an unavailable reader or a failed read is a problem, never
+    a success; content is compared, not existence."""
     answer = saved_answer(profile, harvest, rid)
-    left = sorted(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
-    problems = [f'item {i + 1} was not performed' for i in left]
+    done = set(answer.get('consolidated', []))
+    problems = []
     for index, item in enumerate(answer['items']):
-        if index in left:
+        if index not in done:
+            problems.append(f'item {index + 1} was not performed')
             continue
         effect = harvest.route(profile, answer, item, index)
-        if effect['action'] == 'add-text' and not harvest.committed_as_expected(effect, runner):
-            problems.append(f'item {index + 1}: the pool does not hold exactly this write')
-        elif effect['action'] in ('skill-proposal', 'context-proposal') and not Path(effect['file']).exists():
-            problems.append(f"item {index + 1}: {effect['file']} is missing")
+        action = effect['action']
+        try:
+            if action == 'add-text':
+                agrees = harvest.committed_as_expected(effect, runner)
+            elif action in ('skill-proposal', 'context-proposal'):
+                agrees = bool(effect.get('file')) and Path(effect['file']).read_text() == effect['body']
+            elif action == 'append-log':
+                agrees = effect['entry'] in Path(effect['log']).read_text()
+            else:
+                agrees, problems = False, problems + [f"item {index + 1} cannot be read back ({action}: "
+                                                      f"{effect.get('reason')})"]
+                continue
+        except Exception as error:  # noqa: BLE001 - a read that cannot run is a failure
+            problems.append(f'item {index + 1} cannot be read back ({type(error).__name__}: {error})')
+            continue
+        if not agrees:
+            problems.append(f'item {index + 1}: the destination does not hold exactly this write')
     return problems
 
 
@@ -458,21 +528,26 @@ def collect(cfg, profile, harvest, apply, runner=None):
     if stopped(cfg):
         return 'stopped'
     if not apply:
+        finish_if_done(cfg)  # an empty answer resolves the request without an apply
         return report('effects', apply=False, effects=summary(harvest.consolidate(profile, apply=False)))
     targets = [i['request_id'] for i in open_items(cfg) if i['phase'] in ('ingested', 'applying')]
     if not targets:
         return report('apply-held', reason='nothing ingested is waiting to be applied')
-    held = guard(cfg, 'apply')  # immediately before the effect
+    held = guard(cfg, 'apply')  # before the first effect; `before_effect` repeats it before each one
     if held:
         return report('apply-held', reason=held, requests=targets)
     for rid in targets:
         record(cfg, rid, phase='applying')
     try:
-        effects = harvest.consolidate(profile, apply=True, runner=runner)
+        effects = harvest.consolidate(profile, apply=True, runner=runner,
+                                      before_effect=lambda effect: guard(cfg, 'write'))
     except Exception as error:  # noqa: BLE001 - performing again is idempotent, after review
         stop(cfg, f'apply failed ({type(error).__name__}: {error}); the requests stay applying')
         return 'stopped'
     report('effects', apply=True, effects=summary(effects))
+    halted = [e for e in effects if e.get('halted')]
+    if halted:  # the writes already made stay checkpointed; the rest waits for an authorized run
+        return report('apply-held', reason=halted[0]['reason'], requests=targets)
     _, wake = wake_of(cfg)
     for rid in targets:
         problems = readback(profile, harvest, rid, runner)
@@ -510,9 +585,19 @@ def run(cfg, profile, harvest, a):
     elif a.action == 'collect':
         collect(cfg, profile, harvest, a.apply)
     else:
-        stop_path = sueno_watch.stop_file(cfg)
-        report('status', stopped=json.loads(stop_path.read_text()) if stop_path.exists() else None,
-               wake=wake_of(cfg)[1], items=[item for _, item in items(cfg)])
+        report('status', stopped=stop_marker(cfg), wake=wake_of(cfg)[1], items=[item for _, item in items(cfg)])
+
+
+def stop_marker(cfg):
+    """STOP's content, or None. A marker made by hand (`touch`, any text) is reported as present."""
+    path = sueno_watch.stop_file(cfg)
+    if not path.exists():
+        return None
+    try:
+        value = json.loads(path.read_text())
+    except ValueError:
+        value = None
+    return value if isinstance(value, dict) else dict(present=True, reason=None)
 
 
 if __name__ == '__main__':

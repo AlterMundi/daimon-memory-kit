@@ -714,6 +714,8 @@ def body_label(owner, harness):
 def plan(profile, *, now=None):
     """Tonight's plan and report: new-core Topics only, addressed from core data alone."""
     now = now or now_utc()
+    if profile['mode'] == 'live':
+        settle_accepted(profile)  # an accepted answer is never waited for again
     _, cursor_path, _, nights = state_paths(profile)
     cursors = load_cursors(cursor_path)['sessions']
     budget = profile['budget']
@@ -832,6 +834,8 @@ def parse_answer(raw):
             return []
         raise ValueError('answer has no <harvest> block')
     value = json.loads(match.group(1))
+    if not isinstance(value, dict):  # `<harvest>[]</harvest>` and other shapes are invalid, not a crash
+        raise ValueError('the harvest block must be a JSON object with an items list')
     items = value.get('items')
     if not isinstance(items, list) or len(items) > MAX_ITEMS:
         raise ValueError(f'harvest needs 0..{MAX_ITEMS} items')
@@ -918,18 +922,54 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
     target = answers / f'{request}.json'
     if target.exists():
         raise ValueError('answer already recorded')
+    # Two files, written in this order: the answer, then the cursor. An interruption between
+    # them is completed from the answer by `settle_accepted`, never by asking again.
     checkpoint(target, record)
-    if pending['through_turn'] > entry.get('through_turn', -1):
-        entry.update(through_turn=pending['through_turn'], through_at=pending['through_at'])
-    entry.update(last_request=request, last_answered_at=now.isoformat())
+    advance_cursor(entry, record)
+    checkpoint(cursor_path, state)
+    return record
+
+
+def advance_cursor(entry, answer):
+    """The cursor transition of an accepted answer, idempotent: the session's cursor moves to the
+    end of the answer's range (never back from newer progress) and the request stops being
+    pending or expired."""
+    request = answer['request_id']
+    if answer['through_turn'] > entry.get('through_turn', -1):
+        entry.update(through_turn=answer['through_turn'], through_at=answer['through_at'])
+    entry.update(last_request=request, last_answered_at=answer['answered_at'])
     if entry.get('pending_request', {}).get('request_id') == request:
         entry.pop('pending_request')
     # The matching expired record is resolved too (older states could hold both under one ID).
     entry['expired_requests'] = [old for old in entry.get('expired_requests', []) if old['request_id'] != request]
     if not entry['expired_requests']:
         entry.pop('expired_requests')
-    checkpoint(cursor_path, state)
-    return record
+
+
+def settle_accepted(profile):
+    """Complete the cursor transition of every saved answer whose request is still pending or
+    expired (an acceptance interrupted between its two writes). Returns the settled request IDs.
+    Evidence that does not agree (the answer names another session than the cursor holding its
+    request) raises ValueError: nothing is guessed."""
+    _, cursor_path, answers, _ = state_paths(profile)
+    if not answers.exists():
+        return []
+    state = load_cursors(cursor_path)
+    settled = []
+    for path in sorted(answers.glob('*.json')):
+        answer = json.loads(path.read_text())
+        found = find_request(state, answer.get('request_id'))
+        if found is None:
+            continue
+        key, entry, _ = found
+        if str(answer.get('session_id')) != str(key):
+            raise ValueError(f"answer {answer.get('request_id')} names session {answer.get('session_id')}, "
+                             f'but its request is held by session {key}')
+        advance_cursor(entry, answer)
+        settled.append(answer['request_id'])
+    if settled:
+        checkpoint(cursor_path, state)
+    return settled
 
 
 def expire(profile, request, *, now=None):
@@ -1300,7 +1340,11 @@ def proposal_body(item, provenance):
     return '\n'.join(lines) + '\n'
 
 
-def consolidate(profile, *, apply=False, runner=subprocess.run):
+def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None):
+    """Route every unconsolidated item; with apply (live), perform each and checkpoint it.
+    `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
+    run there: that effect and the rest are held (marked `halted`), and every effect already
+    performed stays checkpointed, so a later run resumes with exactly one write per item."""
     _, _, answers, _ = state_paths(profile)
     effects = []
     if not answers.exists():
@@ -1330,6 +1374,11 @@ def consolidate(profile, *, apply=False, runner=subprocess.run):
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
+                halted = before_effect(effect) if before_effect else None
+                if halted:
+                    effect.update(action='hold', reason=f'halted before the effect: {halted}', halted=True)
+                    effects.append(effect)
+                    return effects
                 try:
                     perform(effect, runner)
                 except DivergentRecord as e:
