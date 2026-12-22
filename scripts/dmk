@@ -12,12 +12,37 @@ if [ -z "${HMK_WORKSPACE_ROOT:-}" ]; then
 fi
 export HMK_WORKSPACE_ROOT
 
+# The pool is chosen once. A caller that already names one (a database, a
+# memory base or a vault) keeps all of it: the workspace .env then supplies
+# provider settings only, and none of its pool variables is used. A caller
+# that names none gets the workspace's pool from .env, as before.
+POOL_VARS="HMK_DB_PATH HERMES_DB_PATH HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE \
+HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE HMK_VAULT_DIR"
+CALLER_CHOSE=""
+for var in $POOL_VARS; do
+    if [ -n "${!var:-}" ]; then
+        printf -v "CALLER_$var" '%s' "${!var}"
+        CALLER_CHOSE=1
+    fi
+done
+
 # Load .env from workspace root if present
 if [ -f "$HMK_WORKSPACE_ROOT/.env" ]; then
     set -a
     # shellcheck disable=SC1091
     . "$HMK_WORKSPACE_ROOT/.env"
     set +a
+fi
+
+if [ -n "$CALLER_CHOSE" ]; then
+    for var in $POOL_VARS; do
+        saved="CALLER_$var"
+        if [ -n "${!saved+set}" ]; then
+            export "$var=${!saved}"
+        else
+            unset "$var"
+        fi
+    done
 fi
 
 # Absolutize any relative HMK_* paths against workspace root.

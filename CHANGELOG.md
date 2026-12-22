@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+- `scripts/dmk` (and its `hmk` alias) no longer lets the workspace `.env`
+  replace a pool its caller chose. A caller that names a database, a memory
+  base or a vault keeps all of it and none of the `.env`'s pool variables is
+  used; a caller that names none gets the workspace pool as before. Before
+  this, a write handed pool A's database could land in pool B. Covered with
+  two real pools and the real writer.
+
 - One selected runtime per host. `dmk_release.py select <tag>` points
   `runtime/current` at a verified installed tag and keeps the one it replaced
   as `runtime/previous`. `dmk_release.py selection`, which printed a systemd
