@@ -170,6 +170,30 @@ kind outside DMK's scope is still held and reported, never corrected). A lookup'
 envelope (outcome and one to eight request objects) is checked as a correction; each
 request is judged once, by its reader, and the model sees that reader's result.
 
+## Pause capture
+
+To stop capture while the rest of the worker keeps running, add this to the
+worker profile:
+
+    "capture_pause": {"reason": "<why>", "hand_over": "<who takes the input>"}
+
+Both fields must be non-empty text.
+
+- **When it takes effect:** the pause holds only between batches. A batch that has
+  already begun (its `batch-<n>.json` exists for the head) finishes first, and
+  the pause holds from the next run.
+- **What still runs:** organization, index, backup and sleep triage.
+- **What capture reports:** `state: idle`, `reason_code: capture_paused`, the
+  reason, the hand-over, and `unprocessed` (count, first and last observation id
+  still in the inbox). Nothing is removed from the inbox.
+- **No alert:** a paused run starts no capture cycle, so the head record is
+  untouched and `capture_stopped` never fires. Both daimon-alerts observers read
+  `idle` as healthy.
+- **Night report:** the session harvest's night report says
+  `Capture paused: <n> observations (<first>-<last>) not processed; they pass to
+  <hand_over>.`
+- **Resuming:** remove the field. Capture resumes from where it was.
+
 ## Codex terminal hook deadlines
 
 The selected Codex0.163.0 (source93e7cf5) hard-caps SessionEnd/Interrupt at3seconds,

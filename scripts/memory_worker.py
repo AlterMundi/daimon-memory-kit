@@ -113,10 +113,27 @@ def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
     return head
 
 
+def _paused(state_dir, inbox, capture_pause):
+    """The capture receipt for a paused capture, or None. A pause holds only between batches: a
+    batch that has begun finishes first. What stays unprocessed is said, and left in the inbox."""
+    if not capture_pause:
+        return None
+    index = read_state(Path(state_dir)/'index.json')
+    after = 0 if index is ABSENT else index['after']
+    if read_state(Path(state_dir)/f'batch-{_head_sequence(state_dir)}.json') is not ABSENT:
+        return None
+    with inbox.connect() as con:
+        count, first, last = con.execute('SELECT COUNT(*), MIN(id), MAX(id) FROM observations WHERE id>?',
+                                         (after,)).fetchone()
+    return dict(state='idle', reason_code='capture_paused', reason=capture_pause['reason'],
+                hand_over=capture_pause['hand_over'], unprocessed=dict(count=count, first=first, last=last))
+
+
 def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps=6,
         source_budget_bytes=64000, source_max_bytes=None, source_page_bytes=None,
         navigation_steps=4, retrieval='hybrid',
-        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None):
+        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None,
+        capture_pause=None):
     """Invoke finite phases under one launcher lock, preserving each phase journal.
 
     `organize()` must return idle/complete/pending/deferred and own resumable,
@@ -176,8 +193,9 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
         held=set()
         unreadable_now=None
         try:
+            paused=_paused(state_dir,inbox,capture_pause)  # paused: no cycle, so no stop and no alert
             prior=read_state(head_path)
-            head=_enter_head(state_dir,inbox,owner,prior,new_cycle=True)
+            head=None if paused else _enter_head(state_dir,inbox,owner,prior,new_cycle=True)
             Alerts(inbox).resolve('capture-head:'+owner+':unreadable')
         except StateUnreadable as error:
             # The head or the cursor cannot be read: capture stops in place, alerting at once, and no
@@ -187,6 +205,10 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             status['phases']['capture']=dict(state='pending',reason_code='state_unreadable')
             status['stopped']=_stop(memory,inbox,state_dir,None,'state_unreadable',None,notice_sender,owner,
                                     set_aside_command,unreadable=error.name)
+        else:
+            if paused:
+                held.add('capture')
+                status['phases']['capture']=paused
         # Stopped means no progress: the same head, and no consultation step saved since the start of
         # the previous cycle (a cut, an error or a cycle without new steps all count). A head
         # recorded before this count existed has no baseline: this cycle sets it.

@@ -11,6 +11,10 @@
   any processed batch used was 26); reaching it, even on a run's last step,
   alerts in the same cycle and offers `set-aside`. The three causes are corrections spent and the
   step limit (same cycle) and a cycle without new steps (start of the next, naming how it ended).
+- `capture_pause` (worker profile: `reason`, `hand_over`) pauses capture between batches while
+  organization, index, backup and triage keep running. A batch that has begun finishes first.
+  Capture reports `idle`/`capture_paused` with the unprocessed range and count, opens no cycle
+  and no alert, and the night report says what stays and to whom. Removing the field resumes.
 
 ## [3.20.0] — 2026-12-23
 

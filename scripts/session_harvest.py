@@ -1813,6 +1813,16 @@ def night_report(result, profile):
             lines += [f"- {name} in the capture worker state cannot be read now; what it holds is unknown"
                       for name in unknown]
             lines.append('')
+        try:  # a paused capture says what it leaves, and to whom
+            pause = read_state(Path(profile['capture_worker_state']) / 'worker-status.json')
+            pause = {} if pause is ABSENT else pause['phases'].get('capture', {})
+        except (StateUnreadable, KeyError, TypeError, AttributeError):
+            pause = {}
+        if pause.get('reason_code') == 'capture_paused':
+            left = pause['unprocessed']
+            lines += [f"Capture paused: {left['count']} observations"
+                      + (f" ({left['first']}-{left['last']})" if left['count'] else '')
+                      + f" not processed; they pass to {pause['hand_over']}. Reason: {pause['reason']}", '']
     notes_dir = Path(profile['state_dir']) / 'project-notes'
     topics = sorted(notes_dir.glob('*.md')) if notes_dir.exists() else []
     if topics:  # the `project` destination: each Topic keeps these in its own project record

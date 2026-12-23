@@ -48,8 +48,12 @@ def profile(path):
         "review",
         "budgets",
     }
-    if set(value) - (required | {"embedding_env_file", "snapshots", "sleep_triage"}) or not required <= set(value):
+    if set(value) - (required | {"embedding_env_file", "snapshots", "sleep_triage", "capture_pause"}) or not required <= set(value):
         raise ValueError("worker profile has missing or unsupported fields")
+    pause = value.get("capture_pause", {"reason": "-", "hand_over": "-"})
+    if type(pause) is not dict or set(pause) != {"reason", "hand_over"} or not all(
+            isinstance(pause[k], str) and 1 <= len(pause[k].strip()) <= 500 for k in pause):
+        raise ValueError("capture_pause needs exactly a reason and a hand_over (non-empty text)")
     if value["schema"] != "hmk.worker-profile/v1" or value["source_scope"] not in {
         "fictional",
         "human-authorized-selected-context",
@@ -239,6 +243,7 @@ def run(value, profile_path=None):
         # The exact operation an alert names to set a held batch aside (or withdraw a selection
         # again); the being can run it.
         set_aside_command=_operation("set-aside", profile_path),
+        capture_pause=value.get("capture_pause"),  # capture holds between batches; the rest runs
         **value["budgets"],
     )
     if 'routine_backup' in value.get('snapshots',{}):
