@@ -85,6 +85,21 @@ shelf that does not exist is a correction too.
 A valid JSON selection can still exhaust its ordinary corrections because a proposed
 title is refused by that rule; the head then stops visibly, and `set-aside` is its exit.
 
+## One start goes on while the batch advances
+
+A start of the worker (the daily timer) does not leave a batch that is advancing for the next
+day. When a run ends only because its consultation steps ran out (`navigation_steps`, 8 on
+CompAII) and it saved new steps or moved the head, the worker begins another run at once, in its
+own loop: no model waits or watches, the per-run budget stays the same, and the host's daily call
+cap is untouched. Anything else ends the start: the batch completes and nothing more is pending,
+a provider refusal (including the daily cap), a spent batch, an error, or a run that saved
+nothing. A start runs at most 8 times (one batch's whole step limit at 8 steps per run); the next
+start goes on. The runs of one start are one cycle: the head keeps the step count it had when
+the start began, so the next start compares against that. Ending the day at the cap after
+progress is therefore not a stop and raises nothing; a start the cap refused before any answer
+saved nothing, and the next start says so. The worker status says which run of the start it is
+(`run`).
+
 ## When capture stops
 
 A batch that does not move stays where it is; nothing is set aside by itself. Stopped means

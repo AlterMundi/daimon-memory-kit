@@ -113,10 +113,48 @@ def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
     return head
 
 
-def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps=6,
+# One start (the daily timer) goes on with the same batch while it advances: another run begins at
+# once, with the same per-run step budget, as long as the run before ended only because that budget
+# ran out and saved new consultation steps (or moved the head). A provider refusal, the host's daily
+# call cap, a spent batch or any other ending ends the start. At most this many runs per start:
+# one batch's whole step limit at 8 steps per run.
+MAX_RUNS_PER_START = 8
+
+
+def _position(state_dir):
+    """The head batch and the consultation steps it has saved; None when it cannot be read."""
+    try:
+        sequence = _head_sequence(state_dir)
+        return sequence, saved_steps(state_dir, sequence)
+    except StateUnreadable:
+        return None
+
+
+def run(memory, inbox, state_dir, proposer, context, **settings):
+    """One start of the worker: a cycle of runs over the phases (see run_once), continued at once
+    while capture advances. The runs after the first continue the same cycle: the head keeps the
+    step count it had when the start began, so the next start compares against that, and a run
+    that saves nothing because the daily cap refused it is not a stop when the start advanced."""
+    before = _position(state_dir)
+    result = run_once(memory, inbox, state_dir, proposer, context, **settings)
+    count = 1
+    while count < MAX_RUNS_PER_START:
+        capture = result['status']['phases'].get('capture', {})
+        after = _position(state_dir)
+        if (capture.get('reason_code') != 'navigation_budget_exhausted' or before is None or after is None
+                or after == before or (after[0] == before[0] and after[1] < before[1])):
+            break
+        before = after
+        result = run_once(memory, inbox, state_dir, proposer, context, _run=count + 1, **settings)
+        count += 1
+    return result
+
+
+def run_once(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps=6,
         source_budget_bytes=64000, source_max_bytes=None, source_page_bytes=None,
         navigation_steps=4, retrieval='hybrid',
-        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None):
+        capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None,
+        _run=1):
     """Invoke finite phases under one launcher lock, preserving each phase journal.
 
     `organize()` must return idle/complete/pending/deferred and own resumable,
@@ -164,7 +202,7 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             if not prior:
                 con.execute('INSERT INTO worker_owner VALUES(?)',(owner,))
         started=time.time_ns()
-        status=dict(schema=SCHEMA,owner=owner,state='running',observed=True,
+        status=dict(schema=SCHEMA,owner=owner,state='running',observed=True,run=_run,
                     started_ns=started,updated_ns=started,phase=None,steps=0,phases={},
                     observation='Last foreground receipt, not proof of current process liveness.')
         path=state_dir/'worker-status.json'
@@ -177,7 +215,8 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
         unreadable_now=None
         try:
             prior=read_state(head_path)
-            head=_enter_head(state_dir,inbox,owner,prior,new_cycle=True)
+            # A run that continues this start keeps the cycle: same count, same step baseline.
+            head=_enter_head(state_dir,inbox,owner,prior,new_cycle=_run==1)
             Alerts(inbox).resolve('capture-head:'+owner+':unreadable')
         except StateUnreadable as error:
             # The head or the cursor cannot be read: capture stops in place, alerting at once, and no
@@ -190,7 +229,9 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
         # Stopped means no progress: the same head, and no consultation step saved since the start of
         # the previous cycle (a cut, an error or a cycle without new steps all count). A head
         # recorded before this count existed has no baseline: this cycle sets it.
-        if (head and head['cycles']>=2 and type(prior.get('steps')) is int
+        if _run>1:
+            pass  # only the first run of a start compares against the previous start
+        elif (head and head['cycles']>=2 and type(prior.get('steps')) is int
                 and head['steps']<=prior['steps']):
             spent=prior['reason'] in SPENT
             status['stopped']=_stop(memory,inbox,state_dir,head,prior['reason'] if spent else 'no_new_steps',

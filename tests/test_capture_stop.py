@@ -891,8 +891,10 @@ def search(n):
 
 
 def runs(memory, inbox, state, propose, binding, **kw):
-    return worker(memory, inbox, state, propose, binding, max_steps=3, retrieval='lexical',
-                  set_aside_command=COMMAND, **dict(dict(navigation_steps=2), **kw))['status']
+    """One run: a start that is not continued (each call stands for one daily start)."""
+    from memory_worker import run_once
+    return run_once(memory, inbox, state, propose, binding, max_steps=3, retrieval='lexical',
+                    set_aside_command=COMMAND, **dict(dict(navigation_steps=2), **kw))['status']
 
 
 def healthy(calls):
@@ -1052,3 +1054,103 @@ def test_a_head_that_cannot_be_prepared_for_its_source_budget_alerts_at_the_next
     stopped = open_alerts(inbox)[0]['stopped']
     assert stopped['reason'] == 'no_new_steps' and stopped['ended'] == 'source_context_budget_exceeded'
     assert stopped['state'] == 'not_prepared' and stopped['operation'] is None and status['stopped'] == stopped
+
+
+# Direction ruling, proposal 2: while the batch advances, the worker starts another run at once,
+# keeping its per-run step budget and the host's daily call cap untouched.
+
+def start(memory, inbox, state, propose, binding, **kw):
+    """One daily start: runs continue at once while capture advances."""
+    return worker(memory, inbox, state, propose, binding, max_steps=3, retrieval='lexical',
+                  set_aside_command=COMMAND, **dict(dict(navigation_steps=2), **kw))['status']
+
+
+def capped(calls, allowed):
+    """The host's daily cap refuses the call after `allowed` calls today."""
+    from provider_status import ProviderProblem
+    inner = healthy(calls)
+    def propose(request, path):
+        if len(calls) >= allowed:
+            raise ProviderProblem('pool', 'selection', dict(code='rate_limited', limit='daily_cap'))
+        return inner(request, path)
+    return propose
+
+
+def test_a_three_run_batch_completes_in_one_start(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    status = start(memory, inbox, state, healthy(calls), binding)
+    assert status['phases']['capture']['state'] == 'complete' and status['run'] == 3
+    assert chapters(memory) == ['Jo'] and len(calls) == 6 and open_alerts(inbox) == []
+
+
+def test_a_start_ended_by_the_daily_cap_with_progress_is_not_a_stop(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    status = start(memory, inbox, state, capped(calls, 3), binding)   # two runs: 2 answers, then 1 and the cap
+    assert status['run'] == 2 and status['phases']['capture']['reason_code'] == 'rate_limited'
+    assert open_alerts(inbox) == [] and 'stopped' not in status
+    status = start(memory, inbox, state, healthy(calls), binding)     # next day: the start advanced, no stop
+    assert open_alerts(inbox) == [] and 'stopped' not in status
+    assert status['phases']['capture']['state'] == 'complete' and chapters(memory) == ['Jo']
+
+
+def test_a_start_refused_by_the_cap_before_any_answer_alerts_at_the_next_start(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    start(memory, inbox, state, capped(calls, 2), binding)     # run 1 saves 2; run 2 is refused at once
+    status = start(memory, inbox, state, capped(calls, 2), binding)   # began after progress: quiet; refused
+    assert open_alerts(inbox) == [] and status['run'] == 1
+    start(memory, inbox, state, capped(calls, 2), binding)     # nothing since the last start began
+    assert open_alerts(inbox)[0]['stopped']['reason'] == 'no_new_steps'
+
+
+def test_a_kill_between_two_runs_of_a_start_loses_nothing_and_does_not_alert(setup, monkeypatch):
+    import memory_worker
+    memory, inbox, state, _, binding, _, _ = setup
+    real, seen = memory_worker.run_once, []
+    def killed(*a, **k):
+        seen.append(k.get('_run', 1))
+        if len(seen) == 2:
+            raise KeyboardInterrupt()  # the process dies after run 1, before run 2 begins
+        return real(*a, **k)
+    monkeypatch.setattr(memory_worker, 'run_once', killed)
+    calls = []
+    with pytest.raises(KeyboardInterrupt):
+        start(memory, inbox, state, healthy(calls), binding)
+    monkeypatch.setattr(memory_worker, 'run_once', real)
+    assert len(calls) == 2
+    status = start(memory, inbox, state, healthy(calls), binding)
+    assert open_alerts(inbox) == [] and status['phases']['capture']['state'] == 'complete'
+    assert chapters(memory) == ['Jo'] and len(calls) == 6  # every answer used once
+
+
+def test_set_aside_between_starts_is_decided_in_one_run_without_a_model_call(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    start(memory, inbox, state, capped(calls, 3), binding)
+    assert set_aside(memory, inbox, state, 1, 'not worth it')['state'] == 'recorded'
+    status = start(memory, inbox, state, forbidden, binding)
+    assert status['run'] == 1 and chapters(memory) == [] and open_alerts(inbox) == []
+    assert status['set_aside'] == [dict(sequence=1, state='set_aside', reason='requested')]
+
+
+def test_the_step_limit_ends_the_start_and_alerts_in_it(setup, monkeypatch):
+    memory, inbox, state, _, binding, _, _ = setup
+    monkeypatch.setattr(selection_navigation, 'MAX_BATCH_STEPS', 5)
+    calls = []
+    status = start(memory, inbox, state, endless(calls), binding)
+    assert status['run'] == 3 and len(calls) == 5
+    assert open_alerts(inbox)[0]['stopped']['reason'] == 'step_limit_reached'
+
+
+def test_a_start_runs_at_most_eight_times_and_the_next_start_goes_on(setup, monkeypatch):
+    import memory_worker
+    memory, inbox, state, _, binding, _, _ = setup
+    monkeypatch.setattr(selection_navigation, 'MAX_NAVIGATION_INVOCATIONS', 1000)
+    monkeypatch.setattr(selection_navigation, 'MAX_COMPLETED_LOOKUP_ROUNDS', 1000)
+    calls = []
+    status = start(memory, inbox, state, endless(calls), binding)
+    assert memory_worker.MAX_RUNS_PER_START == 8 and status['run'] == 8 and len(calls) == 16
+    status = start(memory, inbox, state, endless(calls), binding)
+    assert open_alerts(inbox) == [] and len(calls) == 32
