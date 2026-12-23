@@ -72,7 +72,7 @@ def human_turn(gateway, at):
     with closing(sqlite3.connect(gateway)) as con:
         update = con.execute('SELECT COALESCE(MAX(update_id), 0) + 1 FROM incoming_updates').fetchone()[0]
         con.execute('INSERT INTO incoming_updates VALUES (?,?,?,?)', (update, at.isoformat(), 'done', json.dumps(
-            dict(message={'message_thread_id': 1, 'from': dict(id=HUMAN, is_bot=False)}))))
+            dict(message={'message_thread_id': 1, 'chat': dict(id=100), 'from': dict(id=HUMAN, is_bot=False)}))))
         con.commit()
 
 
@@ -698,3 +698,83 @@ def test_the_unit_templates_run_the_selected_release_and_never_a_separate_copy()
         assert '.local/share/dmk-harvest-sueno' not in text
         assert not any('--apply' in line for line in starts)  # the apply is a reviewed, manual step
     assert '[Install]' not in (units / 'dmk-harvest-sueno.service').read_text()  # only the watcher starts it
+
+
+# The night report states the real coverage: Topics with human turns against the Topics the harvest names.
+
+def turn_in(gateway, at, thread, title=None, chat=100, status='done'):
+    with closing(sqlite3.connect(gateway)) as con:
+        con.execute('CREATE TABLE IF NOT EXISTS sessions(chat_id INTEGER, thread_id INTEGER, session_title TEXT)')
+        update = con.execute('SELECT COALESCE(MAX(update_id), 0) + 1 FROM incoming_updates').fetchone()[0]
+        message = {'chat': dict(id=chat), 'from': dict(id=HUMAN, is_bot=False)} | (
+            {'message_thread_id': thread} if thread else {})
+        con.execute('INSERT INTO incoming_updates VALUES (?,?,?,?)', (update, at.isoformat(), status,
+                                                                       json.dumps(dict(message=message))))
+        if title is not None:
+            con.execute('INSERT INTO sessions VALUES (?,?,?)', (chat, thread or 0, title))
+        con.commit()
+
+
+def test_the_night_report_says_how_many_topics_with_turns_have_a_path_and_which(sueno):
+    s = sueno
+    turn_in(s.gateway, NOW - 4 * HOUR, 7, 'Garden')
+    turn_in(s.gateway, NOW - 5 * HOUR, 8)
+    turn_in(s.gateway, NOW - 6 * HOUR, None)  # the chat's General, outside any thread
+    turn_in(s.gateway, NOW - 4 * HOUR, 1)  # a second turn in a named Topic counts it once
+    turn_in(s.gateway, NOW - 30 * HOUR, 9, 'Yesterday')  # outside the window
+    assert s.wake() == 'woke (silence)'
+    s.sh('night')
+    [night] = sorted(harvest.state_paths(s.profile)[3].iterdir())
+    lines = (night / 'report.md').read_text().splitlines()
+    [line] = [x for x in lines if x.startswith('Coverage:')]
+    assert line.startswith('Coverage: 1 of 4 Topics with human turns in the last 24 h have an automatic memory '
+                           'path (covered: coreclaude); no path: Garden, General, thread 8. Read: ')
+    assert 'Yesterday' not in line and line.endswith('gateway.')
+    assert json.loads((night / 'plan.json').read_text())['coverage'] == line
+
+
+def test_coverage_that_cannot_be_read_is_said_and_never_holds_the_night(sueno):
+    s = sueno
+    cfg = sueno_watch.load(s.cfg)
+    os.unlink(s.gateway)
+    assert sueno_watch.topic_coverage(cfg, {'100:1': 'one'}) == \
+        'Coverage: unknown, a source could not be read (Unreadable).'
+
+
+def coverage_of(s, monkeypatch, core_events, covered):
+    """The line over the fixture's Gateway store plus synthetic core events (a watched entry's)."""
+    cfg = sueno_watch.load(s.cfg)
+    real = sueno_watch.human_turns
+    monkeypatch.setattr(sueno_watch, 'human_turns', lambda cfg, days: (
+        lambda found: (found[0] + [dict(at=at, source='core:daimon-alpha', id=f'o{i}', conversation=conversation)
+                                   for i, (at, conversation) in enumerate(core_events)], found[1], found[2]))(
+        real(cfg, days)))
+    return sueno_watch.topic_coverage(cfg, covered)
+
+
+def test_a_topic_is_its_chat_and_thread_and_a_relayed_general_counts_once(sueno, monkeypatch):
+    s = sueno  # the fixture's own turn: chat 100, thread 1
+    turn_in(s.gateway, NOW - 4 * HOUR, 7, 'Garden', chat=100)
+    turn_in(s.gateway, NOW - 4 * HOUR, 7, 'Orchard', chat=200)  # same thread number, another chat
+    turn_in(s.gateway, NOW - 5 * HOUR, None, 'Lobby', chat=100, status='journaled')  # General, relayed to a core
+    turn_in(s.gateway, NOW + 2 * HOUR, 9, 'Tomorrow', chat=100)  # after now: not counted
+    line = coverage_of(s, monkeypatch, [(NOW - 5 * HOUR, '100:0')], {'100:7': 'garden', '100:1': 'one'})
+    assert line.startswith('Coverage: 2 of 4 Topics with human turns in the last 24 h have an automatic memory '
+                           'path (covered: garden, one); no path: Lobby, Orchard. Read: ')
+    assert 'Tomorrow' not in line
+
+
+def test_a_core_topic_without_a_gateway_title_is_named_by_its_entry(sueno, monkeypatch):
+    line = coverage_of(sueno, monkeypatch, [(NOW - HOUR, '300:5')], {'100:1': 'one'})
+    assert '(covered: one); no path: alpha.' in line
+
+
+@pytest.mark.parametrize('title', [b'\xff\xfe'])
+def test_a_title_of_another_type_never_breaks_the_line_or_the_night(sueno, monkeypatch, title):
+    s = sueno
+    turn_in(s.gateway, NOW - 4 * HOUR, 8, title)
+    line = coverage_of(s, monkeypatch, [], {'100:1': 'one'})
+    assert line.startswith('Coverage: 1 of 2 ') and 'no path: thread 8' in line
+    monkeypatch.setattr(sueno_watch, 'topic_key', lambda *a: (_ for _ in ()).throw(TypeError('bad')))
+    assert sueno_watch.topic_coverage(sueno_watch.load(s.cfg), {}) == \
+        'Coverage: unknown, a source could not be read (TypeError).'

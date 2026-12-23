@@ -84,6 +84,27 @@ The owner's hand-run apply is guarded the same way. On a live profile,
 A halt performs nothing more and exits 4. The item stays unconsolidated, and
 running the command again once STOP is cleared writes it exactly once.
 
+## Coverage in the night report
+
+The night report has one line on coverage. It counts the Topics with a human turn
+in the last 24 hours and says how many of them have an automatic memory path,
+meaning the conversations the harvest profile names. It lists the covered ones
+by name and the rest by title. For example:
+
+    Coverage: 2 of 4 Topics with human turns in the last 24 h have an automatic memory path (covered: alpha, beta); no path: Garden, gamma. Read: core:daimon-alpha, ..., gateway.
+
+The line is derived only from the stores the watcher already reads: the watched
+core entries and the Gateway store. Each is opened read-only and closed as soon
+as it has been read. A reader that stays open delays the store's WAL checkpoint,
+so the reads are kept short; they are not free of effect. A Topic is its chat
+and thread, as the Gateway names it, and a message outside any thread is
+thread 0. So a conversation that the Gateway relays to a core counts once,
+including the chat's General. Turns after the current time are not counted, and
+neither are turns that no human started (for example, goal continuations). A
+title that is not text is ignored. If anything goes wrong while building the
+line, it says the coverage is unknown. The line is a statement only: it never
+holds the night or changes what is asked.
+
 ## Configuration
 
 `sueno.json` paths must all be absolute. Relative paths, `.`, `~`, `~user` and

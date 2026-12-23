@@ -185,7 +185,12 @@ def night(cfg, profile, harvest):
         carried = {record.get('destination') for record in mine.values()}
         for source in harvest.inventory_sources(scoped):
             source['entries'] = [e for e in source['entries'] if e.get('conversation') not in carried]
-        planned = harvest.plan(scoped, now=sueno_watch.now(), wake=wake['id'])
+        # The night report says the real coverage: every Topic the harvest names, against every
+        # Topic with human turns today (the whole profile, not this wake's scoped copy).
+        coverage = sueno_watch.topic_coverage(watch_cfg(cfg), {
+            spec['conversation']: name for _, spec, name in harvest.named_entries(profile)
+            if spec.get('conversation')})
+        planned = harvest.plan(scoped, now=sueno_watch.now(), wake=wake['id'], coverage=coverage)
         if len(planned['requests']) > 1:
             return stop(cfg, f"{len(planned['requests'])} requests planned; the canary carries one")
         mine = harvest.wake_requests(profile, wake['id'])

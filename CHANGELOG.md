@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- The Sueño night report states the real coverage in one line: how many of the Topics with
+  human turns in the last 24 hours have an automatic memory path (the conversations the harvest
+  names), which ones, and which have none. It is derived read-only from the watched core entries
+  and the Gateway store, and it never holds the night.
 - A capture batch is stopped only when it makes no progress: the consultation steps it has saved,
   compared at the start of each cycle with the start of the previous one. A healthy batch that
   needs several runs no longer raises `capture_stopped`. A batch has a total limit of 64 answered
