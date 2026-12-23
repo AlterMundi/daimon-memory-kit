@@ -15,7 +15,7 @@ from capturectl import digest
 from codex_coordinator import checkpoint
 from consolidationctl import reconciliation_plan
 from portable_producer import (process_once, maintain_index_once, head_operation, set_aside_view,
-                               read_state, StateUnreadable, ABSENT, HEAD)
+                               read_state, saved_steps, StateUnreadable, ABSENT, HEAD)
 from provider_status import ACTIONS, Alerts, ProviderProblem, stopped_notice
 from sqlite_snapshot import verified_snapshot
 from snapshot_store import SnapshotCapacityError
@@ -57,7 +57,8 @@ def _head_sequence(state_dir):
     return (0 if index is ABSENT else index['sequence']) + 1
 
 
-def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, owner, command, *, unreadable=None):
+def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, owner, command, *, unreadable=None,
+          ended=None):
     """Raise (or refresh) the stopped-capture alert for the head batch and keep it in the head record.
     `head` is None when the head itself cannot be read: the alert says which file, and no head
     record is written over the one that cannot be read."""
@@ -73,7 +74,8 @@ def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, own
                    since=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime((head['since_ns'] if head else time.time_ns()) / 1e9)),
                    cycles=head['cycles'] if head else 0, reason='state_unreadable' if unreadable else reason,
                    error_type=None if unreadable else error_type, state=state, operation=operation,
-                   **({'file': unreadable} if unreadable else {}))
+                   **({'file': unreadable} if unreadable else {}),
+                   **({'ended': ended} if ended and not unreadable else {}))
     alerts = Alerts(inbox)
     # A head that cannot be read has its own alert, withdrawn once the head reads again.
     alerts.report('capture-head:'+owner+(':unreadable' if head is None else ''), 'capture', CaptureStopped(stopped))
@@ -85,7 +87,11 @@ def _stop(memory, inbox, state_dir, head, reason, error_type, notice_sender, own
     return stopped
 
 
-AT_ONCE = ('corrections_exhausted', 'state_unreadable')
+# The causes of a stop: corrections spent or the batch's total step limit (alerted in the same
+# cycle; only a being gets it out), a cycle that saved no new consultation step (alerted at the
+# start of the next), and a state file that cannot be read (at once; unknown is not absent).
+SPENT = ('corrections_exhausted', 'step_limit_reached')
+AT_ONCE = SPENT + ('state_unreadable',)
 
 
 def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
@@ -98,8 +104,11 @@ def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
         return prior
     if prior is not ABSENT and not same:
         Alerts(inbox).resolve('capture-head:'+owner)
+    # The consultation steps the batch has saved as this cycle starts with it: the next cycle's
+    # start compares against this count (progress is durable state, never this process's memory).
     head = dict(sequence=sequence, cycles=prior['cycles']+1 if same else 1,
-                since_ns=prior['since_ns'] if same else time.time_ns(), waiting=True, reason='cycle_interrupted')
+                since_ns=prior['since_ns'] if same else time.time_ns(), waiting=True, reason='cycle_interrupted',
+                steps=saved_steps(state_dir, sequence))
     checkpoint(Path(state_dir)/HEAD, head)
     return head
 
@@ -178,9 +187,20 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             status['phases']['capture']=dict(state='pending',reason_code='state_unreadable')
             status['stopped']=_stop(memory,inbox,state_dir,None,'state_unreadable',None,notice_sender,owner,
                                     set_aside_command,unreadable=error.name)
-        if head and head['cycles']>=2:  # the second cycle with the same head, whatever the cause
-            status['stopped']=_stop(memory,inbox,state_dir,head,prior['reason'],
-                                    prior.get('error_type'),notice_sender,owner,set_aside_command)
+        # Stopped means no progress: the same head, and no consultation step saved since the start of
+        # the previous cycle (a cut, an error or a cycle without new steps all count). A head
+        # recorded before this count existed has no baseline: this cycle sets it.
+        if (head and head['cycles']>=2 and type(prior.get('steps')) is int
+                and head['steps']<=prior['steps']):
+            spent=prior['reason'] in SPENT
+            status['stopped']=_stop(memory,inbox,state_dir,head,prior['reason'] if spent else 'no_new_steps',
+                                    prior.get('error_type'),notice_sender,owner,set_aside_command,
+                                    ended=None if spent else prior['reason'])
+        elif head and head['cycles']>=2 and prior.get('stopped'):
+            if prior['stopped'].get('reason') in SPENT:
+                head['stopped']=prior['stopped']  # spent in the cycle that saved its last steps: stays
+            else:
+                Alerts(inbox).resolve('capture-head:'+owner)  # it advanced since the last cycle began
         outcomes=[]
         cursor=0
         while len(outcomes)<max_steps and len(held)<len(PHASES):
@@ -313,7 +333,7 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                     before=head.get('stopped') or {}
                     reason=before.get('reason') if before.get('reason') not in (None,'state_unreadable') else head['reason']
                     _stop(memory,inbox,state_dir,head,reason,None if unreadable_now else before.get('error_type',head.get('error_type')),
-                          None,owner,set_aside_command,unreadable=unreadable_now)
+                          None,owner,set_aside_command,unreadable=unreadable_now,ended=before.get('ended'))
         if head:
             checkpoint(head_path,head)
         if head is not None:

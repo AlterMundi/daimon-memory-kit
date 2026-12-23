@@ -75,6 +75,7 @@ def stopped_notice(stopped):
                 or not SAFE_SINCE.fullmatch(stopped.get('since') or '')
                 or (error_type is not None and not SAFE_TYPE.fullmatch(error_type))
                 or (file is not None and not SAFE_FILE.fullmatch(file)) or (file is None) != (state != 'unreadable')
+                or (stopped.get('ended') is not None and not SAFE_CODE.fullmatch(stopped['ended']))
                 or (operation is None) != (state != 'prepared')
                 or (operation is not None and not OPERATION.fullmatch(operation))):
             return None
@@ -85,8 +86,9 @@ def stopped_notice(stopped):
                    f"{file} cannot be read now (state_unreadable).")
         return summary, (f'Nothing is decided from it while it cannot be read: check {file} in the worker state '
                          'directory (disk, permissions, contents); the next cycle continues once it can be read.')
+    ended = stopped.get('ended')  # with no_new_steps: how the cycle that saved nothing ended
     summary = (f"Capture stopped since batch {sequence} ({stopped['since']}; {cycles} cycles; "
-               f"{reason}{', ' + error_type if error_type else ''}).")
+               f"{reason}{' after ' + ended if ended else ''}{', ' + error_type if error_type else ''}).")
     action = (f'Set it aside (its original is kept, nothing else is lost; it cannot be reconsidered with a '
               f'command today): {operation}' if operation else
               'The next cycle finishes it once its cause is fixed.' if state == 'decided' else

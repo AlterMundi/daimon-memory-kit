@@ -87,13 +87,31 @@ title is refused by that rule; the head then stops visibly, and `set-aside` is i
 
 ## When capture stops
 
-A batch that does not move stays where it is; nothing is set aside by itself. Each new head
-batch is recorded before it is worked on, at the start of a cycle and before every capture
-step within it, with how many cycles have started with it (`capture-head.json` in the state
-directory), so a cycle cut short during any batch is still counted. The operational alert
-`capture_stopped` goes out in the same cycle when a selection spends its corrections or a
-state file cannot be read, and at the start of the second cycle with the same head for any
-other cause (including a cycle that never finished). It carries the batch, since when, the
+A batch that does not move stays where it is; nothing is set aside by itself. Stopped means
+no progress, not "still the same batch": a healthy batch often needs several runs (CompAII's
+batches 133-154 took 2 to 4 runs of 8 consultation steps). Each new head batch is recorded
+before it is worked on, at the start of a cycle and before every capture step within it, with
+how many cycles have started with it and how many consultation steps the batch had saved when
+the cycle started (`capture-head.json` in the state directory). Progress is that durable
+count: a step counts once the selector's answer is saved, so a cut, an error or a cycle that
+saved nothing all count as no progress. The count belongs to the batch, not to one attempt: the
+navigations archived when a batch is reopened (a title conflict) and answers set aside when a
+deferred source resumes all count, each answer once by its identity, so the number only grows.
+Progress and the total limit read the same number, and the total is checked before the run's
+own step budget, so a batch that reaches it on a run's last step alerts in that cycle. The operational alert `capture_stopped` has three
+causes:
+
+- the selection spent its corrections (`corrections_exhausted`), in the same cycle;
+- the batch reached its total limit of 64 answered consultation steps (`step_limit_reached`),
+  in the same cycle. 64 is eight full runs, about 2.5 times the most any processed batch used
+  (13 to 26 steps, median about 20); reaching it means the selector consults without converging;
+- a cycle saved no new step (`no_new_steps`, with how that cycle ended), at the start of the
+  next one.
+
+A state file that cannot be read stops capture at once as well (unknown is not absent). A
+head recorded before the step count existed sets its baseline in the cycle that reads it. A
+stop for want of progress withdraws once the batch saves steps again; a spent batch (the first
+two causes) stays stopped until it is set aside. The alert carries the batch, since when, the
 cycles and a safe reason (a code and an exception class, never raw text), and names the
 operation that gets the head out of the state it stands in; the projection the receiving
 Alerts service reads carries the same batch, reason and operation in its summary and action.

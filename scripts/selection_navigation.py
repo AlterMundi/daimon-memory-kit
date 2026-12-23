@@ -130,6 +130,29 @@ MAX_COMPLETED_LOOKUP_ROUNDS = 32
 # invocations that dispatched navigation, the next request asks for a final
 # decision (or an explicit deferral naming the missing evidence).
 MAX_NAVIGATION_INVOCATIONS = 3
+# A batch's total answered consultation steps, across every run. Chosen from the processed
+# ledger: CompAII's batches 133-154 (8 steps per run) used 13 to 26 answered steps (median
+# about 20) over 2 to 4 runs. 64 is eight full runs, about 2.5 times the most any batch used:
+# reaching it means the selector consults without converging, never a slow healthy batch.
+MAX_BATCH_STEPS = 64
+STEP_LIMIT_REACHED = 'the batch reached its total limit of consultation steps'
+
+
+def batch_answers(job):
+    """The consultation answers batch `job` has saved, across every attempt: the archived
+    navigations of reopened attempts (prior_attempts), the current one, and answers set aside when
+    a deferred source is resumed. Each answer counts once, by its identity (its request and the
+    answer itself), so a reused answer is never counted twice. Archives are kept, so this durable
+    number only grows; progress and the total limit both read it."""
+    navigations = [a.get('navigation') or {} for a in job.get('prior_attempts', []) if isinstance(a, dict)]
+    navigations.append(job.get('navigation') or {})
+    seen = set()
+    for navigation in navigations:
+        steps = list(navigation.get('steps', []))
+        steps += [r for recovery in navigation.get('source_limit_recoveries', []) for r in recovery.get('responses', [])]
+        seen.update(digest([step.get('request'), step['proposal']]) for step in steps
+                    if isinstance(step, dict) and 'proposal' in step)
+    return len(seen)
 
 
 class SelectionContextTooLarge(ValueError):
@@ -268,6 +291,12 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
         if state.get('halted_reason'):
             return None, dispatched
         if not state['steps'] or any(k in state['steps'][-1] for k in ('results','feedback')):
+            # The batch's total first: when it falls on the same step as this run's budget, the
+            # batch is spent now and alerts in this cycle, not after the next one.
+            if batch_answers(job) >= MAX_BATCH_STEPS:
+                state['halted_reason'] = STEP_LIMIT_REACHED  # alerts in this cycle; set-aside gets it out
+                checkpoint(job_path, job)
+                return None, dispatched
             if dispatched >= steps:
                 return None, dispatched
             if not counted:
