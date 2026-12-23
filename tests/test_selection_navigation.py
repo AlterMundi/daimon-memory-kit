@@ -204,33 +204,6 @@ def test_invalid_selection_cannot_restart_its_correction_budget_each_invocation(
     assert len(calls)==3 and not (state/'index.json').exists()
 
 
-def test_explicit_pre_stage_upgrade_reuses_saved_lookup_and_invalid_proposal(setup):
-    from portable_producer import reprepare_pending
-    memory,inbox,state,valid,binding,calls,_=setup
-    def invalid(request,directory):
-        result=valid(request,directory)
-        result['selection']['records'][0]['memory']='unsupported'
-        return result
-    process_once(memory,inbox,state,invalid,binding,navigation_steps=1,retrieval='lexical')
-    path=state/'batch-1.json'
-    job=json.loads(path.read_text())
-    # An earlier producer saved the final proposal and stopped before feedback.
-    job['navigation']['steps'][-1].pop('feedback')
-    job['proposal']=job['navigation']['steps'][-1]['proposal']
-    job['code_hash']='earlier-implementation'
-    path.write_text(json.dumps(job))
-    with pytest.raises(ValueError,match='code/binding changed'):
-        process_once(memory,inbox,state,valid,binding,retrieval='lexical')
-    receipt=reprepare_pending(memory,inbox,state,'Adopt structural feedback',preserve_navigation=True)
-    archived=json.loads(__import__('pathlib').Path(receipt['preserved_job']).read_text())
-    assert archived['proposal']==job['proposal']
-    def repair(request,directory):
-        assert 'unsupported fields: memory' in json.loads(request['messages'][-1]['content'])['selection_error']
-        return valid(request,directory)
-    assert process_once(memory,inbox,state,repair,binding,retrieval='lexical')['state']=='complete'
-    assert len(calls)==2
-
-
 @pytest.mark.parametrize('crash_point',['before_stage','after_canon_commit'])
 def test_revision_conflict_reconciles_same_event_and_preserves_attempts(setup, crash_point):
     memory,inbox,state,_,binding,_,_=setup
@@ -295,88 +268,6 @@ def test_large_lookup_journal_uses_complete_source_and_canonical_evidence(monkey
     assert payload['sources'] == inputs['sources']
     assert payload['current_canon'] == [original]
     assert step['results'][0]['raw'] == 'x' * 30_000
-
-
-def test_reprepare_only_rejected_step_and_keep_its_exact_request(setup):
-    from pathlib import Path
-    from capturectl import digest
-    from portable_producer import reprepare_pending
-
-    memory,inbox,state,valid,binding,_,_=setup
-
-    def refuse(request, work):
-        wire_request = dict(request, phase='capture')
-        key = digest(wire_request)
-        for dirname, payload in (
-            ('requests', wire_request),
-            ('dispatches', dict(request_sha256=key, state='failed', provider_reservation=True,
-                 native_failure=dict(code='admission_refused', stage='bounded_turn_start', rpc_code=-32602))),
-        ):
-            (work/dirname).mkdir(exist_ok=True)
-            (work/dirname/(key+'.json')).write_text(json.dumps(payload))
-        raise ValueError('simulated native refusal')
-
-    with pytest.raises(ValueError,match='simulated native refusal'):
-        process_once(memory,inbox,state,refuse,binding,retrieval='lexical')
-    path = state/'batch-1.json'
-    original = json.loads(path.read_text())
-    request_path, = state.glob('batch-1-dispatch-*/navigation-1/requests/*.json')
-    arguments = dict(preserve_navigation=True, refused_navigation_request=request_path)
-    with pytest.raises(ValueError,match='before any provider reservation'):
-        reprepare_pending(memory,inbox,state,'Shorten verified refusal',**arguments)
-    assert json.loads(path.read_text()) == original
-
-    receipt_path = request_path.parent.parent/'dispatches'/request_path.name
-    failed = json.loads(receipt_path.read_text())
-    failed.pop('provider_reservation')
-    receipt_path.write_text(json.dumps(failed))
-    result = reprepare_pending(memory,inbox,state,'Shorten verified refusal',**arguments)
-    assert json.loads(Path(result['preserved_job']).read_text()) == original
-    assert json.loads(receipt_path.read_text()) == failed
-    assert json.loads(path.read_text())['inputs'] == original['inputs']
-    assert process_once(memory,inbox,state,valid,binding,retrieval='lexical')['state']=='complete'
-
-
-def test_reprepare_local_native_renderer_refusal_with_no_attempt(setup):
-    from pathlib import Path
-    from capturectl import digest
-    from portable_capture import block_schema
-    from portable_producer import reprepare_pending
-
-    memory, inbox, state, valid, binding, _, _ = setup
-
-    def stop(request, work):
-        raise ValueError('stop before locally preparing invalid render')
-
-    with pytest.raises(ValueError, match='stop before'):
-        process_once(memory, inbox, state, stop, binding, retrieval='lexical')
-    path = state/'batch-1.json'
-    job = json.loads(path.read_text())
-    step = job['navigation']['steps'][0]
-    step['request']['response_schema'] = block_schema()
-    work, = state.glob('batch-1-dispatch-*/navigation-1')
-    requests = work/'requests'
-    requests.mkdir()
-
-    def save_fixture():
-        path.write_text(json.dumps(job))
-        request = dict(step['request'], format='hmk-fictional-bounded-memory-operation/v1')
-        file = requests/(digest(request)+'.json')
-        file.write_text(json.dumps(request))
-        return file
-
-    args = dict(preserve_navigation=True, refused_navigation_request=save_fixture())
-    with pytest.raises(ValueError, match='absent receipt alone'):
-        reprepare_pending(memory, inbox, state, 'Verify local renderer refusal', **args)
-
-    step['request']['messages'].append(dict(role='user', content='Consecutive user turn'))
-    args['refused_navigation_request'] = save_fixture()
-    result = reprepare_pending(memory, inbox, state, 'Verify local renderer refusal', **args)
-    assert json.loads(Path(result['preserved_job']).read_text()) == job
-    assert args['refused_navigation_request'].exists()
-    new = json.loads(path.read_text())['navigation']['steps'][0]['request']
-    assert [message['role'] for message in new['messages']] == ['system', 'user']
-    assert process_once(memory, inbox, state, valid, binding, retrieval='lexical')['state'] == 'complete'
 
 
 def test_alternating_previously_seen_lookups_finish_with_existing_source_evidence():

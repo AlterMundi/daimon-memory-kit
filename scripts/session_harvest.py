@@ -180,6 +180,8 @@ def profile_path_inputs(profile):
                 yield 'profile inventory[].entries[].entry', spec.get('entry')
                 for root in roots(spec.get('transcript_roots')):
                     yield 'profile inventory[].entries[].transcript_roots[]', root
+    if profile.get('capture_worker_state') is not None:
+        yield 'profile capture_worker_state', profile['capture_worker_state']
     if (profile.get('quota') or {}).get('status_file') is not None:
         yield 'profile quota.status_file', profile['quota']['status_file']
     routing = profile.get('routing') or {}
@@ -887,7 +889,7 @@ def parse_answer(raw):
             entry['secret_withheld'] = True
         given = item.get('title')
         title = ' '.join(scrub(given)[0].split()) if isinstance(given, str) else ''
-        if not title or dmk_scope.technical_hold('title', title):  # a technical title never stands
+        if dmk_scope.title_hold(title):  # the shared title rule; a title that cannot stand is derived
             title = derived_title(entry['text'])
         entry['title'] = short(title, 2 * TITLE_CHARS)
         clean.append(entry)
@@ -1784,6 +1786,29 @@ def night_report(result, profile):
                                        for name, s in result['sources'].items()] + ['']
     if result.get('notes'):
         lines += ['## Notes', ''] + [f'- {note}' for note in result['notes']] + ['']
+    if profile.get('capture_worker_state'):  # what the capture worker could not learn, and why
+        from portable_producer import ABSENT, HEAD, StateUnreadable, read_state, set_aside_view
+        from provider_status import stopped_notice
+        unknown = []  # unknown is not absent: a file that cannot be read is said, never left out
+        try:
+            head = read_state(Path(profile['capture_worker_state']) / HEAD)
+            stopped = None if head is ABSENT else head.get('stopped')
+        except StateUnreadable as error:
+            stopped, unknown = None, unknown + [error.name]
+        try:
+            batches = set_aside_view(profile['capture_worker_state'])
+        except StateUnreadable as error:
+            batches, unknown = [], unknown + [error.name]
+        if stopped or batches or unknown:
+            lines += ['## Could not be learned', '']
+            notice = stopped_notice(stopped) if stopped else None
+            if notice:  # the same record and wording as the alert and the worker status
+                lines.append(f"- {notice[0]} {notice[1]}")
+            lines += [f"- batch {b['sequence']}: set aside on request (its original, fingerprints and reason are "
+                      "kept; it cannot be reconsidered with a command today)" for b in batches]
+            lines += [f"- {name} in the capture worker state cannot be read now; what it holds is unknown"
+                      for name in unknown]
+            lines.append('')
     notes_dir = Path(profile['state_dir']) / 'project-notes'
     topics = sorted(notes_dir.glob('*.md')) if notes_dir.exists() else []
     if topics:  # the `project` destination: each Topic keeps these in its own project record

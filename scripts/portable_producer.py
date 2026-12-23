@@ -7,12 +7,11 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
 from pathlib import Path
 import time
 
-from capturectl import CaptureLedger, CanonicalTitleConflict, title_conflicts, digest, wire
-from codex_coordinator import checkpoint, sync_directory
+from capturectl import CaptureLedger, CanonicalTitleConflict, CanonicalEvidenceConflict, title_conflicts, digest, wire
+from codex_coordinator import checkpoint
 import codex_projection as artifacts
 import portable_capture as selection
 import selection_navigation
@@ -20,6 +19,8 @@ import source_windows
 import source_pages
 from provider_status import Alerts, ProviderProblem, classify, embedding_service_operation
 import snapshot_store
+from state_files import (ABSENT, HEAD, REGISTRY, StateUnreadable, capture_cursor, read_state,  # noqa: F401
+                         _count, set_aside_selection)
 
 SCHEMA = 'hmk.portable-producer/v1'
 # The predecessor uses the same frozen inputs, source IDs, decision validation,
@@ -86,7 +87,8 @@ def _refresh_changed_context(memory, job, job_path):
             return
         row = con.execute('SELECT state,reason,payload_json,decision_hash FROM capture_events WHERE stream_id=? AND sequence=?',
             ('portable:'+digest(job['owner']),job['sequence'])).fetchone()
-    if row is None or row['state'] != 'failed' or row['reason'] not in {'CanonicalContextChanged', 'CanonicalTitleConflict'}:
+    if row is None or row['state'] != 'failed' or row['reason'] not in {
+            'CanonicalContextChanged', 'CanonicalTitleConflict', 'CanonicalEvidenceConflict'}:
         return
     if 'proposal' not in job:
         return  # Already reopened; do not discard the new attempt on each call.
@@ -95,7 +97,7 @@ def _refresh_changed_context(memory, job, job_path):
     event = json.loads(row['payload_json'])
     if event['content'] != wire(job['inputs']) or event['event_id'] != 'portable-batch:'+job['input_hash']:
         raise ValueError('failed source event does not match frozen producer input')
-    if row['reason'] == 'CanonicalTitleConflict':
+    if row['reason'] in {'CanonicalTitleConflict', 'CanonicalEvidenceConflict'}:
         if job.get('title_reconciliations', 0) >= 2:
             raise ValueError('title reconciliation remains pending after two attempts; inspect retained work')
         with memory.connect() as con:
@@ -113,36 +115,32 @@ def _refresh_changed_context(memory, job, job_path):
     checkpoint(job_path,job)
 
 
+def _event_key(job):
+    return digest(['portable:'+digest(job['owner']), 'portable-batch:'+digest(job['inputs']),
+                   digest(job['inputs']['revisions'])])
+
+
+def _ledger_row(memory, key):
+    with memory.connect() as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='capture_events'").fetchone():
+            return None
+        return con.execute('SELECT state,decision_hash FROM capture_events WHERE event_key=?', (key,)).fetchone()
+
+
+def _committed(memory, job):
+    """The ledger already committed this job's retained decision."""
+    if not job.get('decision') or job.get('decision_for') != digest(job.get('proposal')):
+        return False
+    row = _ledger_row(memory, _event_key(job))
+    return bool(row) and row['state'] in ('applied', 'omitted') and row['decision_hash'] == digest(job['decision'])
+
+
 def bounded_window(groups, progress, target, ceiling):
     window = source_windows.select(groups, progress, target)
     required = window['minimum_required_bytes']
     if required is not None and required <= ceiling:
         return source_windows.select(groups, progress, required), required
     return window, target
-
-
-def _count(value):
-    return type(value) is int and value >= 0
-
-
-def capture_cursor(index):
-    """index.json as process_once consumes it; ValueError, naming no content, if malformed.
-
-    The version check (version_switch) uses this same function, so the two cannot drift. A
-    partial source window (after behind sequence, window_* fields) is valid.
-    """
-    paging = index.get('window_paging') if isinstance(index, dict) else None
-    if not (isinstance(index, dict) and isinstance(index.get('owner'), dict)
-            and _count(index.get('after')) and _count(index.get('sequence'))
-            and isinstance(index.get('source_revisions'), dict)
-            and all(_count(v) for v in index['source_revisions'].values())
-            and isinstance(index.get('window_group', ''), str)
-            and isinstance(index.get('window_progress', {}), dict)
-            and all(_count(v) for v in index.get('window_progress', {}).values())
-            and (paging is None or (isinstance(paging, dict) and paging.get('schema') == source_pages.SCHEMA
-                                    and _count(paging.get('page_bytes'))))):
-        raise ValueError('capture cursor is malformed')
-    return index
 
 
 def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
@@ -190,23 +188,29 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if stored is None:
                 con.execute('INSERT INTO producer_owner VALUES(?)', (wire(owner),))
         index_path = state_dir/'index.json'
-        index = capture_cursor(json.loads(index_path.read_text()) if index_path.exists() else {
-            'owner':owner,'after':0,'sequence':0,'source_revisions':{}})
+        index = read_state(index_path)
+        if index is ABSENT:
+            index = {'owner':owner,'after':0,'sequence':0,'source_revisions':{}}
         if index['owner'] != owner:
             raise ValueError('producer index binding differs')
         sequence = index['sequence']+1
         job_path = state_dir/f'batch-{sequence}.json'
         code_hash = _code_hash()
-        if job_path.exists():
-            job = json.loads(job_path.read_text())
-            if job['owner'] != owner or not compatible_code_hash(job['code_hash'], current=code_hash):
-                raise ValueError('pending producer code/binding changed; preserve and reconcile explicitly')
+        job = read_state(job_path)
+        if job is not ABSENT:
+            if job['owner'] != owner:
+                raise ValueError('pending producer binding changed; preserve and reconcile explicitly')
+            if 'set_aside' not in job and not compatible_code_hash(job['code_hash'], current=code_hash):
+                # Never resumed by this version: finished by the one that began it, or set aside
+                # (which reads nothing of the old selection).
+                raise ValueError(f'batch {sequence} was begun by another version; finish it with that '
+                                 'version or set it aside with memory_runtime.py set-aside')
             if digest(job['inputs']) != job['input_hash']:
                 raise ValueError('producer inputs changed')
         else:
             group_path = state_dir/f"source-group-after-{index['after']}.json"
-            if group_path.exists():
-                saved = json.loads(group_path.read_text())
+            saved = read_state(group_path)
+            if saved is not ABSENT:
                 group = saved['group']
                 if (saved['hash'] != digest(group) or group['owner'] != owner
                         or group['after'] != index['after']
@@ -271,7 +275,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 if prompt and not any(prompt == s['content'] for s in sources):
                     return {'state':'deferred','reason':'prompt not yet in captured transcript',
                             'processed_through':index['after'],'proposer_invoked':False}
-            if not group_path.exists():
+            if saved is ABSENT:
                 checkpoint(group_path,dict(group=group,hash=digest(group)))
             progress = index.get('window_progress', {})
             paging = index.get('window_paging')
@@ -313,14 +317,31 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                        retrieval=retrieval, created_ns=time.time_ns(), state='prepared')
             checkpoint(job_path,job)
         inputs = job['inputs']
-        if job['retrieval'] != retrieval:
+        aside = 'set_aside' in job
+        if aside:
+            set_aside_entries(state_dir)  # its registry must read before anything is decided
+        if aside and job.get('proposal', {}).get('set_aside') != 'requested':
+            # Set aside on request (memory_runtime.py set-aside) from whatever state the batch was
+            # retained in: its answer is replaced by an omitted one; nothing of it is read.
+            job['proposal'] = dict(selection=set_aside_selection(sequence),
+                                   set_aside='requested', dispatch=dict(model_calls=0))
+            for key in ('decision', 'decision_for', 'decision_hash'):
+                job.pop(key, None)
+            job['state'] = 'proposed'
+            checkpoint(job_path, job)
+        # A decision the ledger already committed is finished without its sources: the write
+        # was verified when it happened, so a source that cannot be restored now cannot hold it.
+        committed = _committed(memory, job)
+        settled = aside or committed
+        if not settled and job['retrieval'] != retrieval:
             raise ValueError('pending retrieval configuration changed; reconcile explicitly')
-        _refresh_changed_context(memory,job,job_path)
+        if not settled:
+            _refresh_changed_context(memory,job,job_path)
         # Each resume verifies the original dependency chain; metadata IDs alone
         # never prove that the source bytes needed by this job survived.
         originals, source_groups = {}, {}
         paging = inputs.get('source_window', {}).get('paging')
-        for source, revision in inputs['revisions'].items():
+        for source, revision in ({} if settled else inputs['revisions']).items():
             data = inbox.restore(revision['revision'])
             if artifacts.sha(data) != revision['sha256']:
                 raise ValueError('prepared source differs from retained bytes')
@@ -329,14 +350,14 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             source_groups[source] = selection.block_sources(
                 selection.codex_sources(data, source=source), binding['source_instance'],
                 compact_tool_media=inputs.get('source_window', {}).get('compact_tool_media', False))
-        if paging is not None:
+        if paging is not None and not settled:
             if paging.get('schema') != source_pages.SCHEMA:
                 raise ValueError('unknown retained paging schema')
             source_groups, _ = source_pages.expand(source_groups, inputs['revisions'], paging['page_bytes'])
         proposer_invoked = False
         if snapshot_policy is not None:
             snapshot_store.Store(memory,state_dir,snapshot_policy,owner).preflight(f'batch-{sequence}-before.sqlite')
-        if paging is not None:
+        if paging is not None and not settled:
             selection_navigation.resume_deferred_source(job, job_path, source_max_bytes)
         if 'proposal' not in job:
             if any(s['status']=='new' for s in inputs['sources']):
@@ -361,7 +382,9 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 proposer_invoked = bool(dispatches)
                 if proposal is None:
                     pending = job['navigation'].get('source_budget_pending',{})
-                    return {'state':'pending','reason':pending.get('reason') or job['navigation'].get('halted_reason','navigation invocation budget reached'),
+                    halted = job['navigation'].get('halted_reason')
+                    return {'state':'pending','reason':pending.get('reason') or halted or 'navigation invocation budget reached',
+                        **({'reason_code':'corrections_exhausted'} if halted and not pending else {}),
                         'processed_through':index['after'],'proposer_invoked':proposer_invoked,
                         'minimum_required_bytes':pending.get('minimum_required_bytes'),
                         'source_max_bytes':source_max_bytes,
@@ -374,6 +397,13 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             job['state'] = 'proposed'
             checkpoint(job_path,job)
         canon = job.get('navigation',{}).get('canon',[])
+        if aside and not (job['proposal'].get('set_aside') == 'requested'
+                          and job['proposal']['selection'] == set_aside_selection(sequence)):
+            # The single place a decision is made for the writer: a batch with a confirmed set-aside
+            # mark is only ever decided as omitted, exactly. Anything else contradicts its mark:
+            # nothing is written, the cursor stays, and the worker stops here with an alert naming
+            # the batch file (state_unreadable). The reader's coherence check is a second line.
+            raise StateUnreadable(job_path.name)
         # The retained record is the authority: the decision persisted before its first commit
         # attempt (bound to the proposal it was made from) is applied as it is, never rebuilt
         # from today's code, so the ledger finds the same decision identity after any
@@ -382,6 +412,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         decision = retained or selection.selected_decision(job['proposal']['selection'],
             selection_navigation.effective_sources(job), canon,
             reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
+        if aside and not (decision['outcome'] == 'omitted' and decision['records'] == [] and decision['links'] == []):
+            raise StateUnreadable(job_path.name)  # see above: a marked batch is only decided as omitted
         if decision['outcome'] == 'deferred':
             result = {'state':'deferred','reason':decision['reason'],
                       'processed_through':index['after'],'proposer_invoked':proposer_invoked}
@@ -389,31 +421,37 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             if needed is not None:
                 result.update(minimum_required_bytes=needed, source_max_bytes=source_max_bytes)
             return result
-        if paging is not None:
-            source_blocks = selection_navigation.effective_sources(job)
-            source_pages.validate_citations(job['proposal']['selection'], source_blocks)
-            originals['source-evidence.json'] = wire(dict(
-                schema=source_pages.SCHEMA, revisions=inputs['revisions'],
-                excerpts=source_blocks,
-            )).encode()
-        originals.update({'request.json':wire(job['request']).encode(),
-                          'navigation.json':wire(job.get('navigation',{})).encode(),
-                          'prior-attempts.json':wire(job.get('prior_attempts',[])).encode(),
-                          'proposal.json':wire(job['proposal']).encode(),
-                          'capture.json':wire(inputs['observations']).encode(),
-                          'producer.json':wire({'schema':SCHEMA,'owner':owner,
-                            'code_hash':job['code_hash'],'input_hash':job['input_hash']}).encode()})
-        bundle = artifacts.learning_bundle(originals,source_instance=binding['source_instance'],
-            subject=binding['subject'],source_event_id='portable-batch:'+job['input_hash'])
-        for record in decision['records']:
-            record['metadata']['evidence'] = ['artifact:sha256:'+bundle['artifact_id']]
+        if committed:  # the artifact went in with the committed write
+            bundle_id = job.get('bundle_id') or next((e.split(':')[-1] for r in decision['records']
+                for e in r.get('metadata', {}).get('evidence', []) if e.startswith('artifact:sha256:')), None)
+        else:
+            if paging is not None:
+                source_blocks = selection_navigation.effective_sources(job)
+                source_pages.validate_citations(job['proposal']['selection'], source_blocks)
+                originals['source-evidence.json'] = wire(dict(
+                    schema=source_pages.SCHEMA, revisions=inputs['revisions'],
+                    excerpts=source_blocks,
+                )).encode()
+            originals.update({'request.json':wire(job['request']).encode(),
+                              'navigation.json':wire(job.get('navigation',{})).encode(),
+                              'prior-attempts.json':wire(job.get('prior_attempts',[])).encode(),
+                              'proposal.json':wire(job['proposal']).encode(),
+                              'capture.json':wire(inputs['observations']).encode(),
+                              'producer.json':wire({'schema':SCHEMA,'owner':owner,
+                                'code_hash':job['code_hash'],'input_hash':job['input_hash']}).encode()})
+            bundle = artifacts.learning_bundle(originals,source_instance=binding['source_instance'],
+                subject=binding['subject'],source_event_id='portable-batch:'+job['input_hash'])
+            for record in decision['records']:
+                record['metadata']['evidence'] = ['artifact:sha256:'+bundle['artifact_id']]
+            bundle_id = bundle['artifact_id']
         snapshot_store.ensure(memory,state_dir,f'batch-{sequence}-before.sqlite',snapshot_policy,owner)
         ledger = CaptureLedger(memory)
         event = dict(stream_id='portable:'+digest(owner),sequence=sequence,
             event_id='portable-batch:'+job['input_hash'],source_version=digest(inputs['revisions']),
             content=wire(inputs),metadata=dict(mode='reported',source_instance=binding['source_instance'],
                 subject=binding['subject']))
-        job.update(decision=decision,decision_for=digest(job['proposal']),decision_hash=digest(decision))
+        job.update(decision=decision,decision_for=digest(job['proposal']),decision_hash=digest(decision),
+                   bundle_id=bundle_id)
         checkpoint(job_path,job)
         if _fault:
             _fault('before_stage')
@@ -438,17 +476,20 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         try:
             receipt = ledger.assess(staged['event_key'],decision,_validator=preserve,_source_excerpts=True)
         except (CanonicalContextChanged, CanonicalTitleConflict) as error:
-            return {'state':'pending','reason':('canonical title conflict; reconcile current original' if isinstance(error, CanonicalTitleConflict)
+            return {'state':'pending','reason':('identical evidence; revise the current record' if isinstance(error, CanonicalEvidenceConflict)
+                else 'canonical title conflict; reconcile current original' if isinstance(error, CanonicalTitleConflict)
                 else 'canonical context changed; next invocation refreshes evidence'),
                 'processed_through':index['after'],'proposer_invoked':proposer_invoked,
                 'event_key':staged['event_key']}
-        if decision['outcome'] == 'applied' and artifacts.load_learning(memory,bundle['artifact_id']) != originals:
+        if decision['outcome'] == 'applied' and not committed and artifacts.load_learning(memory,bundle_id) != originals:
             raise ValueError('selected artifact did not survive intake')
         if _fault:
             _fault('after_canon_commit')
-        artifact_id = bundle['artifact_id'] if decision['outcome'] == 'applied' else None
+        artifact_id = bundle_id if decision['outcome'] == 'applied' else None
         job.update(state='complete',decision=decision,receipt=receipt,artifact_id=artifact_id)
         checkpoint(job_path,job)
+        if aside:
+            record_set_aside(state_dir, job)
         window = inputs.get('source_window')
         if window is None or window['complete']:
             index['after'] = max(r['id'] for r in inputs['observations'])
@@ -468,8 +509,106 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                 'proposer_invoked':proposer_invoked,'artifact_id':artifact_id,
                 # Records outside DMK's scope: reported in the receipt (`held`), never written.
                 'held_from_dmk':len([h for h in receipt.get('held',[]) if not h.get('reported_before')]),
+                **({'set_aside':'requested'} if aside else {}),
                 'source_group_complete':window is None or window['complete'],
                 'source_progress':window['progress'] if window else None}
+
+
+def set_aside_entries(state_dir):
+    """The batches set aside on request (`set-aside.json`), oldest first. Each keeps what a later
+    command to reconsider it would need, never a copy of it: the archived job and its source event,
+    each source revision's fingerprint, and the reason given."""
+    registry = read_state(Path(state_dir)/'set-aside.json')
+    return [] if registry is ABSENT else list(registry['batches'].values())
+
+
+def record_set_aside(state_dir, job):
+    """Record a completed batch set aside on request. Idempotent."""
+    path = Path(state_dir)/'set-aside.json'
+    registry = read_state(path)
+    batches = {} if registry is ABSENT else registry['batches']
+    if str(job['sequence']) in batches:
+        return None
+    batches[str(job['sequence'])] = entry = dict(
+        sequence=job['sequence'], state='set_aside', reason='requested', note=job['set_aside'].get('note'),
+        job=f"batch-{job['sequence']}.json", event_key=job['receipt']['event_key'], input_hash=job['input_hash'],
+        revisions=job['inputs']['revisions'], at=time.time_ns())
+    checkpoint(path, dict(schema=REGISTRY, batches=batches))
+    return entry
+
+
+def _lock(inbox):
+    return open(str(inbox.path)+'.producer.lock', 'a+b')
+
+
+NOT_RECONSIDERED = ('What is set aside cannot be reconsidered with a command today; its original, '
+                    'fingerprints and reason are kept, and it is listed as could not be learned.')
+
+
+def set_aside(memory, inbox, state_dir, sequence, reason):
+    """Set the head batch aside on request, from any state it is retained in, including work begun
+    by another version: the next cycle decides it as omitted without reading its original or any
+    of its answers, keeps the original and lists it as could not be learned. No model call.
+
+    It answers what it knows: `recorded` (read back), `not_recorded` (proven: nothing was written,
+    or reading it back shows the mark absent) or `unknown` (its write reported an error and it
+    cannot be read back), naming how to look. A read error is never taken for absence."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError('a reason is required to set a batch aside')
+    state_dir = Path(state_dir).absolute()
+    with _lock(inbox) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        index = read_state(state_dir/'index.json')
+        head = (0 if index is ABSENT else index['sequence']) + 1
+        path = state_dir/f'batch-{sequence}.json'
+        if sequence != head:
+            raise ValueError(f'batch {sequence} is not the head batch ({head})')
+        job = read_state(path)
+        if job is ABSENT:
+            raise ValueError(f'batch {sequence} is not prepared; nothing is retained to set aside')
+        if job.get('state') == 'complete' or _committed(memory, job):
+            raise ValueError(f'batch {sequence} is already decided; the next cycle moves on')
+        job['set_aside'] = dict(note=reason.strip()[:500], at=time.time_ns())
+        try:
+            checkpoint(path, job)
+            erred = False
+        except OSError:
+            erred = True
+        # The answer describes the file on disk after this attempt, whoever left the mark.
+        answer = dict(sequence=sequence, note=NOT_RECONSIDERED)
+        try:
+            after = read_state(path)
+        except StateUnreadable:
+            return dict(answer, state='unknown', look=(f'batch-{sequence}.json in the worker state directory: '
+                        'a "set_aside" entry means the next cycle sets it aside; or run status after the next cycle'))
+        if after is not ABSENT and 'set_aside' in after:
+            return dict(answer, state='recorded', **({'durable': False} if erred else {}))
+        return dict(sequence=sequence, state='not_recorded', note='nothing will happen')
+
+
+def set_aside_view(state_dir):
+    """What could not be learned because a being set it aside: batch and reason, no answer text."""
+    return [dict(sequence=e['sequence'], state=e['state'], reason='requested') for e in set_aside_entries(state_dir)]
+
+
+def head_operation(memory, state_dir, sequence, command):
+    """The state the head batch stands in and the operation that gets it out: `set-aside` for a
+    prepared batch not yet decided; none for a decided one (the next cycle finishes it without its
+    sources), one not prepared yet (fix the cause and the next cycle retries) or one whose file
+    cannot be read now (unknown is not absent: look at it first)."""
+    try:
+        job = read_state(Path(state_dir)/f'batch-{sequence}.json')
+    except StateUnreadable:
+        return 'unreadable', None
+    if job is ABSENT:
+        return 'not_prepared', None
+    try:
+        decided = job.get('state') == 'complete' or _committed(memory, job)
+    except (KeyError, TypeError, AttributeError):
+        return 'unreadable', None
+    if decided:
+        return 'decided', None
+    return 'prepared', f"{command or 'memory_runtime.py set-aside --profile <profile>'} --sequence {sequence} --reason '<why>'"
 
 
 def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, notice_sender=None, _fault=None, kind='capture', snapshot_policy=None):
@@ -498,7 +637,8 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
             raise ValueError('index work binding differs')
         cfg = memory.embeddings_runtime_config()
         path = state_dir/('embedding-index.json' if kind=='capture' else 'embedding-organization-index.json')
-        state = json.loads(path.read_text()) if path.exists() else dict(owner=owner,space=cfg,after=0)
+        pinned = read_state(path)
+        state = dict(owner=owner,space=cfg,after=0) if pinned is ABSENT else pinned
         if state['owner'] != owner or state['space'] != cfg:
             raise ValueError('index space or binding changed; explicit migration required')
         # The canonical ledger is authoritative, even after a crash before the
@@ -521,7 +661,7 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         operation = 'embedding:'+digest([owner,row['sequence'],cfg] if kind=='capture'
                                         else [owner,kind,row['sequence'],cfg])
         service_operation = embedding_service_operation(cfg['provider'], cfg['model'])
-        if not path.exists():
+        if pinned is ABSENT:
             checkpoint(path,state)  # Pin the space before any paid work, including failures.
         pending = memory.embedding_candidates(provider=cfg['provider'],model=cfg['model'],record_uids=uids,limit=limit)
         processed = 0
@@ -554,147 +694,3 @@ def maintain_index_once(memory, inbox, state_dir, *, limit=32, batch_size=8, not
         state['after'] = row['sequence']
         checkpoint(path,state)
         return dict(state='complete',processed=processed,indexed_through=state['after'],space=cfg)
-
-
-def reconcile_failed_title(memory, inbox, state_dir):
-    """Explicitly reopen a proven failed title collision, retaining its event.
-
-    No inference, source advancement or canonical writes. In particular a pending
-    or committed event cannot be reclassified as an uncommitted failed selection.
-    This also qualifies the older ledger's generic ValueError on an actual clash.
-    """
-    state_dir = Path(state_dir).absolute()
-    with open(str(inbox.path)+'.worker.lock', 'a+b') as worker_lock, open(str(inbox.path)+'.producer.lock', 'a+b') as lock:
-        fcntl.flock(worker_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        index_path = state_dir/'index.json'
-        with inbox.connect() as con:
-            owner_row = con.execute('SELECT value FROM producer_owner').fetchone()
-        if owner_row is None:
-            raise ValueError('established producer owner required')
-        owner = json.loads(owner_row[0])
-        index = json.loads(index_path.read_text()) if index_path.exists() else dict(owner=owner, sequence=0)
-        path = state_dir/f"batch-{index['sequence']+1}.json"
-        job = json.loads(path.read_text())
-        if (job['owner'] != owner or job['owner'] != index['owner'] or job['owner']['database'] != str(Path(memory.DB_PATH).resolve())
-                or job['owner']['state_dir'] != str(state_dir)
-                or job['owner']['capture_binding'] != digest(json.loads(inbox.binding))
-                or digest(job['inputs']) != job['input_hash']):
-            raise ValueError('failed job owner or input differs')
-        for revision in job['inputs']['revisions'].values():
-            if artifacts.sha(inbox.restore(revision['revision'])) != revision['sha256']:
-                raise ValueError('failed job source bytes differ')
-        with memory.connect() as con:
-            row = con.execute('SELECT * FROM capture_events WHERE stream_id=? AND sequence=?',
-                ('portable:'+digest(job['owner']), job['sequence'])).fetchone()
-            if (row is None or row['state'] != 'failed' or row['reason'] not in {'ValueError','CanonicalTitleConflict'}
-                    or not job.get('decision_hash') or row['decision_hash'] != job['decision_hash']):
-                raise ValueError('only the exact failed title decision can be reopened')
-            event = json.loads(row['payload_json'])
-            if event['content'] != wire(job['inputs']) or event['event_id'] != 'portable-batch:'+job['input_hash']:
-                raise ValueError('failed source event differs')
-            decision = selection.selected_decision(job['proposal']['selection'],
-                selection_navigation.effective_sources(job), job.get('navigation',{}).get('canon',[]))
-            conflicts = title_conflicts(con, decision)
-        if not conflicts:
-            raise ValueError('no title collision demonstrated; preserve failed work')
-        archive = state_dir/f"batch-{job['sequence']}-title-conflict-{digest(job)}.json"
-        checkpoint(archive, job)
-        job.setdefault('prior_attempts',[]).append(dict(reason='verified_title_conflict',
-            proposal=job.pop('proposal'), navigation=job.pop('navigation',{})))
-        job.pop('decision_hash', None)
-        job.pop('decision', None)
-        job.update(state='prepared', code_hash=_code_hash(), title_conflicts=conflicts,
-            context_attempt=job.get('context_attempt',0)+1)
-        checkpoint(path, job)
-        return dict(state='reconciliation_prepared', preserved_job=str(archive),
-            event_key=row['event_key'], cursor_advanced=False, model_calls=0)
-
-
-def reprepare_pending(memory, inbox, state_dir, reason, *, preserve_navigation=False,
-                      refused_navigation_request=None):
-    """Explicitly supersede a pre-stage proposal without dropping its sources.
-
-    This is for changed representation or an invalid pre-stage decision, not for
-    replacing committed memory. Dispatched attempts and exact jobs remain. A
-    staged event must resume through its original writer or an attributed repair.
-    """
-    if not isinstance(reason, str) or not reason.strip():
-        raise ValueError('explicit reconciliation reason required')
-    state_dir = Path(state_dir).absolute()
-    with open(str(inbox.path)+'.producer.lock','a+b') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-        index_path=state_dir/'index.json'
-        sequence=json.loads(index_path.read_text())['sequence']+1 if index_path.exists() else 1
-        path=state_dir/f'batch-{sequence}.json'
-        job=json.loads(path.read_text())
-        owner=job['owner']
-        if (owner['database'] != str(Path(memory.DB_PATH).resolve()) or
-                owner['state_dir'] != str(state_dir) or
-                owner['capture_binding'] != digest(json.loads(inbox.binding))):
-            raise ValueError('pending job binding differs')
-        with memory.connect() as con:
-            if con.execute("SELECT 1 FROM sqlite_master WHERE name='capture_events'").fetchone():
-                if con.execute('SELECT 1 FROM capture_events WHERE stream_id=? AND sequence=?',
-                    ('portable:'+digest(owner),sequence)).fetchone():
-                    raise ValueError('staged work cannot be replaced; resume its original decision')
-        if refused_navigation_request is not None:
-            if not preserve_navigation or job.get('proposal') or digest(job['inputs']) != job['input_hash']:
-                raise ValueError('refused navigation repair requires an unchanged, uncommitted job')
-            steps = job['navigation']['steps']
-            step = steps[-1]
-            if set(step) != {'request'} or any('proposal' not in item for item in steps[:-1]):
-                raise ValueError('only the last refused navigation request may be replaced')
-            work = state_dir/f"batch-{sequence}-dispatch-{job['created_ns']}"
-            if job.get('context_attempt'):
-                work /= f"context-{job['context_attempt']}"
-            work /= f"navigation-{len(steps)}"
-            request_path = Path(refused_navigation_request)
-            if request_path.parent != work/'requests':
-                raise ValueError('request does not belong to the last navigation step')
-            request = json.loads(request_path.read_text())
-            key = digest(request)
-            if (request_path.name != key+'.json' or (work/'retries'/request_path.name).exists()
-                    or (work/'responses'/request_path.name).exists()
-                    or any(request.get(k) != v for k, v in step['request'].items())):
-                raise ValueError('retained navigation request differs or has a retry')
-            receipt_path = work/'dispatches'/request_path.name
-            if receipt_path.exists():
-                receipt = json.loads(receipt_path.read_text())
-                failure = receipt.get('native_failure', {})
-                if (receipt.get('request_sha256') != key or receipt.get('state') != 'failed'
-                        or receipt.get('provider_reservation') or receipt.get('provider_usage')
-                        or receipt.get('usage') or receipt.get('content') or receipt.get('native_response_content')
-                        or failure != {'code': 'admission_refused', 'stage': 'bounded_turn_start', 'rpc_code': -32602}):
-                    raise ValueError('native rejection before any provider reservation is required')
-            else:
-                roles = [message.get('role') for message in request['messages']]
-                # The native renderer rejects consecutive user turns before
-                # creating any dispatch receipt or starting a provider process.
-                if (request.get('format') not in {'hmk-selected-bounded-memory-operation/v1',
-                                                  'hmk-fictional-bounded-memory-operation/v1'}
-                        or request['response_schema'] != selection.block_schema()
-                        or roles not in (['system', 'user', 'user'], ['system', 'user', 'user', 'user'])):
-                    raise ValueError('an absent receipt alone does not establish native rejection')
-            replacement = selection_navigation.request_for(job, final_only=True)
-            if replacement == step['request']:
-                raise ValueError('bounded replacement must change the rejected request')
-        archive=state_dir/f"batch-{sequence}-superseded-{digest(job)}.json"
-        checkpoint(archive.with_suffix('.reason.json'),dict(reason=reason,job_hash=digest(job)))
-        if preserve_navigation:
-            if 'navigation' not in job or digest(job['inputs']) != job['input_hash']:
-                raise ValueError('verified frozen navigation is required')
-            checkpoint(archive,job)
-            if refused_navigation_request is not None:
-                step['request'] = replacement
-            job.pop('proposal',None)
-            job['code_hash'] = _code_hash()
-            job['state'] = 'prepared'
-            # Retain every response, including invalid ones. The new validator
-            # can process the saved final response before another dispatch.
-            # A code upgrade never resets the persisted correction budget.
-            checkpoint(path,job)
-            return {'state':'navigation_preserved','preserved_job':str(archive),'cursor_advanced':False}
-        os.replace(path,archive)
-        sync_directory(state_dir)
-        return {'state':'reprepare_required','preserved_job':str(archive),'cursor_advanced':False}

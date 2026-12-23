@@ -7,6 +7,7 @@ response body, credential or source content is copied into a human notice.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 
@@ -28,6 +29,7 @@ ACTIONS = {
     'observation_unreadable':'Repair the sleep input or retained checkpoint; preserve the source and running cursor.',
     'native_source_unselected':'The paired conversation continues on a native session this binding does not capture; review it and explicitly reselect the source.',
     'storage_pressure':'Restore backup storage capacity and explicitly refresh the periodic backup; ordinary committed memory is preserved.',
+    'capture_stopped':'Capture stopped at one batch and nothing moves until a being acts; run the operation the alert names, or fix the cause it names.',
 }
 
 
@@ -44,7 +46,53 @@ ALERTS_PROJECTED_CODES = {
     # The selected source cannot observe the paired conversation's current
     # native session: an observation coverage condition, not a provider failure.
     'native_source_unselected': 'observation_unreadable',
+    # The head capture batch did not move (a DMK effect, not a provider condition).
+    'capture_stopped': 'worker_stalled',
 }
+
+
+STOPPED_STATES = ('prepared', 'decided', 'not_prepared', 'unreadable')
+SAFE_CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
+SAFE_TYPE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
+SAFE_SINCE = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ')
+SAFE_FILE = re.compile(r'(capture-head|index|set-aside|batch-\d+|source-group-after-\d+|embedding(-organization)?-index)\.json')
+OPERATION = re.compile(r"[^\x00-\x1f\x7f]{1,300} --sequence (\d+) --reason '<why>'")
+
+
+def stopped_notice(stopped):
+    """Summary (<= 280) and action (<= 500) for a stopped capture head: the one wording of the
+    alert, the worker status and the night report, built only from checked fields: the batch (None
+    when the head itself cannot be read), since when, the cycles, a safe reason code (and exception
+    class), the state file that cannot be read, and the exact operation that works from its state.
+    None when a field does not check."""
+    try:
+        sequence, cycles, state = stopped['sequence'], stopped['cycles'], stopped['state']
+        reason, error_type, operation = stopped['reason'], stopped.get('error_type'), stopped.get('operation')
+        file = stopped.get('file')
+        if (not (type(sequence) is int and sequence >= 1 or sequence is None and state == 'unreadable')
+                or type(cycles) is not int or cycles < 0
+                or state not in STOPPED_STATES or not SAFE_CODE.fullmatch(reason or '')
+                or not SAFE_SINCE.fullmatch(stopped.get('since') or '')
+                or (error_type is not None and not SAFE_TYPE.fullmatch(error_type))
+                or (file is not None and not SAFE_FILE.fullmatch(file)) or (file is None) != (state != 'unreadable')
+                or (operation is None) != (state != 'prepared')
+                or (operation is not None and not OPERATION.fullmatch(operation))):
+            return None
+    except (KeyError, TypeError):
+        return None
+    if state == 'unreadable':
+        summary = (f"Capture stopped{f' since batch {sequence} ({cycles} cycles)' if sequence else ''}: "
+                   f"{file} cannot be read now (state_unreadable).")
+        return summary, (f'Nothing is decided from it while it cannot be read: check {file} in the worker state '
+                         'directory (disk, permissions, contents); the next cycle continues once it can be read.')
+    summary = (f"Capture stopped since batch {sequence} ({stopped['since']}; {cycles} cycles; "
+               f"{reason}{', ' + error_type if error_type else ''}).")
+    action = (f'Set it aside (its original is kept, nothing else is lost; it cannot be reconsidered with a '
+              f'command today): {operation}' if operation else
+              'The next cycle finishes it once its cause is fixed.' if state == 'decided' else
+              'No batch is prepared yet, so nothing can be set aside: fix the cause (the captured source, '
+              'its storage or this version) and the next cycle retries.')
+    return summary, action
 
 
 def alerts_problem_code(code):
@@ -113,6 +161,9 @@ class Alerts:
         with self.inbox.connect() as con:
             con.execute('INSERT OR IGNORE INTO operational_alerts VALUES(?,?,?,?,?,?,?,?,?,?)',
                 (key,operation_key,phase,failure.provider,wire(failure.problem),'open','pending',None,now,now))
+            if getattr(failure, 'refresh', False):  # an open alert follows its current state
+                con.execute("UPDATE operational_alerts SET problem_json=?,updated_ns=? WHERE id=? AND state='open'",
+                            (wire(failure.problem), now, key))
             if reopen:
                 con.execute("UPDATE operational_alerts SET state='open',updated_ns=? "
                             "WHERE id=? AND state='resolved'", (now,key))
@@ -202,6 +253,9 @@ def safe_projection(inbox, *, after=0, limit=100):
                     if row['state']=='open' else 'Periodic backup protection was restored; memory processing has separate receipts.')
                     if phase=='backup' else ACTIONS[code]),source_at=created,updated_at=max(created,updated),
             processing_state=row['state'],work_preserved=True))
+        notice=stopped_notice(problem.get('stopped')) if code=='capture_stopped' and row['state']=='open' else None
+        if notice:  # the batch, the safe reason and the exact operation reach Alerts
+            items[-1].update(summary=notice[0],action=notice[1])
         if phase=='backup':
             items[-1]['summary']=('Periodic memory backup needs recovery; committed memory writes have separate receipts.'
                 if row['state']=='open' else 'Periodic memory backup protection restored.')

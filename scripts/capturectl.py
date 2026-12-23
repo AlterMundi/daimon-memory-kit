@@ -39,6 +39,22 @@ def title_conflicts(con, decision):
     return conflicts
 
 
+class CanonicalEvidenceConflict(CanonicalTitleConflict):
+    """A record would carry exactly the evidence of another current record."""
+
+
+def identical_evidence(con, record):
+    """The one identity rule of capture: the current record whose evidence (its `raw`, in the
+    final form the writer stores) is exactly this record's, other than the record an update
+    revises; or None. Title, key and how a source was named are not identity."""
+    if not isinstance(record.get('raw'), str):
+        return None
+    own = record.get('chapter_id') if record.get('operation') == 'update' else None
+    row = con.execute('SELECT id, record_uid FROM chapters WHERE raw=? AND id IS NOT ? LIMIT 1',
+                      (record['raw'], own)).fetchone()
+    return dict(id=row[0], record_uid=row[1]) if row else None
+
+
 class CaptureLedger:
     """Journal pending source deltas separately from selected autobiography.
 
@@ -276,6 +292,10 @@ class CaptureLedger:
             raise ValueError('reported/inferred/generated source cannot become an independent observation')
         options = {key: record[key] for key in ('summary','tags','importance','engram_type','event_ts','actor','location') if key in record}
         options['metadata'] = source
+        same = identical_evidence(con, record) if record.get('raw_origin') == dmk_scope.SOURCE_EXCERPT else None
+        if same:  # the writer alone decides capture's identity; the way out is revising that record
+            raise CanonicalEvidenceConflict(f"evidence identical to current record {same['id']} "
+                                            f"({same['record_uid']}); revise it instead")
         if record.get('operation') == 'add':
             if not all(isinstance(record.get(key), str) and record[key].strip() for key in ('shelf','title','raw')):
                 raise ValueError('new selected records require shelf, title and self-contained raw text')

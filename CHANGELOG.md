@@ -1,5 +1,42 @@
 ## [Unreleased]
 
+- Capture titles follow the harvest's rule: a title names the knowledge in the author's words and
+  need not be a quotation of the sources. One check, `dmk_scope.title_hold`, judges the worker's
+  selection, the ledger and the harvest. An add naming a missing shelf is a correction instead of
+  a crash in the writer.
+- Capture identity is decided by the writer on the evidence in its final form: a record whose
+  quoted evidence equals a current record's is refused, naming it; the way out is revising it.
+  Title, key and how a source was named are not identity: `memory:<id>` and `memory:<UID>` of a
+  read original resolve to one name where a selection enters.
+- A capture batch that does not move stays where it is and is seen: every new head batch is
+  recorded with its cycles before it is worked on, including later batches of the same cycle; the
+  `capture_stopped` alert goes out in the same cycle when corrections run out or a state file
+  cannot be read, and at the start of the second cycle with the same head for any other cause,
+  with the batch, a safe reason and the operation that works from that state (also in the Alerts
+  projection's summary and action), and withdraws when the head moves. The alert, the worker
+  status and the night report show one record derived from the current head. `memory_runtime.py
+  set-aside` sets the head batch aside from any state without reading its original (including a
+  batch begun by another version, which the version switch names), answers recorded, not
+  recorded or unknown, and says that what it sets aside cannot be reconsidered with a command
+  today; its record keeps the original's reference, fingerprints and reason. Unknown is not
+  absent: a worker or set-aside state file that cannot be read stops capture in place with an
+  alert naming it, never read as "none". A decided batch whose sources cannot be restored now
+  finishes. A malformed lookup envelope is a correction; each lookup request is judged once by its
+  reader. A final record without `kind` or `why_durable` is a correction, not a partial write.
+  Every worker and set-aside state file is read by one reader, `state_files.read_state`, which
+  returns ABSENT only for a missing file and otherwise a value validated as that file's shape,
+  nested objects included (a set-aside mark is exactly a non-empty note and a positive time);
+  anything else stops capture in place. A source scan test keeps state reads inside it.
+  A batch with a confirmed set-aside mark is only ever decided as omitted: anything else at the
+  writer stops capture in place without writing, and the reader refuses a batch file whose mark,
+  proposal and decision disagree. The version switch refuses while a marked batch is undecided
+  and says to let this version's worker finish it.
+- Retired: `repair_selection_response.py`, `repair_selection_titles.py`,
+  `repair_selection_shape.py`, `portable_producer.reconcile_failed_title`,
+  `portable_producer.reprepare_pending` and the trial's `--reprepare-reason`. The title rule,
+  corrections and `set-aside` reach every state they repaired, including those an older version
+  leaves; a stopped batch is set aside, and cannot be reconsidered with a command today.
+
 - Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
   itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it
   again, at most once per run and not before a known reset time. Both retained dispatches

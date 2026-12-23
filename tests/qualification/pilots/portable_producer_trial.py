@@ -17,7 +17,7 @@ from capture_inbox import Inbox
 from capturectl import digest
 from codex_coordinator import checkpoint
 from native_producer_delivery import load_memory
-from portable_producer import process_once, reprepare_pending, maintain_index_once
+from portable_producer import process_once, maintain_index_once
 from provider_status import ProviderProblem
 import receiving_text_api as api
 import memory_worker
@@ -107,20 +107,19 @@ def main():
     p.add_argument('--review-catalog',type=Path,help='Tool-disabled native Codex catalog required for codex-sol-low')
     p.add_argument('--index-only',action='store_true',help='Maintain committed selected records without selection or a narrator credential')
     p.add_argument('--output-token-limit',type=int,default=6000)
-    p.add_argument('--reprepare-reason')
     p.add_argument('--retry-of',help='Explicit failed/incomplete dispatch hash; originals remain preserved')
     p.add_argument('--fictional-isolated-profile',action='store_true',required=True)
     a=p.parse_args()
     if not a.inbox.is_file():
         p.error('capture inbox must already exist')
-    if a.worker_steps is not None and (a.worker_steps < 1 or a.index_only or a.reprepare_reason):
-        p.error('worker-steps must be positive and cannot combine with index-only or reprepare')
+    if a.worker_steps is not None and (a.worker_steps < 1 or a.index_only):
+        p.error('worker-steps must be positive and cannot combine with index-only')
     if a.reconcile_accounts and (a.worker_steps is None or a.retry_of):
         p.error('reconcile-accounts requires worker-steps and cannot reuse a capture retry override')
     if a.reviewer=='codex-sol-low' and (not a.reconcile_accounts or not a.review_catalog or not a.review_catalog.is_file()):
         p.error('codex-sol-low requires reconcile-accounts and an existing isolated review catalog')
-    if a.index_only and (a.reprepare_reason or a.retry_of):
-        p.error('index-only cannot reprepare selection or retry narrator requests')
+    if a.index_only and a.retry_of:
+        p.error('index-only cannot retry narrator requests')
     memory=load_memory(a.canon)
     inbox=Inbox(a.inbox,json.loads(a.binding.read_text()))
     if a.index_only:
@@ -130,8 +129,6 @@ def main():
     key=os.environ.get('DEEPSEEK_API_KEY')
     if not key:
         p.error('caller must supply DEEPSEEK_API_KEY')
-    if a.reprepare_reason:
-        reprepare_pending(memory,inbox,a.state_dir,a.reprepare_reason)
     if a.worker_steps is not None:
         model=proposer(key,output_limit=a.output_token_limit,retry_of=a.retry_of)
         context=json.loads(a.context.read_text())

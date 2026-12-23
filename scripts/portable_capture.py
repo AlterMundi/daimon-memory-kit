@@ -173,8 +173,9 @@ Every record requires key, operation, title and source_ids. operation is add or
 update. For add include shelf (episodes for encounters, library for accounts or
 learning). For update use supplied integer chapter_id and expected_revision;
 include memory:<id> if needed to preserve older supported meaning. Select at least
-one new source for any change. Title must be an exact short recognition phrase
-inside one of that record's selected source blocks; not a generated assertion.
+one new source for any change. Title names the knowledge in your own words: a
+short phrase saying what the memory is about. It need not occur in the sources;
+source_ids carry the provenance. It states nothing those sources do not support.
 Do not copy schema annotations into your response. An omitted/deferred outcome
 has empty records and links. Explain selection or omission in reason. Links refer
 only to supplied existing integer chapter IDs or keys selected in this decision.
@@ -270,6 +271,11 @@ def selected_decision(value, sources, canon, *, reuse_source_envelopes=False):
     fields = {'key','operation','title','source_ids','shelf','chapter_id','expected_revision','engram_type',
               *dmk_scope.SCOPE_FIELDS}
     value = json.loads(json.dumps(value))
+    # One name per completely read original: memory:<id> and memory:<UID> resolve to the UID form
+    # of the record read at its current revision, before anything compares references (merging,
+    # the early identity check, the writer). Unknown references stay as written and are refused.
+    canonical = {f"memory:{r[k]}": 'memory:'+(r.get('record_uid') or str(r['id']))
+                 for r in canon for k in ('id','record_uid') if r.get(k) is not None}
     available = {s['id']: s for s in sources}
     allowed = {s['id'] for s in sources if s.get('status') == 'new'}
     current = {r['id']: r for r in canon}
@@ -282,9 +288,15 @@ def selected_decision(value, sources, canon, *, reuse_source_envelopes=False):
             raise ValueError('closed block-selection record with explicit operation required')
         if any(not isinstance(record.get(k),str) or not record[k].strip() for k in ('key','title')):
             raise ValueError(f'records[{index}] requires nonempty key and title')
+        # A missing declaration is a malformed answer (corrected before anything of the selection
+        # is written); a declared kind outside DMK's scope is judged, held and reported by the ledger.
+        missing = [k for k in ('kind', 'why_durable') if not isinstance(record.get(k), str) or not record[k].strip()]
+        if missing:
+            raise ValueError(f'records[{index}] must declare {" and ".join(missing)} as the supplied schema requires')
         if (not isinstance(record.get('source_ids'),list) or not record['source_ids']
                 or any(not isinstance(ref,str) for ref in record['source_ids'])):
             raise ValueError(f'records[{index}] requires a nonempty array of string source_ids')
+        record['source_ids'] = list(dict.fromkeys(canonical.get(ref, ref) for ref in record['source_ids']))
         if record.get('engram_type','episodic') not in {'episodic','semantic','procedural'}:
             raise ValueError(f'records[{index}] has an unsupported engram_type')
         if record['operation'] == 'add' and (not isinstance(record.get('shelf'),str) or not record['shelf'].strip()):

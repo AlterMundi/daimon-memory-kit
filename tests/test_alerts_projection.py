@@ -45,7 +45,8 @@ def test_every_dmk_code_projects_into_the_receiving_alerts_contract(tmp_path):
     items=safe_projection(inbox)['items']
     assert len(items)==len(ACTIONS)
     assert {item['problem_code'] for item in items} <= ALERTS_PROBLEM_CODES
-    assert all(alerts_problem_code(code)==code for code in ACTIONS if code!='native_source_unselected')
+    projected={'native_source_unselected','capture_stopped'}  # precise DMK conditions under accepted codes
+    assert all(alerts_problem_code(code)==code for code in ACTIONS if code not in projected)
     for item in items:
         assert len(item['summary'])<=280 and len(item['action'])<=500
 

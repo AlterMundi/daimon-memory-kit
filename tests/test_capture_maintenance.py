@@ -1,6 +1,5 @@
 """Regressions from real title-collision and opaque native-source stalls."""
 import json
-from pathlib import Path
 
 import pytest
 # ruff: noqa: F811
@@ -25,7 +24,9 @@ def test_title_collision_requires_current_read_not_silent_duplicate(setup):
             assert c.execute('select count(*) from capture_events').fetchone()[0]==0
 
 
-def test_failed_legacy_title_reopens_same_event_and_preserves_sources(setup,monkeypatch):
+def test_a_failed_legacy_title_event_gets_out_with_set_aside(setup,monkeypatch):
+    """An older version's generic failed title collision (the state reconcile_failed_title used to
+    reopen): set-aside decides it as omitted without reading its original, one event, no model call."""
     memory,inbox,state,propose,binding,_,_=setup
     memory.add_text('episodes','Jo','Jo previously discussed clamps.')
     # Old selector did not check title collisions until the ledger write.
@@ -33,36 +34,17 @@ def test_failed_legacy_title_reopens_same_event_and_preserves_sources(setup,monk
         m.setattr(selection_navigation,'title_conflicts',lambda *a:[])
         result=producer.process_once(memory,inbox,state,propose,binding,retrieval='lexical')
     assert result['state']=='pending'
-    job=json.loads((state/'batch-1.json').read_text())
-    # Qualify actual legacy generic reason, without relaxing the failed-event gate.
     with memory.connect() as c:
         c.execute("update capture_events set reason='ValueError'")
-    receipt=producer.reconcile_failed_title(memory,inbox,state)
-    assert Path(receipt['preserved_job']).is_file()
-    assert json.loads(Path(receipt['preserved_job']).read_text())==job
-    assert receipt['model_calls']==0 and not receipt['cursor_advanced']
-    def omit(request,path):
-        assert json.loads(request['messages'][1]['content'])['title_conflicts']
-        return {'selection':dict(outcome='omitted',reason='This fixture provides no new learning.',records=[],links=[])}
-    result=producer.process_once(memory,inbox,state,omit,binding,retrieval='lexical')
-    assert result['state']=='complete'
+        assert c.execute('select state from capture_events').fetchone()[0]=='failed'
+    assert producer.set_aside(memory,inbox,state,1,'an older failed title')['state']=='recorded'
+    def forbidden(request,path):
+        pytest.fail('no model call is expected')
+    result=producer.process_once(memory,inbox,state,forbidden,binding,retrieval='lexical')
+    assert result['state']=='complete' and result['set_aside']=='requested'
     with memory.connect() as c:
         assert c.execute('select count(*) from chapters').fetchone()[0]==1
-        assert c.execute('select count(*) from capture_events').fetchone()[0]==1
-        assert c.execute('select state from capture_events').fetchone()[0]=='omitted'
-    assert producer.process_once(memory,inbox,state,omit,binding,retrieval='lexical')['state']=='idle'
-
-
-def test_failed_recovery_refuses_uncertain_or_committed_event(setup,monkeypatch):
-    memory,inbox,state,propose,binding,_,_=setup
-    def crash(at):
-        if at=='after_stage':
-            raise RuntimeError('crash')
-    with pytest.raises(RuntimeError):
-        producer.process_once(memory,inbox,state,propose,binding,_fault=crash)
-    memory.add_text('episodes','Jo','Concurrent older material')
-    with pytest.raises(ValueError,match='exact failed'):
-        producer.reconcile_failed_title(memory,inbox,state)
+        assert tuple(c.execute('select count(*), max(state) from capture_events').fetchone())==(1,'omitted')
 
 
 def test_mixed_native_content_preserves_attribution_bytes_and_unknowns():

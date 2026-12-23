@@ -13,6 +13,7 @@ from capture_inbox import Inbox
 from capturectl import digest
 from codex_coordinator import checkpoint, sync_directory
 from memory_runtime import load_memory, profile
+from state_files import ABSENT, read_state
 
 
 def write_bytes(path, data, mode):
@@ -90,10 +91,10 @@ def select_space(config, target, receipt_dir):
         updates = {}
         for name in ('embedding-index.json', 'embedding-organization-index.json'):
             path = state / name
-            if not path.exists():
+            found = read_state(path, raw=True)  # unknown is not absent: unreadable raises
+            if found is ABSENT:
                 continue
-            raw = path.read_bytes()
-            cursor = json.loads(raw)
+            cursor, raw = found
             if (cursor.get('owner') != owner or cursor.get('space') != old_space
                     or type(cursor.get('after')) is not int or cursor['after'] < 0):
                 raise ValueError('index cursor is not in the selected source space')

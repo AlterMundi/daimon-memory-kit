@@ -99,6 +99,20 @@ def technical_hold(field, value):
     return None
 
 
+CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+
+
+def title_hold(title):
+    """Why a written title cannot stand, or None: the one title rule for every writer (the capture
+    worker's selection, the ledger and the harvest). The author names the knowledge in its own
+    words; provenance rests on source_ids and evidence, never on the title being a quotation."""
+    if not isinstance(title, str) or not title.strip():
+        return 'a title must name the knowledge in a few words'
+    if CONTROL.search(title):
+        return 'title contains control characters'
+    return technical_hold('title', title)
+
+
 SOURCE_EXCERPT = 'source_excerpt'  # raw_origin set only by the writer that quotes source blocks
 
 
@@ -139,7 +153,7 @@ def admit_record(record, current=None):
     if record.get('raw_origin') != SOURCE_EXCERPT:
         fields['raw'] = record.get('raw')
     for field, value in fields.items():
-        held = technical_hold(field, value)
+        held = title_hold(value) if field == 'title' else technical_hold(field, value)
         if held:
             return held
     return None

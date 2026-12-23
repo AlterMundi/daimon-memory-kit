@@ -255,7 +255,7 @@ def test_existing_producer_accepts_segments_without_duplicate_learning(context,t
     def propose(request,path):
         sources=json.loads(request['messages'][1]['content'])['sources'];calls.append(sources)
         assert all('old story' not in s['content'] for s in sources)
-        return {'selection':dict(outcome='applied',reason='Significant proposal',records=[dict(key='mara',operation='add',shelf='episodes',title='Mara',source_ids=[sources[0]['id']])],links=[])}
+        return {'selection':dict(outcome='applied',reason='Significant proposal',records=[dict(key='mara',operation='add',shelf='episodes',title='Mara',source_ids=[sources[0]['id']],kind='experience',why_durable='an untested proposal shapes later work')],links=[])}
     inbox=Inbox(b['inbox'],b);state=tmp_path/'processor'
     result=process_once(memory,inbox,state,propose,b,retrieval='lexical')
     assert result['state']=='complete',result
