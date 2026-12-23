@@ -1803,6 +1803,22 @@ def night_report(result, profile):
             batches = set_aside_view(profile['capture_worker_state'])
         except StateUnreadable as error:
             batches, unknown = [], unknown + [error.name]
+        try:  # a paused capture says what it leaves, and to whom
+            pause = read_state(Path(profile['capture_worker_state']) / 'worker-status.json')
+            pause = {} if pause is ABSENT else pause['phases'].get('capture', {})
+        except (StateUnreadable, KeyError, TypeError, AttributeError):
+            pause = {}
+        if isinstance(pause, dict) and pause.get('reason_code') == 'capture_paused':
+            # Paused wins over a stop of the head: the head is not worked by decision (the pause holds
+            # only before a batch is prepared), and the worker withdrew that alert when it paused.
+            stopped = None
+            try:
+                left = pause['unprocessed']
+                lines += [f"Capture paused: {left['count']} observations"
+                          + (f" ({left['first']}-{left['last']})" if left['count'] else '')
+                          + f" not processed; they pass to {pause['hand_over']}. Reason: {pause['reason']}", '']
+            except (KeyError, TypeError):
+                lines += ['Capture paused: what it leaves unprocessed is unknown (its receipt is incomplete).', '']
         if stopped or batches or unknown:
             lines += ['## Could not be learned', '']
             notice = stopped_notice(stopped) if stopped else None
