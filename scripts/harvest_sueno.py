@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Sueño: the sleep pipeline's first half. After a silence wake it asks at most one new-core
-conversation for its harvest; the owner then collects and consolidates with session_harvest.
+"""Sueño: the sleep pipeline's first half. After a silence wake it collects what earlier sleeps
+asked and asks at most one new-core conversation for its harvest; the owner then consolidates with
+session_harvest.
 
-  harvest_sueno.py night  --config sueno.json   carry this wake's request to its core
+  harvest_sueno.py night  --config sueno.json   collect, then carry this wake's request to its core
   harvest_sueno.py status --config sueno.json
 
 Sueño keeps no per-request state. The one record of a request is session_harvest's (its
@@ -17,11 +18,19 @@ pending request, then its answer), and every step can run again without duplicat
   original with a dedup key once (`Core::receive_inner`, keyed by conversation and key). Admitting
   `harvest:<request>` again after an interruption changes nothing;
 - STOP (a file in the outbox directory) and the human's return are checked immediately before
-  every effect: the plan, the resume and the admission. A refused check performs nothing; the
-  request stays pending with its wake, and the next authorized run continues it;
-- `collect` and `consolidate --apply` are the owner's (session_harvest.py, by hand); the apply
-  needs `--sueno-config` and checks STOP and the human's return before every effect, and its
-  effects are create-only, keyed `<request>#<item>`.
+  every effect: a collection, an expiry, the plan, the resume and the admission. A refused check
+  performs nothing; the request stays pending with its wake, and the next authorized run continues it;
+- every sleep first runs `collect` on the requests asked before it, with the owner's own reader: an
+  answer that reader does not accept is not collected and moves no cursor;
+- no request takes the others' place for ever. One without a usable answer is told from the first
+  later sleep that finds it so, and expires by itself: at once when its answer is invalid (it
+  can never be accepted), otherwise in the `expire_after_sleeps`-th such sleep (default 2). The
+  sleep that expires a request asks another conversation, never the same one again;
+- what waits, what expired and what was collected and not applied is told through the capture
+  worker's alerts (`session_harvest.open_notices`, derived from the records at the end of each run);
+- `consolidate --apply` is the owner's (session_harvest.py, by hand); it needs `--sueno-config` and
+  checks STOP and the human's return before every effect, and its effects are create-only, keyed
+  `<request>#<item>`.
 
 The question is a routine `harvest` module original with an internal return address, written by
 the owner into the engine-flag journal; the answer is read later from the core's record.
@@ -53,6 +62,11 @@ def load(path):
     profile = session_harvest.load_profile(cfg['profile'])  # DMK refuses the profile's own paths alike
     if profile['mode'] != 'live' or int(profile['budget'].get('max_sessions_per_night', 6)) != 1:
         raise ValueError('the canary profile must be live with max_sessions_per_night 1')
+    bound = cfg.setdefault('expire_after_sleeps', 2)
+    if type(bound) is not int or bound < 1:
+        raise ValueError('expire_after_sleeps must be a whole number of sleeps, 1 or more')
+    if cfg.get('alerts_worker_profile') is not None:
+        sueno_watch.absolute_path(cfg['alerts_worker_profile'], 'config alerts_worker_profile')
     return cfg, profile, session_harvest
 
 
@@ -123,19 +137,22 @@ def guard(cfg, effect):
 
 def admit(cfg, harvest, profile, rid):
     """Journal `harvest:<rid>` for its core. Idempotent (see the module docstring)."""
+    def refuse(reason):  # kept on the request too: STOP holds every sleep, so it has to be told
+        harvest.hold_pending(profile, None, rid, reason, sueno_watch.now(), stopped=True)
+        return stop(cfg, reason)
     try:
         # DMK names the item: conversation, dedup harvest:<rid> and the module harvest payload, after
         # revalidating the request against current core data.
         ingress = harvest.ingress_item(profile, rid, now=sueno_watch.now())
     except ValueError as error:
-        return stop(cfg, f'request {rid} was not admitted ({error}); it stays pending for review')
+        return refuse(f'request {rid} was not admitted ({error}); it stays pending for review')
     key = ingress['conversation']
     try:
         code, owner, err = flag(cfg, 'owner', key)
     except subprocess.TimeoutExpired as error:
         code, owner, err = -1, None, f'timeout: {error}'
     if code != 0 or not isinstance(owner, dict) or owner.get('engine') != 'new':
-        return stop(cfg, f'conversation {key} is not owned by the new core ({owner or err}); nothing was journaled')
+        return refuse(f'conversation {key} is not owned by the new core ({owner or err}); nothing was journaled')
     held = guard(cfg, 'admission')
     if held:
         return report('held', reason=held, request_id=rid)
@@ -147,12 +164,74 @@ def admit(cfg, harvest, profile, rid):
     journaled = isinstance(admitted, dict) and admitted.get('admission') == 'journaled' \
         and admitted.get('owner') == 'new' and not admitted.get('handover')
     if code != 0 or not journaled:
-        return stop(cfg, f'request {rid} was not journaled for {key} ({admitted or err}); a direct admission is a '
-                         'refusal')
+        return refuse(f'request {rid} was not journaled for {key} ({admitted or err}); a direct admission is a '
+                      'refusal')
     return report('journaled', request_id=rid, conversation=key, duplicate=bool(admitted.get('duplicate')))
 
 
+def collect(cfg, profile, harvest, wake, log):
+    """Read what earlier sleeps asked. Returns ({request: state}, None), or (None, why it is held)."""
+    states = {}
+    for rid, (_, record) in sorted(harvest.pending_requests(profile).items()):
+        held = guard(cfg, 'collection')
+        if held:
+            return None, held
+        name = f'request {rid[:8]}'
+        try:
+            found = harvest.collect_answer(profile, rid, now=sueno_watch.now())
+        except Exception as error:  # noqa: BLE001 - one unreadable record never stops the others
+            found = dict(state='unreadable', reason=f'{type(error).__name__}: {error}')
+        states[rid] = found['state']
+        if found['state'] == 'answered':
+            log.append(f"{name}: collected, {len(found['record']['items'])} item(s)")
+            continue
+        planned = record.get('planned_at')
+        if found['state'] != 'invalid' and planned and \
+                sueno_watch.iso_time(planned) >= sueno_watch.iso_time(wake['at']):
+            continue  # asked in this very sleep: nothing is late yet
+        cause = 'unanswered' if found['state'] == 'pending' else found['state']
+        sleeps = harvest.mark_unanswered(profile, rid, wake['id'], cause, found['reason'], sueno_watch.now())
+        if cause != 'invalid' and sleeps < cfg['expire_after_sleeps']:
+            log.append(f"{name}: {cause} ({found['reason']}); it still waits")
+            continue
+        held = guard(cfg, 'expiry')
+        if held:
+            return None, held
+        harvest.expire(profile, rid, now=sueno_watch.now(), by=wake['id'])
+        log.append(f"{name}: {cause} ({found['reason']}); expired by this sleep")
+    return states, None
+
+
+def tell_and_report(cfg, profile, harvest, wake, log):
+    """The end of a run that got past its first check: the open notices are made current, and the
+    night report gets what this sleep did, whether or not it planned a question."""
+    log = log + ['notices: ' + harvest.tell(profile, cfg.get('alerts_worker_profile'))]
+    night = harvest.state_paths(profile)[3] / sueno_watch.now().strftime('%Y-%m-%d')
+    night.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path, heading = night / 'report.md', f"## Sleep {wake['id']}\n"
+    text = path.read_text() if path.exists() else (
+        f"# Sleep harvest · {profile['being']} · {night.name}\n\n{coverage(cfg, profile, harvest)}\n")
+    path.write_text(text.split(heading)[0].rstrip() + f'\n\n{heading}\n' + ''.join(f'- {line}\n' for line in log))
+
+
+def coverage(cfg, profile, harvest):
+    """The night report's line: every Topic the harvest names, and what has arrived from it, against
+    every Topic with human turns today (the whole profile, not a wake's scoped copy)."""
+    return sueno_watch.topic_coverage(watch_cfg(cfg), {
+        spec['conversation']: name for _, spec, name in harvest.named_entries(profile)
+        if spec.get('conversation')}, harvest.accepted_dates(profile))
+
+
 def night(cfg, profile, harvest):
+    _, wake = wake_of(cfg)
+    log = []
+    outcome = sleep(cfg, profile, harvest, log)
+    if wake and log:
+        tell_and_report(cfg, profile, harvest, wake, log)
+    return outcome
+
+
+def sleep(cfg, profile, harvest, log):
     if sueno_watch.stop_present(cfg):
         return report('stopped', note='remove STOP after review')
     _, wake = wake_of(cfg)
@@ -164,10 +243,15 @@ def night(cfg, profile, harvest):
     # An accepted answer is settled from its one record before any budget is counted: a request
     # whose answer was saved is never pending again, never resumed and never admitted again.
     harvest.settle_accepted(profile)
+    states, held = collect(cfg, profile, harvest, wake, log)
+    if held:
+        return report('held', reason=held)
     budget = int(cfg.get('max_requests_per_sleep', 1))
     pending = harvest.pending_requests(profile)
+    # A held or unreadable request gains nothing from another admission, so it takes no place either.
     inherited = sorted(rid for rid, (_, record) in pending.items()
-                       if record.get('wake') and wake['id'] not in record.get('wakes', []))
+                       if record.get('wake') and states.get(rid) == 'pending'
+                       and wake['id'] not in record.get('wakes', []))
     resumed = inherited[:max(0, budget - len(harvest.wake_requests(profile, wake['id'])))]
     if resumed:
         held = guard(cfg, 'resume')
@@ -175,34 +259,33 @@ def night(cfg, profile, harvest):
             return report('held', reason=held)
     for rid in resumed:
         harvest.claim(profile, rid, wake['id'])  # resumed: recorded on the request before it is touched
+        log.append(f'request {rid[:8]}: resumed')
     mine = harvest.wake_requests(profile, wake['id'])
     if len(mine) < budget:
         held = guard(cfg, 'plan')
         if held:
             return report('held', reason=held)
-        # At most one question per wake per Topic: a conversation the wake carries is not planned again.
+        # At most one question per wake per Topic: a conversation the wake carries is not planned
+        # again, and one whose request it expired leaves its place to another.
         scoped = json.loads(json.dumps(profile))
-        carried = {record.get('destination') for record in mine.values()}
+        carried = {record.get('destination') for record in mine.values()} | harvest.expired_in(profile, wake['id'])
         for source in harvest.inventory_sources(scoped):
             source['entries'] = [e for e in source['entries'] if e.get('conversation') not in carried]
-        # The night report says the real coverage: every Topic the harvest names, against every
-        # Topic with human turns today (the whole profile, not this wake's scoped copy).
-        coverage = sueno_watch.topic_coverage(watch_cfg(cfg), {
-            spec['conversation']: name for _, spec, name in harvest.named_entries(profile)
-            if spec.get('conversation')})
-        planned = harvest.plan(scoped, now=sueno_watch.now(), wake=wake['id'], coverage=coverage)
+        planned = harvest.plan(scoped, now=sueno_watch.now(), wake=wake['id'],
+                               coverage=coverage(cfg, profile, harvest))
+        log.append(f"planned: {', '.join(r['request_id'][:8] for r in planned['requests']) or 'nothing to ask'}")
         if len(planned['requests']) > 1:
             return stop(cfg, f"{len(planned['requests'])} requests planned; the canary carries one")
         mine = harvest.wake_requests(profile, wake['id'])
     pending = harvest.pending_requests(profile)
     for rid in sorted(mine):
-        if rid in pending:
+        if rid in pending and states.get(rid, 'pending') == 'pending':
             outcome = admit(cfg, harvest, profile, rid)
             if outcome != 'journaled':
                 return outcome
     unowned = sorted(rid for rid, (_, record) in pending.items() if not record.get('wake'))
-    end_wake(cfg, 'done', f'{len(mine)} request(s) carried to their core; collect and consolidate are the owner\'s',
-             requests=sorted(mine))
+    end_wake(cfg, 'done', f'{len(mine)} request(s) carried to their core; the next sleep collects, and '
+                          'consolidate is the owner\'s', requests=sorted(mine))
     return report('done', wake=wake['id'], requests=sorted(mine),
                   **({'not_admitted_without_a_wake': unowned} if unowned else {}))
 
@@ -235,7 +318,8 @@ def main(argv=None):
         stopped = None
     report('status', stopped=(stopped if isinstance(stopped, dict) else dict(present=True, reason=None))
            if marker.exists() else None, wake=wake, pending=harvest.pending_requests(profile),
-           wake_requests=harvest.wake_requests(profile, wake['id']) if wake else {})
+           wake_requests=harvest.wake_requests(profile, wake['id']) if wake else {},
+           notices=harvest.open_notices(profile))
     return 0
 
 

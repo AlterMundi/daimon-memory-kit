@@ -28,8 +28,10 @@ the arbiter's conditions on the split of #138:
   answer is `pending`. It is accepted only when exactly one turn completed, in
   the request's own conversation. That turn must carry only that original
   (**exclusive coverage**), and its deliveries must be internal and cover only
-  that original. Anything else is `held`: nothing is recorded and the request
-  stays pending for the owner. The answering harness is read from that turn's
+  that original. Anything else is `held`: nothing is accepted and the request
+  stays pending. An answer the parser refuses is `invalid`: its reason is kept
+  on the request, and the cursor does not move. The sleep component runs this
+  same reader at the start of each sleep ([sueno.md](sueno.md)). The answering harness is read from that turn's
   session in the core record and nowhere else. Evidence keeps `turn:<id>`.
   The text is the turn's own final reply, by the core's delivery contract
   (`Delivery` in daimon-core `model.rs`, `deliver_parts` in `engine/turns.rs`).
@@ -164,6 +166,8 @@ wrote under its earlier title is that item's write and is acknowledged.
    owner. The cursor advances to the asked delta only after a valid answer.
    A session's pending request stays its request until it is answered: new
    turns that arrive meanwhile wait, and are asked about after the answer.
+   A sleep expires a request that has no usable answer after a bounded number of
+   sleeps, and tells ([sueno.md](sueno.md)).
    `session_harvest.py expire --request-id ID` gives up waiting explicitly, so
    the next plan can ask again under a new request ID. The new ID is never
    that of a retained expired or answered request, and it stays stable

@@ -1117,8 +1117,97 @@ def pending_requests(profile):
             for key, e in state['sessions'].items() if e.get('pending_request')}
 
 
-def expire(profile, request, *, now=None):
-    """Explicitly give up waiting for a pending request so the session can be asked again.
+def mark_unanswered(profile, request, wake, cause, reason, now=None):
+    """Record, once per sleep, that `wake` found no usable answer for a pending request an earlier
+    moment asked, and why. Returns how many sleeps have found none: what the expiry bound counts."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    pending = find_request(state, request)[2]
+    seen = pending.get('unanswered', {}).get('wakes', [])
+    pending['unanswered'] = dict(wakes=seen + ([] if wake in seen else [wake]), cause=cause, reason=reason,
+                                 at=(now or now_utc()).isoformat())
+    checkpoint(cursor_path, state)
+    return len(pending['unanswered']['wakes'])
+
+
+def expired_in(profile, wake):
+    """The conversations whose request the sleep `wake` expired."""
+    return {old.get('destination') for entry in load_cursors(state_paths(profile)[1])['sessions'].values()
+            for old in entry.get('expired_requests', []) if old.get('expired_by') == wake}
+
+
+def accepted_dates(profile):
+    """{conversation: date of its latest accepted answer}: what really arrived."""
+    answers, found = state_paths(profile)[2], {}
+    for path in answers.glob('*.json') if answers.exists() else []:
+        answer = json.loads(path.read_text())
+        key = answer.get('destination') or core_conversation_of(answer.get('session_id'))
+        found[key] = max(found.get(key, ''), answer['answered_at'][:10])
+    return found
+
+
+def open_notices(profile):
+    """What a being has to know now, derived only from the saved requests and answers (nothing else is
+    kept, so a notice can neither be missed nor outlive its reason):
+    - waiting: a pending request that a later sleep found without a usable answer, or whose
+      admission was refused;
+    - expired: a session's latest request, expired by a sleep, until the session is asked again or
+      answers;
+    - unapplied: an accepted answer with items `consolidate --apply` has not written."""
+    def notice(state, request, since, count, cause=None):
+        return dict(state=state, request=request, count=count, **({'cause': cause} if cause else {}),
+                    since=parse_time(since).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+
+    def asked(record):  # the oldest records kept no planning time
+        return record.get('planned_at') or record['through_at']
+    found = []
+    _, cursor_path, answers, _ = state_paths(profile)
+    for entry in load_cursors(cursor_path)['sessions'].values():
+        pending = entry.get('pending_request')
+        if pending:
+            unanswered, held = pending.get('unanswered'), pending.get('held')
+            if unanswered or held:
+                cause = unanswered['cause'] if unanswered else 'refused' if held.get('stopped') else 'held'
+                found.append(notice('waiting', pending['request_id'], asked(pending),
+                                    len((unanswered or {}).get('wakes', [])), cause))
+            continue
+        latest = max(entry.get('expired_requests', []), key=lambda old: parse_time(old['expired_at']), default={})
+        if latest.get('expired_by') and (not entry.get('last_answered_at')
+                                         or parse_time(entry['last_answered_at']) < parse_time(latest['expired_at'])):
+            found.append(notice('expired', latest['request_id'], asked(latest),
+                                len(latest['unanswered']['wakes']), latest['unanswered']['cause']))
+    for path in sorted(answers.glob('*.json')) if answers.exists() else []:
+        answer = json.loads(path.read_text())
+        left = len(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
+        if left:
+            found.append(notice('unapplied', answer['request_id'], answer['answered_at'], left))
+    return found
+
+
+def tell(profile, worker_profile):
+    """Make the alerts say exactly `open_notices`, through the capture worker's own outbox (the inbox
+    its profile names, which the alerts observer already reads). Returns one line for the log and
+    the night report; whatever goes wrong is said there and never stops the caller."""
+    try:
+        notices = open_notices(profile)
+        if not worker_profile:
+            return f'{len(notices)} open, told nowhere: sueno.json names no alerts_worker_profile'
+        from capture_inbox import Inbox
+        from provider_status import Alerts, tell_harvest
+        worker = json.loads(Path(absolute_path(worker_profile, 'config alerts_worker_profile')).read_text())
+        inbox = Path(absolute_path(worker['inbox'], 'worker profile inbox'))
+        if not inbox.is_file():
+            raise ValueError('the worker profile names no existing inbox')
+        binding = json.loads(Path(absolute_path(worker['binding'], 'worker profile binding')).read_text())
+        tell_harvest(Alerts(Inbox(inbox, binding)), str(Path(profile['state_dir']).resolve()), notices)
+        return f'{len(notices)} open'
+    except Exception as error:  # noqa: BLE001 - said, and the work it speaks of goes on
+        return f'could not be told ({type(error).__name__}: {error})'
+
+
+def expire(profile, request, *, now=None, by=None):
+    """Give up waiting for a pending request so the session can be asked again: explicitly by the
+    owner, or `by` the sleep whose wake is given.
 
     The request is kept under expired_requests: a late answer is still ingested.
     """
@@ -1132,7 +1221,8 @@ def expire(profile, request, *, now=None):
             if 'since_turn' not in pending:
                 recovered = planned_range(profile, request)
                 pending.update(recovered or dict(since_turn=None, provenance='range unavailable'))
-            entry.setdefault('expired_requests', []).append(dict(entry.pop('pending_request'), expired_at=now.isoformat()))
+            entry.setdefault('expired_requests', []).append(dict(
+                entry.pop('pending_request'), expired_at=now.isoformat(), **(dict(expired_by=by) if by else {})))
             # The renewed question gets a distinct ID, stable through ordinary replans.
             entry['renewals'] = entry.get('renewals', 0) + 1
             checkpoint(cursor_path, state)
@@ -1193,14 +1283,15 @@ def ineligibility(profile, key, destination, view=None):
     return view[name] if view and name in view else decide(specs[0], profile['being'])
 
 
-def hold_pending(profile, key, request, reason, now=None):
-    """Keep the request pending and record why it was not admitted or accepted."""
+def hold_pending(profile, key, request, reason, now=None, *, stopped=False):
+    """Keep the request pending and record why it was not admitted or accepted (`stopped`: the
+    refusal also wrote STOP)."""
     cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     found = find_request(state, request)
     if found is None:
         return
-    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat())
+    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(), **(dict(stopped=True) if stopped else {}))
     checkpoint(cursor_path, state)
 
 
@@ -1362,9 +1453,16 @@ def answer_text(deliveries, oid, address):
 
 def collect_answer(profile, request, *, now=None):
     """Read one request's answer from the core record and, when it is answered, accept it
-    with the answering turn's harness. Pending and held answers change nothing."""
+    with the answering turn's harness. Pending and held answers change nothing; an answer the
+    parser refuses is `invalid`: not accepted, its cursor does not move, and the reason is kept.
+    The sleep and the owner by hand both collect here."""
     found = read_core_answer(profile, request)
     if found['state'] == 'answered':
+        try:
+            parse_answer(found['text'])
+        except ValueError as error:
+            hold_pending(profile, None, request, f'invalid answer: {error}', now)
+            return dict(state='invalid', reason=str(error), linked_turns=found['linked_turns'])
         found['record'] = _accept(profile, request, found['text'], harness=found['harness'],
                                   answered_by=found['answered_by'], now=now)
     return found
@@ -1911,7 +2009,7 @@ def command(args, profile):
         if record:
             found.update(items=len(record['items']), source_instance=record.get('source_instance'))
         print(json.dumps(found, ensure_ascii=False))
-        return 0 if found['state'] != 'held' else 4
+        return 0 if found['state'] not in ('held', 'invalid') else 4
     elif args.command == 'expire':
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))
     elif args.command == 'consolidate':
@@ -1927,6 +2025,10 @@ def command(args, profile):
             effect.pop('body', None)
             halted = halted or bool(effect.get('halted'))
             print(json.dumps(effect, ensure_ascii=False))
+        if before_effect:  # what was applied stops being told as pending
+            import sueno_watch
+            told = tell(profile, sueno_watch.load(args.sueno_config).get('alerts_worker_profile'))
+            print(json.dumps(dict(notices=told), ensure_ascii=False))
         return 4 if halted else 0
     else:
         _, cursor_path, _, nights = state_paths(profile)

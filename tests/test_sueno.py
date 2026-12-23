@@ -46,7 +46,7 @@ if cmd == 'owner':
         with sqlite3.connect(control['gateway']) as con:
             con.execute('INSERT INTO incoming_updates VALUES (?,?,?,?)', (999, control['human_at'], 'done',
                         json.dumps(dict(message={{'message_thread_id': 1, 'from': dict(id={human}, is_bot=False)}}))))
-    print(json.dumps(dict(conversation=rest[0], engine='new')))
+    print(json.dumps(dict(conversation=rest[0], engine=control.get('engine', 'new'))))
 elif cmd == 'admit':
     duplicate = any(e['conversation'] == rest[0] and e['dedup'] == rest[4] for e in entries)
     if not duplicate:  # UNIQUE(conversation, dedup), as the real journal
@@ -715,7 +715,7 @@ def turn_in(gateway, at, thread, title=None, chat=100, status='done'):
         con.commit()
 
 
-def test_the_night_report_says_how_many_topics_with_turns_have_a_path_and_which(sueno):
+def test_the_night_report_says_from_how_many_topics_with_turns_something_arrived(sueno):
     s = sueno
     turn_in(s.gateway, NOW - 4 * HOUR, 7, 'Garden')
     turn_in(s.gateway, NOW - 5 * HOUR, 8)
@@ -727,8 +727,10 @@ def test_the_night_report_says_how_many_topics_with_turns_have_a_path_and_which(
     [night] = sorted(harvest.state_paths(s.profile)[3].iterdir())
     lines = (night / 'report.md').read_text().splitlines()
     [line] = [x for x in lines if x.startswith('Coverage:')]
-    assert line.startswith('Coverage: 1 of 4 Topics with human turns in the last 24 h have an automatic memory '
-                           'path (covered: coreclaude); no path: Garden, General, thread 8. Read: ')
+    # Named by the harvest is not learned from: nothing has arrived from coreclaude.
+    assert line.startswith('Coverage: 0 of 4 Topics with human turns in the last 24 h have an accepted harvest '
+                           'answer; named by the harvest, nothing arrived yet: coreclaude; no path: Garden, '
+                           'General, thread 8. Read: ')
     assert 'Yesterday' not in line and line.endswith('gateway.')
     assert json.loads((night / 'plan.json').read_text())['coverage'] == line
 
@@ -737,11 +739,11 @@ def test_coverage_that_cannot_be_read_is_said_and_never_holds_the_night(sueno):
     s = sueno
     cfg = sueno_watch.load(s.cfg)
     os.unlink(s.gateway)
-    assert sueno_watch.topic_coverage(cfg, {'100:1': 'one'}) == \
+    assert sueno_watch.topic_coverage(cfg, {'100:1': 'one'}, {}) == \
         'Coverage: unknown, a source could not be read (Unreadable).'
 
 
-def coverage_of(s, monkeypatch, core_events, covered):
+def coverage_of(s, monkeypatch, core_events, covered, arrived=None):
     """The line over the fixture's Gateway store plus synthetic core events (a watched entry's)."""
     cfg = sueno_watch.load(s.cfg)
     real = sueno_watch.human_turns
@@ -749,7 +751,7 @@ def coverage_of(s, monkeypatch, core_events, covered):
         lambda found: (found[0] + [dict(at=at, source='core:daimon-alpha', id=f'o{i}', conversation=conversation)
                                    for i, (at, conversation) in enumerate(core_events)], found[1], found[2]))(
         real(cfg, days)))
-    return sueno_watch.topic_coverage(cfg, covered)
+    return sueno_watch.topic_coverage(cfg, covered, arrived or {})
 
 
 def test_a_topic_is_its_chat_and_thread_and_a_relayed_general_counts_once(sueno, monkeypatch):
@@ -758,15 +760,17 @@ def test_a_topic_is_its_chat_and_thread_and_a_relayed_general_counts_once(sueno,
     turn_in(s.gateway, NOW - 4 * HOUR, 7, 'Orchard', chat=200)  # same thread number, another chat
     turn_in(s.gateway, NOW - 5 * HOUR, None, 'Lobby', chat=100, status='journaled')  # General, relayed to a core
     turn_in(s.gateway, NOW + 2 * HOUR, 9, 'Tomorrow', chat=100)  # after now: not counted
-    line = coverage_of(s, monkeypatch, [(NOW - 5 * HOUR, '100:0')], {'100:7': 'garden', '100:1': 'one'})
-    assert line.startswith('Coverage: 2 of 4 Topics with human turns in the last 24 h have an automatic memory '
-                           'path (covered: garden, one); no path: Lobby, Orchard. Read: ')
+    line = coverage_of(s, monkeypatch, [(NOW - 5 * HOUR, '100:0')], {'100:7': 'garden', '100:1': 'one'},
+                       {'100:7': '2026-12-20', '200:7': '2026-12-21'})  # an answer of a Topic no longer named
+    assert line.startswith('Coverage: 1 of 4 Topics with human turns in the last 24 h have an accepted harvest '
+                           'answer (latest: garden 2026-12-20); named by the harvest, nothing arrived yet: one; '
+                           'no path: Lobby, Orchard. Read: ')
     assert 'Tomorrow' not in line
 
 
 def test_a_core_topic_without_a_gateway_title_is_named_by_its_entry(sueno, monkeypatch):
     line = coverage_of(sueno, monkeypatch, [(NOW - HOUR, '300:5')], {'100:1': 'one'})
-    assert '(covered: one); no path: alpha.' in line
+    assert 'nothing arrived yet: one; no path: alpha.' in line
 
 
 @pytest.mark.parametrize('title', [b'\xff\xfe'])
@@ -774,7 +778,269 @@ def test_a_title_of_another_type_never_breaks_the_line_or_the_night(sueno, monke
     s = sueno
     turn_in(s.gateway, NOW - 4 * HOUR, 8, title)
     line = coverage_of(s, monkeypatch, [], {'100:1': 'one'})
-    assert line.startswith('Coverage: 1 of 2 ') and 'no path: thread 8' in line
+    assert line.startswith('Coverage: 0 of 2 ') and 'no path: thread 8' in line
     monkeypatch.setattr(sueno_watch, 'topic_key', lambda *a: (_ for _ in ()).throw(TypeError('bad')))
-    assert sueno_watch.topic_coverage(sueno_watch.load(s.cfg), {}) == \
+    assert sueno_watch.topic_coverage(sueno_watch.load(s.cfg), {}, {}) == \
         'Coverage: unknown, a source could not be read (TypeError).'
+
+
+# A sleep collects by itself what earlier sleeps asked, no request holds the others' place for ever,
+# and whatever waits, expired or was not applied is told through the capture worker's alerts.
+
+@pytest.fixture
+def nights(core_profile, tmp_path, monkeypatch):
+    """Sleeps in a row, with a capture worker whose outbox the observer reads."""
+    s = build(core_profile, tmp_path, monkeypatch, canary_once=False)
+    from capture_inbox import Inbox
+    binding = dict(subject='fixture')
+    (tmp_path / 'worker-binding.json').write_text(json.dumps(binding))
+    s.inbox = Inbox(tmp_path / 'capture.sqlite', binding)
+    s.worker = tmp_path / 'worker.json'
+    s.worker.write_text(json.dumps(dict(binding=str(tmp_path / 'worker-binding.json'), inbox=str(s.inbox.path))))
+    s.configure = lambda **keys: Path(s.cfg).write_text(json.dumps(dict(json.loads(Path(s.cfg).read_text()), **keys)))
+    s.configure(alerts_worker_profile=str(s.worker))
+    s.at = NOW
+    s.count = 0
+
+    def night():
+        """One more sleep; returns the requests it created or resumed."""
+        if s.count:
+            assert s.wake() in ('sleep ended', 'stopped')
+            human_turn(s.gateway, s.at + HOUR)
+            s.at += 4 * HOUR
+            monkeypatch.setenv('SUENO_NOW', s.at.isoformat())
+        s.count += 1
+        assert s.wake() == 'woke (silence)'
+        s.sh('night')
+        return set(harvest.wake_requests(s.profile, s.current_wake()['id']))
+
+    def told():
+        """The open incidents, as the observer receives them: {state: [(summary, action)]}."""
+        from provider_status import Alerts, safe_projection
+        Alerts(s.inbox)
+        with s.inbox.connect() as con:
+            kinds = {digest: json.loads(problem)['harvest']['state'] for digest, problem in con.execute(
+                "SELECT id, problem_json FROM operational_alerts WHERE state='open'")}
+            keys = [row[0] for row in con.execute('SELECT id FROM operational_alerts ORDER BY rowid')]
+        found = {}
+        for key, item in zip(keys, safe_projection(s.inbox)['items']):
+            if item['processing_state'] == 'open':
+                found.setdefault(kinds[key], []).append((item['summary'], item['action']))
+        return found
+    s.night, s.told = night, told
+    s.report = lambda: sorted(harvest.state_paths(s.profile)[3].iterdir())[-1].joinpath('report.md').read_text()
+    s.destination = lambda rid: harvest.find_request(
+        harvest.load_cursors(harvest.state_paths(s.profile)[1]), rid)[2]['destination']
+    s.answer = lambda rid, raw, **more: put_docs(core_store(s.profile), harvest_original(rid),
+                                                 *answering_turn(f'o-{rid[:12]}', raw, **more))
+    return s
+
+
+def test_the_next_sleep_collects_by_itself_and_tells_until_the_owner_applies(nights):
+    s = nights
+    [rid] = s.night()
+    assert s.told() == {}  # asked tonight: nothing is late
+    s.answer(rid, ONE_PRACTICE.format('the practice'))
+    assert rid not in s.night() and rid not in s.pending()
+    assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+    assert s.rows() == []  # writing to the memory stays by hand
+    [(summary, action)] = s.told()['unapplied']
+    assert rid[:8] in summary and '1 item(s) left' in summary and '--apply' in action
+    assert f'request {rid[:8]}: collected, 1 item(s)' in s.report()
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    assert harvest.main(['consolidate', '--profile', profile, '--apply', '--sueno-config', s.cfg]) == 0
+    assert len(s.rows()) == 1 and 'unapplied' not in s.told()  # and the apply itself closes it
+
+
+INVALID = ['no block at all, with a private phrase', '<harvest>{"items": 3}</harvest>', '<harvest>{broken</harvest>']
+
+
+@pytest.mark.parametrize('raw', INVALID)
+def test_an_invalid_answer_is_not_collected_and_leaves_its_place_the_same_night(nights, raw):
+    s = nights
+    [rid] = s.night()
+    asked = s.destination(rid)
+    s.answer(rid, raw)
+    [other] = s.night()
+    assert s.destination(other) != asked and rid not in s.pending()
+    state = harvest.load_cursors(harvest.state_paths(s.profile)[1])
+    _, entry, record = harvest.find_request(state, rid)
+    assert 'through_turn' not in entry and record['expired_by'] == s.current_wake()['id']  # no cursor moved
+    assert not (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+    [(summary, action)] = s.told()['expired']
+    assert 'no valid harvest block' in summary and rid in action
+    assert 'private phrase' not in summary + action
+
+
+def test_collecting_by_hand_refuses_the_same_invalid_answer(nights, capsys):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, 'no block at all')
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    capsys.readouterr()
+    assert harvest.main(['collect', '--profile', profile, '--request-id', rid]) == 4
+    assert json.loads(capsys.readouterr().out)['state'] == 'invalid' and rid in s.pending()
+
+
+def test_a_request_never_answered_is_told_then_expires_and_another_topic_is_asked(nights):
+    s = nights
+    [rid] = s.night()
+    asked = s.destination(rid)
+    assert s.night() == {rid}  # one more chance: resumed, and told from now on
+    [(summary, action)] = s.told()['waiting']
+    assert rid[:8] in summary and 'not been answered' in summary and 'usable answer: 1.' in summary
+    [other] = s.night()
+    assert s.destination(other) != asked and rid not in s.pending()
+    assert set(s.told()) == {'expired'} and 'not been answered' in s.told()['expired'][0][0]
+    s.answer(other, ONE_PRACTICE.format('x'), session='100:1~1', conversation='100:1')
+    s.answer(rid, ONE_PRACTICE.format('late'))  # nothing asked is lost: the late answer is accepted
+    assert harvest.collect_answer(s.profile, rid, now=s.at)['state'] == 'answered'
+    assert 'expired' not in {n['state'] for n in harvest.open_notices(s.profile)}
+
+
+def test_an_expired_topic_is_asked_again_and_its_notice_closes(nights):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, 'no block at all')
+    [other] = s.night()
+    harvest.ingest(s.profile, other, 'nothing new', now=s.at)
+    [renewed] = s.night()
+    assert renewed != rid and s.destination(renewed) == '100:2' and s.told() == {}
+
+
+def test_a_held_answer_takes_no_place_and_expires(nights):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, ONE_PRACTICE.format('x'), originals=[f'o-{rid[:12]}', 'o-another'])
+    [other] = s.night()
+    assert other != rid and rid in s.pending()  # still waiting, and another Topic was asked tonight
+    assert 'is held' in s.told()['waiting'][0][0]
+    s.night()
+    assert rid not in s.pending() and 'is held' in s.told()['expired'][0][0]
+
+
+def test_a_record_that_cannot_be_read_never_stops_the_others(nights, monkeypatch):
+    s = nights
+    [rid] = s.night()
+    real = harvest.read_core_answer
+    monkeypatch.setattr(harvest, 'read_core_answer', lambda profile, request: (
+        (_ for _ in ()).throw(sqlite3.DatabaseError('malformed')) if request == rid else real(profile, request)))
+    [other] = s.night()
+    assert other != rid and 'could not be read' in s.told()['waiting'][0][0]
+
+
+def test_the_bound_is_configurable_and_checked(nights):
+    s = nights
+    s.configure(expire_after_sleeps=1)
+    [rid] = s.night()
+    s.night()
+    assert rid not in s.pending()
+    for bad in (0, -1, 1.5, True, 'two'):
+        s.configure(expire_after_sleeps=bad)
+        with pytest.raises(ValueError, match='expire_after_sleeps'):
+            harvest_sueno.load(s.cfg)
+
+
+def test_a_request_planned_by_hand_expires_too(nights):
+    s = nights
+    hand = harvest.plan(s.profile, now=NOW - HOUR)['requests'][0]['request_id']
+    s.night()
+    assert hand in s.pending() and s.told()['waiting']
+    s.night()
+    assert hand not in s.pending()
+
+
+def test_running_the_night_twice_counts_one_sleep(nights):
+    s = nights
+    [rid] = s.night()
+    s.night()
+    s.sh('night')
+    wake = json.loads(Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active']).read_text())
+    Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active']).write_text(
+        json.dumps(dict(wake, state='sleeping')))
+    s.sh('night')  # as after a crash before the wake ended
+    assert s.pending()[rid][1]['unanswered']['wakes'] == [wake['id']]
+    assert s.report().count(f"## Sleep {wake['id']}") == 1
+
+
+def test_a_refused_admission_tells_that_stop_holds_every_sleep(nights):
+    s = nights
+    s.control(engine='old')
+    s.night()
+    assert s.stop.exists()
+    [(summary, _)] = s.told()['waiting']
+    assert 'admission was refused' in summary and 'STOP' in summary
+
+
+@pytest.mark.parametrize('arrives', ['stop', 'human'])
+def test_stop_or_a_human_holds_the_collection(nights, monkeypatch, arrives):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, ONE_PRACTICE.format('x'))
+    real = harvest_sueno.guard
+
+    def guard(cfg, effect):
+        if effect == 'collection':
+            if arrives == 'stop':
+                s.stop.parent.mkdir(parents=True, exist_ok=True)
+                s.stop.touch()
+            else:
+                human_turn(s.gateway, s.at - dt.timedelta(minutes=1))
+        return real(cfg, effect)
+    monkeypatch.setattr(harvest_sueno, 'guard', guard)
+    s.night()
+    assert rid in s.pending() and not (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+
+
+def test_a_sleep_that_only_resumes_writes_its_night_report_and_keeps_the_plan(nights, monkeypatch):
+    s = nights
+    [rid] = s.night()
+    [first] = harvest.state_paths(s.profile)[3].iterdir()
+    plan = (first / 'plan.json').read_bytes()
+    s.at += 20 * HOUR  # the next night is another day
+    assert s.night() == {rid}
+    second = sorted(harvest.state_paths(s.profile)[3].iterdir())[-1]
+    assert second != first and not (second / 'plan.json').exists() and (first / 'plan.json').read_bytes() == plan
+    text = (second / 'report.md').read_text()
+    assert 'Coverage: ' in text and f'request {rid[:8]}: resumed' in text and 'notices: 1 open' in text
+
+
+@pytest.mark.parametrize('worker', [None, 'missing', 'no-inbox', 'other-binding'])
+def test_alerts_that_cannot_be_written_are_said_and_stop_nothing(nights, worker):
+    s = nights
+    value = json.loads(s.worker.read_text())
+    if worker == 'no-inbox':
+        s.worker.write_text(json.dumps(dict(value, inbox=str(s.tmp / 'absent.sqlite'))))
+    if worker == 'other-binding':
+        Path(value['binding']).write_text('{"subject":"another"}')
+    s.configure(alerts_worker_profile=None if worker is None else
+                str(s.tmp / 'absent.json') if worker == 'missing' else str(s.worker))
+    [rid] = s.night()
+    assert rid in s.pending() and len(s.journal()) == 1 and not (s.tmp / 'absent.sqlite').exists()
+    assert ('told nowhere' if worker is None else 'could not be told') in s.report()
+
+
+def test_two_harvests_on_one_worker_never_close_each_other(nights):
+    s = nights
+    from provider_status import Alerts, tell_harvest
+    one = dict(state='waiting', request='12345678-1234-5678-9abc-123456789abc', since='2026-12-20T00:00:00Z',
+               count=1, cause='held')
+    tell_harvest(Alerts(s.inbox), 'another harvest', [one])
+    s.night()
+    assert len(s.told()['waiting']) == 1
+    tell_harvest(Alerts(s.inbox), 'another harvest', [])
+    assert s.told() == {}
+
+
+def test_a_harvest_notice_is_built_only_from_checked_fields():
+    from provider_status import ALERTS_PROBLEM_CODES, HARVEST_CAUSES, HARVEST_PROBLEMS, harvest_notice
+    good = dict(state='waiting', request='12345678-1234-5678-9abc-123456789abc', since='2026-12-20T00:00:00Z',
+                count=10 ** 6, cause='held')
+    for state in HARVEST_PROBLEMS:
+        for cause in HARVEST_CAUSES if state != 'unapplied' else [None]:
+            summary, action = harvest_notice(dict(good, state=state, cause=cause))
+            assert len(summary) <= 280 and len(action) <= 500, (state, cause, len(summary))
+    assert {code for _, code in HARVEST_PROBLEMS.values()} <= ALERTS_PROBLEM_CODES
+    for bad in (dict(state='other'), dict(request='a title'), dict(since='yesterday'), dict(count='3'),
+                dict(cause='any text'), dict(request=None)):
+        assert harvest_notice(dict(good, **bad)) is None

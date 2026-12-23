@@ -218,10 +218,12 @@ def topic_key(chat, thread):
     return (str(chat), str(thread or 0))
 
 
-def topic_coverage(cfg, covered, hours=24):
+def topic_coverage(cfg, covered, arrived, hours=24):
     """One line for the night report: of the Topics with a human turn in the last `hours` (and not
-    after now), how many have an automatic memory path, and which. `covered` maps each conversation
-    the harvest names ("<chat>:<thread>") to its name. Derived from the stores the watcher already
+    after now), from how many something has arrived, and which. `covered` maps each conversation the
+    harvest names ("<chat>:<thread>") to its name, and `arrived` each one with an accepted answer to
+    the latest one's date: being named is not being learned from, so the named Topics that never
+    answered are listed apart. Derived from the stores the watcher already
     reads (the watched core entries and the Gateway store), each opened read-only and closed at once
     (an open reader delays the store's checkpoint). It is a statement, never a gate: anything that
     goes wrong while building it makes it say unknown, and the night goes on."""
@@ -245,13 +247,17 @@ def topic_coverage(cfg, covered, hours=24):
         for event in events:  # a core's own Topic is named by its entry when the Gateway has no title
             if event['source'].startswith('core:') and not titles.get(key(event)):
                 titles[key(event)] = event['source'][5:].removeprefix('daimon-')
-        have = sorted(names[t] for t in active if t in names)
+        dates = {topic_key(*(conversation.partition(':')[::2])): date for conversation, date in arrived.items()}
+        have = sorted(f'{names[t]} {dates[t]}' for t in active if t in names and t in dates)
+        silent = sorted(names[t] for t in active if t in names and t not in dates)
         lack = sorted(titles.get(t) or ('General' if t[1] == '0' else f'thread {t[1]}')
                       for t in active if t not in names)
         line = (f'Coverage: {len(have)} of {len(active)} Topics with human turns in the last {hours:g} h have '
-                'an automatic memory path')
+                'an accepted harvest answer')
         if have:
-            line += f" (covered: {', '.join(have)})"
+            line += f" (latest: {', '.join(have)})"
+        if silent:
+            line += f"; named by the harvest, nothing arrived yet: {', '.join(silent)}"
         if lack:
             line += f"; no path: {', '.join(lack)}"
         return line + f". Read: {', '.join(read)}."
