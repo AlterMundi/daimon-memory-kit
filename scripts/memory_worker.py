@@ -113,12 +113,19 @@ def _enter_head(state_dir, inbox, owner, prior, *, new_cycle=False):
     return head
 
 
-# One start (the daily timer) goes on with the same batch while it advances: another run begins at
-# once, with the same per-run step budget, as long as the run before ended only because that budget
-# ran out and saved new consultation steps (or moved the head). A provider refusal, the host's daily
-# call cap, a spent batch or any other ending ends the start. At most this many runs per start:
-# one batch's whole step limit at 8 steps per run.
+# One start (the daily timer) goes on with the same batch while it advances: another capture run
+# begins at once, with the same per-run step budget, as long as the run before ended only because
+# that budget ran out and saved new consultation steps (or moved the head). Only capture continues:
+# organization, index and everything after the worker run once per start. A provider refusal, a
+# spent batch or any other ending ends the start. The bounds of a start are its runs and its time:
+# at most MAX_RUNS_PER_START runs (one batch's whole step limit at 8 steps per run), and another run
+# begins only if a whole worst-case run (navigation steps x the native turn deadline) fits in what is
+# left of the start's own time budget, which stays below the unit's TimeoutStartSec. No daily call
+# cap bounds capture: the host's `daily_cap` belongs to the Decisions pool used by sleep triage, not
+# to capture's native dispatch.
 MAX_RUNS_PER_START = 8
+START_SECONDS = 1500        # the generated unit allows 30 minutes; the rest is for backup and triage
+TURN_SECONDS = 300          # the native turn deadline by default (generation.timeout_seconds)
 
 
 def _position(state_dir):
@@ -130,11 +137,16 @@ def _position(state_dir):
         return None
 
 
-def run(memory, inbox, state_dir, proposer, context, **settings):
-    """One start of the worker: a cycle of runs over the phases (see run_once), continued at once
-    while capture advances. The runs after the first continue the same cycle: the head keeps the
-    step count it had when the start began, so the next start compares against that, and a run
-    that saves nothing because the daily cap refused it is not a stop when the start advanced."""
+def run(memory, inbox, state_dir, proposer, context, *, start_seconds=START_SECONDS, worst_run_seconds=None,
+        **settings):
+    """One start of the worker: a run over the phases (see run_once), then capture alone again at
+    once while it advances and a whole worst-case run fits in the start's time. The runs after the
+    first continue the same cycle: the head keeps the step count it had when the start began, so
+    the next start compares against that, and ending for time or runs after progress is a normal
+    end. The result is the start's: every phase's latest receipt and every hold of all its runs."""
+    began = time.monotonic()
+    if worst_run_seconds is None:
+        worst_run_seconds = settings.get('navigation_steps', 4) * TURN_SECONDS
     before = _position(state_dir)
     result = run_once(memory, inbox, state_dir, proposer, context, **settings)
     count = 1
@@ -142,10 +154,12 @@ def run(memory, inbox, state_dir, proposer, context, **settings):
         capture = result['status']['phases'].get('capture', {})
         after = _position(state_dir)
         if (capture.get('reason_code') != 'navigation_budget_exhausted' or before is None or after is None
-                or after == before or (after[0] == before[0] and after[1] < before[1])):
+                or after == before or (after[0] == before[0] and after[1] < before[1])
+                or time.monotonic() - began + worst_run_seconds > start_seconds):
             break
         before = after
-        result = run_once(memory, inbox, state_dir, proposer, context, _run=count + 1, **settings)
+        result = run_once(memory, inbox, state_dir, proposer, context, _run=count + 1,
+                          _carry=result['status'], **settings)
         count += 1
     return result
 
@@ -154,7 +168,7 @@ def run_once(memory, inbox, state_dir, proposer, context, *, organize=None, max_
         source_budget_bytes=64000, source_max_bytes=None, source_page_bytes=None,
         navigation_steps=4, retrieval='hybrid',
         capture_limit=32, index_limit=32, notice_sender=None, snapshot_policy=None, set_aside_command=None,
-        _run=1):
+        _run=1, _carry=None):
     """Invoke finite phases under one launcher lock, preserving each phase journal.
 
     `organize()` must return idle/complete/pending/deferred and own resumable,
@@ -205,13 +219,19 @@ def run_once(memory, inbox, state_dir, proposer, context, *, organize=None, max_
         status=dict(schema=SCHEMA,owner=owner,state='running',observed=True,run=_run,
                     started_ns=started,updated_ns=started,phase=None,steps=0,phases={},
                     observation='Last foreground receipt, not proof of current process liveness.')
+        if _carry is not None:
+            # A run that continues the start: the start's receipts so far are kept (every phase's
+            # latest receipt, every hold, once each), and its start time stays the start's.
+            status.update(started_ns=_carry['started_ns'],phases=dict(_carry.get('phases',{})))
+            if _carry.get('held_from_dmk'):
+                status['held_from_dmk']=json.loads(json.dumps(_carry['held_from_dmk']))
         path=state_dir/'worker-status.json'
         checkpoint(path,status)
         # Before any work, and again before every capture step: the head batch and how many cycles
         # have started with it. Each new head is recorded where the head changes, before it is
         # worked on, so a cycle cut short (even by SystemExit) during any batch leaves it behind.
         head_path=state_dir/HEAD
-        held=set()
+        held=set() if _carry is None else set(PHASES)-{'capture'}  # only capture continues a start
         unreadable_now=None
         try:
             prior=read_state(head_path)
@@ -244,7 +264,9 @@ def run_once(memory, inbox, state_dir, proposer, context, *, organize=None, max_
                 Alerts(inbox).resolve('capture-head:'+owner)  # it advanced since the last cycle began
         outcomes=[]
         cursor=0
-        while len(outcomes)<max_steps and len(held)<len(PHASES):
+        # A continuing run takes one capture step: it goes on with the batch, never begins the next.
+        steps_here=1 if _carry is not None else max_steps
+        while len(outcomes)<steps_here and len(held)<len(PHASES):
             phase=PHASES[cursor%len(PHASES)]
             cursor+=1
             if phase in held:
@@ -390,7 +412,7 @@ def run_once(memory, inbox, state_dir, proposer, context, *, organize=None, max_
             status['set_aside_unreadable']=True  # unknown, never reported as none
         states=[status['phases'].get(p,{}).get('state') for p in PHASES]
         status.update(state='idle' if states==['idle']*len(PHASES) else 'pending',
-                      phase=None,updated_ns=time.time_ns(),budget_exhausted=len(outcomes)==max_steps)
+                      phase=None,updated_ns=time.time_ns(),budget_exhausted=len(outcomes)==steps_here)
         checkpoint(path,status)
         return dict(status=status,outcomes=outcomes)
 

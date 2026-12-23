@@ -1,9 +1,12 @@
 ## [Unreleased]
 
 - One worker start goes on with the batch while it advances: when a run ends only because its
-  consultation steps ran out and it saved new ones, another run begins at once (same per-run
-  budget, the daily call cap untouched, at most 8 runs per start). A batch that needs three runs
-  completes in one daily start. Ending the day at the cap after progress is not a stop.
+  consultation steps ran out and it saved new ones, another capture run begins at once (same
+  per-run budget; organization, index, backup and triage still once per start; never the next
+  batch). Capture has no daily call cap (`daily_cap` is the Decisions pool's), so a start is bounded
+  by 8 runs and by its own time, `budgets.start_seconds` (default 1500): another run begins only if
+  a whole worst-case run fits. The start's report keeps every receipt and hold of all its runs.
+  Ending for time or runs after progress is not a stop.
 - A capture batch is stopped only when it makes no progress: the consultation steps it has saved,
   compared at the start of each cycle with the start of the previous one. A healthy batch that
   needs several runs no longer raises `capture_stopped`. A batch has a total limit of 64 answered

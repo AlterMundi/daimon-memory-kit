@@ -89,16 +89,29 @@ title is refused by that rule; the head then stops visibly, and `set-aside` is i
 
 A start of the worker (the daily timer) does not leave a batch that is advancing for the next
 day. When a run ends only because its consultation steps ran out (`navigation_steps`, 8 on
-CompAII) and it saved new steps or moved the head, the worker begins another run at once, in its
-own loop: no model waits or watches, the per-run budget stays the same, and the host's daily call
-cap is untouched. Anything else ends the start: the batch completes and nothing more is pending,
-a provider refusal (including the daily cap), a spent batch, an error, or a run that saved
-nothing. A start runs at most 8 times (one batch's whole step limit at 8 steps per run); the next
-start goes on. The runs of one start are one cycle: the head keeps the step count it had when
-the start began, so the next start compares against that. Ending the day at the cap after
-progress is therefore not a stop and raises nothing; a start the cap refused before any answer
-saved nothing, and the next start says so. The worker status says which run of the start it is
-(`run`).
+CompAII) and it saved new steps or moved the head, the worker begins another capture run at
+once, in its own loop: no model waits or watches and the per-run budget stays the same. Only
+capture continues, one capture step per continuing run: organization, index, backup and triage
+run once per start, and a continuing run never begins the next batch (it waits for the next
+start). Anything else ends the start: the batch completes, a provider refusal, a spent batch, an
+error, or a run that saved nothing.
+
+The bounds of a start are its runs and its time. No daily call cap bounds capture: the host's
+`daily_cap` belongs to the Decisions pool that sleep triage uses, not to capture's native
+dispatch. So a start runs at most 8 times (one batch's whole step limit at 8 steps per run),
+and it begins another run only if a whole worst-case run still fits in its own time budget:
+`budgets.start_seconds` in the profile (default 1500, at most 1700, below the generated unit's
+30-minute `TimeoutStartSec`), where a worst-case run is every navigation step at the native turn
+deadline with its terminal retries (`navigation_steps` x `generation.timeout_seconds` x
+(1 + `terminal_retries`)). With the defaults (8 x 300 s x 2) no second run fits; a profile that
+wants continuation lowers the turn deadline or raises both the unit's timeout and
+`start_seconds`.
+
+The runs of one start are one cycle: the head keeps the step count it had when the start began,
+so the next start compares against that. Ending for time or runs after progress is a normal end
+and raises nothing; a start that saved nothing is said by the next start. The start's report
+(the worker status) keeps every phase's latest receipt and every hold of all its runs, once
+each, and says which run it is (`run`).
 
 ## When capture stops
 

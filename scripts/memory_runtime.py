@@ -123,7 +123,7 @@ def profile(path):
         "source_budget_bytes": None,
         "navigation_steps": 32,
     }
-    if set(budgets) - (set(limits) | {"source_max_bytes", "source_page_bytes", "terminal_retries"}) or not set(limits) <= set(budgets) or any(
+    if set(budgets) - (set(limits) | {"source_max_bytes", "source_page_bytes", "terminal_retries", "start_seconds"}) or not set(limits) <= set(budgets) or any(
         type(budgets[k]) is not int
         or budgets[k] < 1
         or (ceiling is not None and budgets[k] > ceiling)
@@ -133,6 +133,9 @@ def profile(path):
     ceiling = budgets.get("source_max_bytes", budgets["source_budget_bytes"])
     if type(ceiling) is not int or ceiling < budgets["source_budget_bytes"]:
         raise ValueError("source_max_bytes must cover source_budget_bytes")
+    start = budgets.get("start_seconds", 1500)
+    if type(start) is not int or not 60 <= start <= 1700:
+        raise ValueError("start_seconds must be an integer from 60 to 1700 (below the unit's 30 minutes)")
     retries = budgets.get("terminal_retries", 1)
     if type(retries) is not int or not 0 <= retries <= 3:
         raise ValueError("terminal_retries must be an integer from 0 to 3")
@@ -239,7 +242,12 @@ def run(value, profile_path=None):
         # The exact operation an alert names to set a held batch aside (or withdraw a selection
         # again); the being can run it.
         set_aside_command=_operation("set-aside", profile_path),
-        **value["budgets"],
+        # Another capture run begins only if a whole worst-case run still fits in the start's time:
+        # every navigation step at the native turn deadline, each with its terminal retries.
+        worst_run_seconds=value["budgets"]["navigation_steps"] * (
+            (value["generation"].get("timeout_seconds", 300) if isinstance(value.get("generation"), dict) else 300)
+            * (1 + value["budgets"].get("terminal_retries", 1))),
+        **{k: v for k, v in value["budgets"].items() if k != "terminal_retries"},
     )
     if 'routine_backup' in value.get('snapshots',{}):
         refresh_backup(value,inbox,result)

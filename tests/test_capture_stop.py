@@ -1060,13 +1060,13 @@ def test_a_head_that_cannot_be_prepared_for_its_source_budget_alerts_at_the_next
 # keeping its per-run step budget and the host's daily call cap untouched.
 
 def start(memory, inbox, state, propose, binding, **kw):
-    """One daily start: runs continue at once while capture advances."""
+    """One daily start: capture runs continue at once while it advances (and a run fits in time)."""
     return worker(memory, inbox, state, propose, binding, max_steps=3, retrieval='lexical',
-                  set_aside_command=COMMAND, **dict(dict(navigation_steps=2), **kw))['status']
+                  set_aside_command=COMMAND, **dict(dict(navigation_steps=2, worst_run_seconds=1), **kw))['status']
 
 
 def capped(calls, allowed):
-    """The host's daily cap refuses the call after `allowed` calls today."""
+    """A provider refusal (here a rate limit) after `allowed` calls today."""
     from provider_status import ProviderProblem
     inner = healthy(calls)
     def propose(request, path):
@@ -1154,3 +1154,40 @@ def test_a_start_runs_at_most_eight_times_and_the_next_start_goes_on(setup, monk
     assert memory_worker.MAX_RUNS_PER_START == 8 and status['run'] == 8 and len(calls) == 16
     status = start(memory, inbox, state, endless(calls), binding)
     assert open_alerts(inbox) == [] and len(calls) == 32
+
+
+def test_only_capture_continues_a_start_and_the_start_keeps_every_hold(setup):
+    """SabioAstra r1 on #165: organization ran again after each continuation, and a hold reported
+    by the first run vanished from the start's report."""
+    memory, inbox, state, _, binding, _, _ = setup
+    organized = []
+    def organize():
+        organized.append(1)
+        return dict(state='pending', reason_code='rate_limited', held_from_dmk=1, event_key='organization:e1')
+    calls = []
+    status = start(memory, inbox, state, healthy(calls), binding, organize=organize)
+    assert status['run'] == 3 and len(organized) == 1  # once per start, though refused
+    assert status['phases']['organization']['reason_code'] == 'rate_limited'
+    assert status['held_from_dmk']['count'] == 1 and len(status['held_from_dmk']['receipts']) == 1
+    assert 'index' in status['phases'] and status['phases']['capture']['state'] == 'complete'
+    assert json.loads((state/'worker-status.json').read_text()) == status
+
+
+def test_a_start_begins_another_run_only_if_a_whole_worst_case_run_fits(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    status = start(memory, inbox, state, healthy(calls), binding, start_seconds=1500, worst_run_seconds=1500)
+    assert status['run'] == 1 and len(calls) == 2   # 8 steps x 300 s would not fit: one run only
+    assert open_alerts(inbox) == [] and 'stopped' not in status
+    status = start(memory, inbox, state, healthy(calls), binding, start_seconds=1500, worst_run_seconds=1500)
+    assert open_alerts(inbox) == [] and 'stopped' not in status  # ending for time after progress is normal
+
+
+def test_a_continuing_run_never_begins_the_next_batch(setup):
+    memory, inbox, state, binding = two_batches(setup)
+    calls = []
+    status = start(memory, inbox, state, healthy(calls), binding, capture_limit=1)
+    assert status['phases']['capture']['state'] == 'complete' and status['run'] == 3
+    assert not (state/'batch-2.json').exists()  # the next batch waits for the next start
+    start(memory, inbox, state, healthy([]), binding, capture_limit=1)
+    assert (state/'batch-2.json').exists()
