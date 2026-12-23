@@ -165,7 +165,10 @@ def gateway_events(path, human, since):
             """SELECT u.update_id, COALESCE(o.captured_at, u.updated_at), u.status,
                       COALESCE(json_extract(u.payload_json,'$.message.message_thread_id'),
                                json_extract(u.payload_json,'$.edited_message.message_thread_id'),
-                               json_extract(u.payload_json,'$.callback_query.message.message_thread_id'))
+                               json_extract(u.payload_json,'$.callback_query.message.message_thread_id')),
+                      COALESCE(json_extract(u.payload_json,'$.message.chat.id'),
+                               json_extract(u.payload_json,'$.edited_message.chat.id'),
+                               json_extract(u.payload_json,'$.callback_query.message.chat.id'))
                  FROM incoming_updates u
                  LEFT JOIN original_ingress_order o ON o.channel='telegram' AND o.event_id=CAST(u.update_id AS TEXT)
                 WHERE COALESCE(json_extract(u.payload_json,'$.message.from.id'),
@@ -178,9 +181,9 @@ def gateway_events(path, human, since):
             (human, since.isoformat())).fetchall()
         running = con.execute("SELECT EXISTS(SELECT 1 FROM turns WHERE status='running' AND from_user_id=?)",
                               (human,)).fetchone()[0]
-    for update_id, at, status, thread in rows:
+    for update_id, at, status, thread, chat in rows:
         events.append(dict(at=iso_time(at), source='gateway' if status != 'journaled' else 'gateway:relayed',
-                           id=f'tg:{update_id}', conversation=thread))
+                           id=f'tg:{update_id}', conversation=thread, chat=chat))
     return events, bool(running)
 
 
@@ -210,38 +213,50 @@ def human_turns(cfg, days):
     return sorted(events, key=lambda e: e['at']), running, read
 
 
+def topic_key(chat, thread):
+    """A Topic as the Gateway names it: (chat, thread), a message outside any thread being thread 0."""
+    return (str(chat), str(thread or 0))
+
+
 def topic_coverage(cfg, covered, hours=24):
-    """One line for the night report: of the Topics with a human turn in the last `hours`, how many
-    have an automatic memory path, and which. `covered` maps each conversation the harvest names
-    ("<chat>:<thread>") to its name. Derived from the stores the watcher already reads (the watched
-    core entries and the Gateway store), read-only; it is a statement, never a gate. A Topic is its
-    thread: a conversation the Gateway relays to a core is counted once."""
+    """One line for the night report: of the Topics with a human turn in the last `hours` (and not
+    after now), how many have an automatic memory path, and which. `covered` maps each conversation
+    the harvest names ("<chat>:<thread>") to its name. Derived from the stores the watcher already
+    reads (the watched core entries and the Gateway store), each opened read-only and closed at once
+    (an open reader delays the store's checkpoint). It is a statement, never a gate: anything that
+    goes wrong while building it makes it say unknown, and the night goes on."""
     try:
+        until = now()
         events, _, read = human_turns(cfg, hours / 24)
-        titles = {}
+        events = [event for event in events if event['at'] <= until]
         with closing(open_ro(cfg['gateway_db'])) as con:
-            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
-                titles = {str(thread): title for thread, title in
-                          con.execute('SELECT thread_id, session_title FROM sessions') if title}
-    except (Unreadable, OSError, sqlite3.Error, ValueError) as error:
+            rows = (con.execute('SELECT chat_id, thread_id, session_title FROM sessions').fetchall()
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone()
+                    else [])
+        titles = {topic_key(chat, thread): str(title) if isinstance(title, str) else None
+                  for chat, thread, title in rows}
+        def key(event):
+            if event['source'].startswith('core:'):  # "<chat>:<thread>"
+                chat, _, thread = str(event['conversation']).partition(':')
+                return topic_key(chat, thread)
+            return topic_key(event.get('chat'), event['conversation'])
+        names = {topic_key(*(conversation.partition(':')[::2])): name for conversation, name in covered.items()}
+        active = {key(event) for event in events}
+        for event in events:  # a core's own Topic is named by its entry when the Gateway has no title
+            if event['source'].startswith('core:') and not titles.get(key(event)):
+                titles[key(event)] = event['source'][5:].removeprefix('daimon-')
+        have = sorted(names[t] for t in active if t in names)
+        lack = sorted(titles.get(t) or ('General' if t[1] == '0' else f'thread {t[1]}')
+                      for t in active if t not in names)
+        line = (f'Coverage: {len(have)} of {len(active)} Topics with human turns in the last {hours:g} h have '
+                'an automatic memory path')
+        if have:
+            line += f" (covered: {', '.join(have)})"
+        if lack:
+            line += f"; no path: {', '.join(lack)}"
+        return line + f". Read: {', '.join(read)}."
+    except Exception as error:  # noqa: BLE001 - a report line never stops the night
         return f'Coverage: unknown, a source could not be read ({type(error).__name__}).'
-    def thread(conversation):
-        return 'general' if conversation is None else str(conversation).rsplit(':', 1)[-1]
-    names = {thread(conversation): name for conversation, name in covered.items()}
-    active = {thread(event['conversation']) for event in events}
-    for event in events:  # a core's own Topic is named by its entry when the Gateway has no title
-        if event['source'].startswith('core:'):
-            titles.setdefault(thread(event['conversation']), event['source'][5:].removeprefix('daimon-'))
-    have = sorted(names[t] for t in active if t in names)
-    lack = sorted(titles.get(t) or ('General' if t == 'general' else f'thread {t}') for t in active if t not in names)
-    window = f'{hours:g} h'
-    line = (f'Coverage: {len(have)} of {len(active)} Topics with human turns in the last {window} have an '
-            f'automatic memory path')
-    if have:
-        line += f" (covered: {', '.join(have)})"
-    if lack:
-        line += f"; no path: {', '.join(lack)}"
-    return line + f". Read: {', '.join(read)}."
 
 
 def human_since(cfg, after):
