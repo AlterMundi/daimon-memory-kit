@@ -596,7 +596,7 @@ def saved_steps(state_dir, sequence):
     """The consultation steps batch `sequence` has saved (0 when it is not prepared): progress is
     measured from this durable count, so a cut or an error between two cycles counts as no progress."""
     job = read_state(Path(state_dir)/f'batch-{sequence}.json')
-    return 0 if job is ABSENT else selection_navigation.answered_steps(job.get('navigation'))
+    return 0 if job is ABSENT else selection_navigation.batch_answers(job)
 
 
 def head_operation(memory, state_dir, sequence, command):

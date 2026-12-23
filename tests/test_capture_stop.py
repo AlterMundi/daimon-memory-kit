@@ -962,10 +962,68 @@ def test_the_total_step_limit_alerts_in_the_same_cycle_and_names_set_aside(setup
     assert status['set_aside'] == [dict(sequence=1, state='set_aside', reason='requested')]
 
 
-def test_the_limit_is_eight_full_runs_and_counts_answered_steps_only():
+def test_the_batch_count_spans_reopened_attempts_and_counts_each_answer_once():
     assert selection_navigation.MAX_BATCH_STEPS == 64
-    nav = dict(steps=[dict(request={}, proposal={}), dict(request={})])  # the second was never answered
-    assert selection_navigation.answered_steps(nav) == 1 and selection_navigation.answered_steps(None) == 0
+    a, b, c = (dict(request={'n': n}, proposal={'p': n}, results=[]) for n in range(3))
+    unanswered = dict(request={'n': 9})
+    job = dict(prior_attempts=[dict(reason='CanonicalTitleConflict', proposal={}, navigation=dict(steps=[a, b]))],
+               navigation=dict(steps=[dict(a), c, unanswered],  # `a` reused after reopening: counted once
+                               source_limit_recoveries=[dict(responses=[b, dict(request={'n': 4}, proposal={})])]))
+    assert selection_navigation.batch_answers(job) == 4
+    assert selection_navigation.batch_answers({}) == 0
+
+
+def reopen(state):
+    """What reopening on a title conflict does to the batch file: the navigation is archived."""
+    path = state/'batch-1.json'
+    job = json.loads(path.read_text())
+    job.setdefault('prior_attempts', []).append(dict(reason='CanonicalTitleConflict', proposal=job.pop('proposal', {}),
+                                                     navigation=job.pop('navigation', {})))
+    job['context_attempt'] = job.get('context_attempt', 0) + 1
+    job['state'] = 'prepared'
+    path.write_text(json.dumps(job))
+
+
+def endless(calls):
+    return answers(calls, *[lambda s, n=n: search(n) for n in range(200)])
+
+
+def test_progress_and_the_limit_count_the_whole_batch_across_a_reopening(setup, monkeypatch):
+    memory, inbox, state, _, binding, _, _ = setup
+    monkeypatch.setattr(selection_navigation, 'MAX_BATCH_STEPS', 5)
+    calls = []
+    runs(memory, inbox, state, endless(calls), binding)      # two answers
+    reopen(state)
+    status = runs(memory, inbox, state, endless(calls), binding)  # two new answers in a new attempt
+    assert open_alerts(inbox) == [] and 'stopped' not in status
+    status = runs(memory, inbox, state, endless(calls), binding)  # began after new answers: quiet; fifth answer
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['reason'] == 'step_limit_reached' and stopped['cycles'] == 3 and len(calls) == 5
+    assert json.loads((state/'capture-head.json').read_text())['steps'] == 4  # the batch's count at this start
+
+
+@pytest.mark.parametrize('per_run,total,alerting_run', [
+    (8, 8, 1),     # the two limits equal
+    (8, 7, 1),     # total one below the run's budget
+    (8, 9, 2),     # total one above
+    (8, 64, 8),    # the default pair, where they always coincide
+])
+def test_the_total_limit_alerts_in_the_run_that_reaches_it(setup, monkeypatch, per_run, total, alerting_run):
+    memory, inbox, state, _, binding, _, _ = setup
+    monkeypatch.setattr(selection_navigation, 'MAX_BATCH_STEPS', total)
+    # Only the total limit is under test: the other guards that ask for a final answer are lifted.
+    monkeypatch.setattr(selection_navigation, 'MAX_NAVIGATION_INVOCATIONS', 1000)
+    monkeypatch.setattr(selection_navigation, 'MAX_COMPLETED_LOOKUP_ROUNDS', 1000)
+    calls = []
+    for run in range(1, alerting_run + 1):
+        status = runs(memory, inbox, state, endless(calls), binding, navigation_steps=per_run)
+        if run < alerting_run:
+            assert status['phases']['capture']['reason_code'] == 'navigation_budget_exhausted'
+            assert open_alerts(inbox) == [], run
+    assert status['phases']['capture']['reason_code'] == 'step_limit_reached' and len(calls) == total
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['reason'] == 'step_limit_reached' and stopped['cycles'] == alerting_run
+    assert stopped['operation'] == f"{COMMAND} --sequence 1 --reason '<why>'"
 
 
 def test_a_head_recorded_before_the_step_count_sets_its_baseline_without_alerting(setup):
@@ -980,3 +1038,17 @@ def test_a_head_recorded_before_the_step_count_sets_its_baseline_without_alertin
     assert json.loads((state/'capture-head.json').read_text())['steps'] == 0
     runs(memory, inbox, state, failing, binding)
     assert open_alerts(inbox)[0]['stopped']['reason'] == 'no_new_steps'
+
+
+def test_a_head_that_cannot_be_prepared_for_its_source_budget_alerts_at_the_next_start(setup):
+    """Oliva's state: the source closure exceeds the window, so no batch is ever prepared. No step
+    is saved, so the second cycle with that head alerts (not_prepared, nothing to set aside)."""
+    memory, inbox, state, _, binding, _, _ = setup
+    small = dict(source_budget_bytes=200, source_max_bytes=200)
+    status = runs(memory, inbox, state, forbidden, binding, **small)
+    assert status['phases']['capture']['reason_code'] == 'source_context_budget_exceeded'
+    assert open_alerts(inbox) == [] and not (state/'batch-1.json').exists()
+    status = runs(memory, inbox, state, forbidden, binding, **small)
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['reason'] == 'no_new_steps' and stopped['ended'] == 'source_context_budget_exceeded'
+    assert stopped['state'] == 'not_prepared' and stopped['operation'] is None and status['stopped'] == stopped

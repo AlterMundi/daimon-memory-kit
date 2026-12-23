@@ -94,7 +94,11 @@ before it is worked on, at the start of a cycle and before every capture step wi
 how many cycles have started with it and how many consultation steps the batch had saved when
 the cycle started (`capture-head.json` in the state directory). Progress is that durable
 count: a step counts once the selector's answer is saved, so a cut, an error or a cycle that
-saved nothing all count as no progress. The operational alert `capture_stopped` has three
+saved nothing all count as no progress. The count belongs to the batch, not to one attempt: the
+navigations archived when a batch is reopened (a title conflict) and answers set aside when a
+deferred source resumes all count, each answer once by its identity, so the number only grows.
+Progress and the total limit read the same number, and the total is checked before the run's
+own step budget, so a batch that reaches it on a run's last step alerts in that cycle. The operational alert `capture_stopped` has three
 causes:
 
 - the selection spent its corrections (`corrections_exhausted`), in the same cycle;
