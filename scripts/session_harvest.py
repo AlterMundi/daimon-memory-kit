@@ -521,6 +521,23 @@ def outstanding(cursors, notes):
     return by_destination, unmapped
 
 
+def saved_answers(profile, damaged=None):
+    """(path, answer) for every accepted answer. A file that is not one is left as it is, its path is
+    added to `damaged`, and the others go on: one broken file never stops a sleep or an apply."""
+    folder = state_paths(profile)[2]
+    for path in sorted(folder.glob('*.json')) if folder.exists() else []:
+        try:
+            answer = json.loads(path.read_text())
+            if not isinstance(answer['request_id'], str) or not isinstance(answer['items'], list):
+                raise ValueError('not an accepted answer')
+            parse_time(answer['answered_at'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if damaged is not None:
+                damaged.append(path)
+            continue
+        yield path, answer
+
+
 def used_request_ids(entry, answers):
     """IDs this session must never reuse: pending, retained expired and answered requests."""
     used = {old['request_id'] for old in entry.get('expired_requests', [])}
@@ -731,6 +748,9 @@ def body_label(owner, harness):
     return label if len(label.encode()) <= 128 and not any(c.isspace() for c in label) else None
 
 
+SLEEPS = '<!-- what each sleep of this day did -->'
+
+
 def plan(profile, *, now=None, wake=None, coverage=None):
     """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
     plan made for a sleep records the wake that created each request (`wake`, `wakes`).
@@ -825,7 +845,10 @@ def plan(profile, *, now=None, wake=None, coverage=None):
     night = nights / now.strftime('%Y-%m-%d')
     night.mkdir(parents=True, exist_ok=True, mode=0o700)
     checkpoint(night / 'plan.json', result)
-    (night / 'report.md').write_text(night_report(result, profile))
+    path = night / 'report.md'
+    # What the sleeps of this day did stays, whoever plans again.
+    _, marker, did = path.read_text().partition(SLEEPS) if path.exists() else ('', '', '')
+    path.write_text(night_report(result, profile) + (f'\n{marker}{did}' if marker else ''))
     if profile['mode'] == 'live' and not blocked:
         state = load_cursors(cursor_path)
         for item in selected:
@@ -869,7 +892,7 @@ def parse_answer(raw):
             raise ValueError('harvest item must be an object')
         item = {k: CONTROL.sub('', v) if isinstance(v, str) else v for k, v in item.items()}
         kind, destination, text = item.get('kind'), item.get('destination'), item.get('text')
-        kind = LEGACY_KINDS.get(kind, kind)
+        kind = LEGACY_KINDS.get(kind, kind) if isinstance(kind, str) else None
         if kind not in KINDS or destination not in DESTINATIONS:
             raise ValueError('harvest item has an unsupported kind or destination')
         if kind == 'project' and destination == 'dmk':
@@ -1057,13 +1080,10 @@ def settle_accepted(profile):
     expired (an acceptance interrupted between its two writes). Returns the settled request IDs.
     Evidence that does not agree (the answer names another session than the cursor holding its
     request) raises ValueError: nothing is guessed."""
-    _, cursor_path, answers, _ = state_paths(profile)
-    if not answers.exists():
-        return []
+    cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     settled = []
-    for path in sorted(answers.glob('*.json')):
-        answer = json.loads(path.read_text())
+    for _, answer in saved_answers(profile):
         found = find_request(state, answer.get('request_id'))
         if found is None:
             continue
@@ -1096,15 +1116,13 @@ def claim(profile, request, wake):
 def wake_requests(profile, wake):
     """The requests a wake created or resumed, from their one record (pending, expired or
     answered): its budget. {request: record}."""
-    _, cursor_path, answers, _ = state_paths(profile)
-    state = load_cursors(cursor_path)
+    state = load_cursors(state_paths(profile)[1])
     found = {}
     for entry in state['sessions'].values():
         for record in [entry.get('pending_request') or {}] + entry.get('expired_requests', []):
             if wake in record.get('wakes', []):
                 found[record['request_id']] = record
-    for path in sorted(answers.glob('*.json')) if answers.exists() else []:
-        record = json.loads(path.read_text())
+    for _, record in saved_answers(profile):
         if wake in record.get('wakes', []):
             found[record['request_id']] = record
     return found
@@ -1115,6 +1133,24 @@ def pending_requests(profile):
     state = load_cursors(state_paths(profile)[1])
     return {e['pending_request']['request_id']: (key, e['pending_request'])
             for key, e in state['sessions'].items() if e.get('pending_request')}
+
+
+def expired_requests(profile):
+    """{request: (conversation, record)} for every expired new-core request, whoever expired it."""
+    return {old['request_id']: (old.get('destination') or core_conversation_of(key), old)
+            for key, entry in load_cursors(state_paths(profile)[1])['sessions'].items()
+            for old in entry.get('expired_requests', []) if CORE_SESSION_KEY.fullmatch(key)}
+
+
+def mark_admitted(profile, request, now=None):
+    """The question was given to its core (or that is unknown): from here its wait counts."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    pending = find_request(state, request)[2]
+    pending.setdefault('admitted_at', (now or now_utc()).isoformat())
+    if pending.get('held', {}).get('stopped'):
+        pending.pop('held')  # that refusal is over
+    checkpoint(cursor_path, state)
 
 
 def mark_unanswered(profile, request, wake, cause, reason, now=None):
@@ -1136,11 +1172,13 @@ def expired_in(profile, wake):
             for old in entry.get('expired_requests', []) if old.get('expired_by') == wake}
 
 
+REQUEST_ID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
 def accepted_dates(profile):
     """{conversation: date of its latest accepted answer}: what really arrived."""
-    answers, found = state_paths(profile)[2], {}
-    for path in answers.glob('*.json') if answers.exists() else []:
-        answer = json.loads(path.read_text())
+    found = {}
+    for _, answer in saved_answers(profile):
         key = answer.get('destination') or core_conversation_of(answer.get('session_id'))
         found[key] = max(found.get(key, ''), answer['answered_at'][:10])
     return found
@@ -1151,36 +1189,54 @@ def open_notices(profile):
     kept, so a notice can neither be missed nor outlive its reason):
     - waiting: a pending request that a later sleep found without a usable answer, or whose
       admission was refused;
-    - expired: a session's latest request, expired by a sleep, until the session is asked again or
-      answers;
-    - unapplied: an accepted answer with items `consolidate --apply` has not written."""
+    - expired: a conversation's latest request, expired by a sleep, until the conversation is asked
+      again or answers, in whichever session, or the profile no longer names it;
+    - unapplied: an accepted answer with items `consolidate --apply` has not written;
+    - damaged: an answer file that cannot be read (one not named by a request ID is only in the
+      sleep's report: its name is not repeated)."""
     def notice(state, request, since, count, cause=None):
         return dict(state=state, request=request, count=count, **({'cause': cause} if cause else {}),
                     since=parse_time(since).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
 
     def asked(record):  # the oldest records kept no planning time
         return record.get('planned_at') or record['through_at']
-    found = []
-    _, cursor_path, answers, _ = state_paths(profile)
-    for entry in load_cursors(cursor_path)['sessions'].values():
+    found, damaged = [], []
+    answers = [answer for _, answer in saved_answers(profile, damaged)]
+    named = {spec.get('conversation') for _, spec, _ in named_entries(profile)}
+    waiting, expired, answered = set(), {}, {}  # by conversation: a session ends, its conversation goes on
+
+    def latest_answer(conversation, at):
+        answered[conversation] = max(parse_time(at), answered.get(conversation, parse_time(at)))
+    for key, entry in load_cursors(state_paths(profile)[1])['sessions'].items():
+        if entry.get('last_answered_at'):
+            latest_answer(core_conversation_of(key), entry['last_answered_at'])
+        for old in entry.get('expired_requests', []):
+            expired.setdefault(old.get('destination') or core_conversation_of(key), []).append(old)
         pending = entry.get('pending_request')
         if pending:
+            waiting.add(pending.get('destination') or core_conversation_of(key))
             unanswered, held = pending.get('unanswered'), pending.get('held')
             if unanswered or held:
                 cause = unanswered['cause'] if unanswered else 'refused' if held.get('stopped') else 'held'
                 found.append(notice('waiting', pending['request_id'], asked(pending),
                                     len((unanswered or {}).get('wakes', [])), cause))
-            continue
-        latest = max(entry.get('expired_requests', []), key=lambda old: parse_time(old['expired_at']), default={})
-        if latest.get('expired_by') and (not entry.get('last_answered_at')
-                                         or parse_time(entry['last_answered_at']) < parse_time(latest['expired_at'])):
+    for answer in answers:
+        latest_answer(answer.get('destination') or core_conversation_of(answer.get('session_id')),
+                      answer['answered_at'])
+    for conversation, olds in expired.items():
+        latest = max(olds, key=lambda old: parse_time(old['expired_at']))
+        if latest.get('expired_by') and conversation in named - waiting and (
+                conversation not in answered or answered[conversation] < parse_time(latest['expired_at'])):
             found.append(notice('expired', latest['request_id'], asked(latest),
                                 len(latest['unanswered']['wakes']), latest['unanswered']['cause']))
-    for path in sorted(answers.glob('*.json')) if answers.exists() else []:
-        answer = json.loads(path.read_text())
+    for answer in answers:
         left = len(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
         if left:
             found.append(notice('unapplied', answer['request_id'], answer['answered_at'], left))
+    for path in damaged:
+        if REQUEST_ID.fullmatch(path.stem):
+            changed = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
+            found.append(notice('damaged', path.stem, changed, 0))
     return found
 
 
@@ -1283,15 +1339,17 @@ def ineligibility(profile, key, destination, view=None):
     return view[name] if view and name in view else decide(specs[0], profile['being'])
 
 
-def hold_pending(profile, key, request, reason, now=None, *, stopped=False):
-    """Keep the request pending and record why it was not admitted or accepted (`stopped`: the
-    refusal also wrote STOP)."""
+def hold_pending(profile, key, request, reason, now=None, *, refused_in=None):
+    """Keep the request pending and record why it was not admitted or accepted (`refused_in`: the
+    sleep whose admission was refused, which also wrote STOP)."""
     cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     found = find_request(state, request)
     if found is None:
         return
-    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(), **(dict(stopped=True) if stopped else {}))
+    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(), **(dict(stopped=True) if refused_in else {}))
+    if refused_in and refused_in not in found[2].setdefault('refused_in', []):
+        found[2]['refused_in'].append(refused_in)
     checkpoint(cursor_path, state)
 
 
@@ -1321,6 +1379,10 @@ def ingress_item(profile, request, *, now=None):
                              text=QUESTIONNAIRE.format(being=profile['being'], since=pending['since'])))
 
 
+# The core has still to finish an original in one of these phases (daimon-core model.rs `Phase`).
+CORE_HOLDS = {'queued', 'submitting', 'accepted', 'retained_unsent'}
+
+
 def read_core_answer(profile, request):
     """What the core recorded for one harvest question, read-only.
 
@@ -1331,7 +1393,9 @@ def read_core_answer(profile, request):
     that turn's session harness, read from the core record and nowhere else.
     The answering turn must carry only the question (exclusive coverage); otherwise, and on
     any other doubt, the answer is held and nothing is accepted.
-    Returns dict(state='pending'|'held'|'answered', ...).
+    Returns dict(state='pending'|'held'|'answered', ...); a pending one says in `core` whether
+    the core never had the question ('absent'), still has to finish it ('holds') or is done with it
+    ('over': resolved by hand, cut, uncertain).
     """
     state = load_cursors(state_paths(profile)[1])
     found = find_request(state, request)
@@ -1348,11 +1412,13 @@ def read_core_answer(profile, request):
         originals = con.execute("SELECT id, body FROM docs WHERE kind='original' "
                                 "AND json_extract(body, '$.dedup') = ?", (harvest_dedup(request),)).fetchall()
         if not originals:
-            return dict(state='pending', reason='the core has not admitted the question yet')
+            return dict(state='pending', core='absent', reason='the core has not admitted the question yet')
         if len(originals) != 1:
             return dict(state='held', reason=f'{len(originals)} originals carry the question')
         oid, body = originals[0]
         original = require(json.loads(body), dict, 'core original')
+        phase = original.get('phase')
+        core = 'holds' if isinstance(phase, dict) and phase.get('phase') in CORE_HOLDS else 'over'
         author = original.get('author') or {}
         if not isinstance(author, dict) or (author.get('kind'), author.get('name')) != ('module', HARVEST_MODULE):
             return dict(state='held', reason='the original is not authored by module harvest')
@@ -1366,10 +1432,10 @@ def read_core_answer(profile, request):
             "SELECT id, body FROM docs WHERE kind='turn' AND EXISTS "
             "(SELECT 1 FROM json_each(body, '$.originals') WHERE value = ?)", (oid,))]
         if not turns:
-            return dict(state='pending', reason='no turn has taken the question yet', linked_turns=0)
+            return dict(state='pending', core=core, reason='no turn has taken the question yet', linked_turns=0)
         states = [(turn.get('state') or {}) for _, turn in turns]
         if any(st.get('state') != 'finished' for st in states):
-            return dict(state='pending', reason='a turn carrying the question has not finished',
+            return dict(state='pending', core=core, reason='a turn carrying the question has not finished',
                         linked_turns=len(turns))
         completed = [(tid, turn) for (tid, turn), st in zip(turns, states)
                      if isinstance(st.get('result'), dict) and st['result'].get('result') == 'completed']
@@ -1708,19 +1774,17 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
     `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
     run there: that effect and the rest are held (marked `halted`), and every effect already
     performed stays checkpointed, so a later run resumes with exactly one write per item."""
-    _, _, answers, _ = state_paths(profile)
-    effects = []
-    if not answers.exists():
-        return effects
+    damaged = []
+    files = list(saved_answers(profile, damaged))  # one list, validated and then processed
+    effects = [dict(destination=None, action='hold', request_id=path.stem, item=None,
+                    reason='the answer file cannot be read; it is left as it is') for path in damaged]
     live = apply and profile['mode'] == 'live'
     view = None
-    files = sorted(answers.glob('*.json'))  # one list, validated and then processed
-    for path in files:  # before any effect, one file at a time: a kept pool that is not absolute stops the run
-        pool = json.loads(path.read_text()).get('pool') or {}
+    for _, answer in files:  # before any effect, one file at a time: a kept pool that is not absolute stops the run
+        pool = answer.get('pool') or {}
         if pool.get('database') is not None:
             absolute_path(pool['database'], 'state answer pool.database')
-    for path in files:
-        answer = json.loads(path.read_text())
+    for path, answer in files:
         done = set(answer.get('consolidated', []))
         if set(range(len(answer['items']))) <= done:
             continue  # completed: no eligibility read
@@ -1933,10 +1997,8 @@ def night_report(result, profile):
         lines += ['## Project notes, by Topic (never DMK; for each Topic\'s own record)', '']
         for topic in topics:
             lines += [f'### {topic.stem}', '', topic.read_text().rstrip(), '']
-    answers_dir = Path(profile['state_dir']) / 'answers'
     filed = []
-    for path in sorted(answers_dir.glob('*.json')) if answers_dir.exists() else []:
-        answer = json.loads(path.read_text())
+    for _, answer in saved_answers(profile):
         unfiled = unfiled_project_items(answer)
         if 'project_updates' not in answer and 'project_updates_malformed' not in answer and not unfiled:
             continue

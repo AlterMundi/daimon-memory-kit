@@ -22,9 +22,14 @@ pending request, then its answer), and every step can run again without duplicat
   performs nothing; the request stays pending with its wake, and the next authorized run continues it;
 - every sleep first runs `collect` on the requests asked before it, with the owner's own reader: an
   answer that reader does not accept is not collected and moves no cursor;
+- no valid answer that arrived is passed over: `collect` also reads the expired requests, so the plan
+  that follows never asks a range that was answered late. A conversation whose expired question its
+  core still holds is not asked again until that question is over: two in the queue would share one
+  turn, and an answer to both is held;
 - no request takes the others' place for ever. One without a usable answer is told from the first
   later sleep that finds it so, and expires by itself: at once when its answer is invalid (it
-  can never be accepted), otherwise in the `expire_after_sleeps`-th such sleep (default 2). The
+  can never be accepted), otherwise in the `expire_after_sleeps`-th such sleep (default 2). Only
+  sleeps after its question was given to the core count; before that, the refused admissions do. The
   sleep that expires a request asks another conversation, never the same one again;
 - what waits, what expired and what was collected and not applied is told through the capture
   worker's alerts (`session_harvest.open_notices`, derived from the records at the end of each run);
@@ -39,6 +44,7 @@ Documented in docs/sueno.md.
 import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -135,10 +141,10 @@ def guard(cfg, effect):
     return None
 
 
-def admit(cfg, harvest, profile, rid):
+def admit(cfg, harvest, profile, rid, wake):
     """Journal `harvest:<rid>` for its core. Idempotent (see the module docstring)."""
     def refuse(reason):  # kept on the request too: STOP holds every sleep, so it has to be told
-        harvest.hold_pending(profile, None, rid, reason, sueno_watch.now(), stopped=True)
+        harvest.hold_pending(profile, None, rid, reason, sueno_watch.now(), refused_in=wake['id'])
         return stop(cfg, reason)
     try:
         # DMK names the item: conversation, dedup harvest:<rid> and the module harvest payload, after
@@ -160,13 +166,49 @@ def admit(cfg, harvest, profile, rid):
         code, admitted, err = flag(cfg, 'admit', key, 'old', 'owner_socket', 'return', ingress['dedup'],
                                    json.dumps(ingress['payload'], ensure_ascii=False))
     except subprocess.TimeoutExpired as error:  # unknown outcome: the next run admits again, harmlessly
+        harvest.mark_admitted(profile, rid, sueno_watch.now())
         return report('held', reason=f'the admission did not answer ({error}); it is retried', request_id=rid)
     journaled = isinstance(admitted, dict) and admitted.get('admission') == 'journaled' \
         and admitted.get('owner') == 'new' and not admitted.get('handover')
     if code != 0 or not journaled:
         return refuse(f'request {rid} was not journaled for {key} ({admitted or err}); a direct admission is a '
                       'refusal')
+    harvest.mark_admitted(profile, rid, sueno_watch.now())
     return report('journaled', request_id=rid, conversation=key, duplicate=bool(admitted.get('duplicate')))
+
+
+def read(profile, harvest, rid):
+    try:
+        return harvest.collect_answer(profile, rid, now=sueno_watch.now())
+    except Exception as error:  # noqa: BLE001 - one unreadable record never stops the others
+        return dict(state='unreadable', reason=f'{type(error).__name__}: {error}',
+                    store=isinstance(error, (OSError, sqlite3.Error)))
+
+
+def collect_late(cfg, profile, harvest, wake, log):
+    """Read the expired requests again. Returns (the conversations that cannot be asked yet, None), or
+    (None, why it is held)."""
+    not_yet = set()
+    for rid, (conversation, record) in sorted(harvest.expired_requests(profile).items()):
+        if record.get('unanswered', {}).get('cause') == 'invalid':
+            continue  # its turn is over, and its answer never becomes valid
+        held = guard(cfg, 'collection')
+        if held:
+            return None, held
+        name, found = f'request {rid[:8]}', read(profile, harvest, rid)
+        if found['state'] == 'answered':
+            log.append(f"{name}: collected late, {len(found['record']['items'])} item(s)")
+        elif found['state'] == 'invalid':
+            harvest.mark_unanswered(profile, rid, wake['id'], 'invalid', found['reason'], sueno_watch.now())
+            log.append(f"{name}: expired, and its late answer is invalid ({found['reason']})")
+        elif found.get('core') == 'holds':
+            not_yet.add(conversation)
+            log.append(f'{name}: expired, but its core still holds it; its conversation is not asked again yet')
+        elif found.get('store'):
+            not_yet.add(conversation)
+            log.append(f"{name}: expired, and its record could not be read ({found['reason']}); its conversation "
+                       'is not asked again yet')
+    return not_yet, None
 
 
 def collect(cfg, profile, harvest, wake, log):
@@ -176,11 +218,7 @@ def collect(cfg, profile, harvest, wake, log):
         held = guard(cfg, 'collection')
         if held:
             return None, held
-        name = f'request {rid[:8]}'
-        try:
-            found = harvest.collect_answer(profile, rid, now=sueno_watch.now())
-        except Exception as error:  # noqa: BLE001 - one unreadable record never stops the others
-            found = dict(state='unreadable', reason=f'{type(error).__name__}: {error}')
+        name, found = f'request {rid[:8]}', read(profile, harvest, rid)
         states[rid] = found['state']
         if found['state'] == 'answered':
             log.append(f"{name}: collected, {len(found['record']['items'])} item(s)")
@@ -190,8 +228,15 @@ def collect(cfg, profile, harvest, wake, log):
                 sueno_watch.iso_time(planned) >= sueno_watch.iso_time(wake['at']):
             continue  # asked in this very sleep: nothing is late yet
         cause = 'unanswered' if found['state'] == 'pending' else found['state']
+        refused = 0
+        if found.get('core') == 'absent' and record.get('wake') and not record.get('admitted_at'):
+            # Its core never had the question: this sleep admits it, unless too many were refused.
+            cause, refused = 'refused', len(record.get('refused_in', []))
+            if refused < cfg['expire_after_sleeps']:
+                log.append(f'{name}: not admitted yet')
+                continue
         sleeps = harvest.mark_unanswered(profile, rid, wake['id'], cause, found['reason'], sueno_watch.now())
-        if cause != 'invalid' and sleeps < cfg['expire_after_sleeps']:
+        if cause != 'invalid' and max(sleeps, refused) < cfg['expire_after_sleeps']:
             log.append(f"{name}: {cause} ({found['reason']}); it still waits")
             continue
         held = guard(cfg, 'expiry')
@@ -208,10 +253,14 @@ def tell_and_report(cfg, profile, harvest, wake, log):
     log = log + ['notices: ' + harvest.tell(profile, cfg.get('alerts_worker_profile'))]
     night = harvest.state_paths(profile)[3] / sueno_watch.now().strftime('%Y-%m-%d')
     night.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path, heading = night / 'report.md', f"## Sleep {wake['id']}\n"
+    path, heading = night / 'report.md', f"\n## Sleep {wake['id']}\n\n"
     text = path.read_text() if path.exists() else (
         f"# Sleep harvest · {profile['being']} · {night.name}\n\n{coverage(cfg, profile, harvest)}\n")
-    path.write_text(text.split(heading)[0].rstrip() + f'\n\n{heading}\n' + ''.join(f'- {line}\n' for line in log))
+    if harvest.SLEEPS not in text:
+        text = f'{text.rstrip()}\n\n{harvest.SLEEPS}\n'
+    if heading not in text:  # the same sleep run again adds to its section
+        text += heading
+    path.write_text(text + ''.join(f'- {line}\n' for line in log))
 
 
 def coverage(cfg, profile, harvest):
@@ -243,6 +292,13 @@ def sleep(cfg, profile, harvest, log):
     # An accepted answer is settled from its one record before any budget is counted: a request
     # whose answer was saved is never pending again, never resumed and never admitted again.
     harvest.settle_accepted(profile)
+    damaged = []
+    for _ in harvest.saved_answers(profile, damaged):
+        pass
+    log.extend(f'answer file {path.name} cannot be read; it is left as it is' for path in damaged)
+    not_yet, held = collect_late(cfg, profile, harvest, wake, log)
+    if held:
+        return report('held', reason=held)
     states, held = collect(cfg, profile, harvest, wake, log)
     if held:
         return report('held', reason=held)
@@ -266,9 +322,11 @@ def sleep(cfg, profile, harvest, log):
         if held:
             return report('held', reason=held)
         # At most one question per wake per Topic: a conversation the wake carries is not planned
-        # again, and one whose request it expired leaves its place to another.
+        # again, one whose request it expired leaves its place to another, and one whose expired
+        # question is still in its core waits.
         scoped = json.loads(json.dumps(profile))
-        carried = {record.get('destination') for record in mine.values()} | harvest.expired_in(profile, wake['id'])
+        carried = {record.get('destination') for record in mine.values()} | not_yet \
+            | harvest.expired_in(profile, wake['id'])
         for source in harvest.inventory_sources(scoped):
             source['entries'] = [e for e in source['entries'] if e.get('conversation') not in carried]
         planned = harvest.plan(scoped, now=sueno_watch.now(), wake=wake['id'],
@@ -280,7 +338,7 @@ def sleep(cfg, profile, harvest, log):
     pending = harvest.pending_requests(profile)
     for rid in sorted(mine):
         if rid in pending and states.get(rid, 'pending') == 'pending':
-            outcome = admit(cfg, harvest, profile, rid)
+            outcome = admit(cfg, harvest, profile, rid, wake)
             if outcome != 'journaled':
                 return outcome
     unowned = sorted(rid for rid, (_, record) in pending.items() if not record.get('wake'))

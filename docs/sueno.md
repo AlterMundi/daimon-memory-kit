@@ -35,11 +35,23 @@ one that asked it. What each request gets:
   first later sleep that finds it so, it is told. It expires by itself in the
   `expire_after_sleeps`-th such sleep (default 2). A held or unreadable request
   gains nothing from another admission, so it does not use the wake's budget.
+  Sleeps count from the one that gave the question to its core. Before that, only
+  refused admissions count, against the same number.
 
-An expiry is the same one the owner has by hand: the range is kept, a late
-answer is still accepted, and the conversation is asked again under a new
-request. The sleep that expires a request does not ask that conversation again;
-its place goes to another one.
+An expiry is the same one the owner has by hand: the range is kept, and the
+conversation is asked again under a new request. The sleep that expires a request
+does not ask that conversation again; its place goes to another one.
+
+No valid answer that arrived is passed over. Every sleep, before it plans, also
+reads the expired requests again, whoever expired them:
+
+- A late valid answer is collected and moves the cursor, so its range is not asked
+  again. This holds also after the renewed question was asked or answered.
+- While the core still has the expired question in its queue or in a turn, its
+  conversation is not asked again: two harvest questions in the queue would share
+  one turn, and an answer to both is held. The same holds while that core's store
+  cannot be read. If the core's entry is down and the question never got in, the
+  sleep cannot know it; a shared turn is then held, told, and asked again.
 
 ## What is told
 
@@ -48,19 +60,25 @@ derived from the saved requests and answers. There is one incident for each:
 - a pending request that a later sleep found without a usable answer, or whose
   admission was refused (a refusal writes STOP, which holds every sleep);
 - a request that expired by itself, until its conversation is asked again or
-  answers;
+  answers, also in another session, or the profile no longer names it. If a
+  conversation goes back to an engine the harvest cannot ask, take it out of the
+  profile;
 - an accepted answer with items that are not applied, including the ones held
-  for the owner.
+  for the owner;
+- an answer file that cannot be read. It is left as it is, and the sleep and
+  `consolidate` go on with the others.
 
 They are written to the capture worker's own outbox, the one the alerts observer
 already reads: `alerts_worker_profile` names the worker's profile. An incident
-closes when its reason ends, at the next of those runs. It carries the request
+closes when its reason ends, at the next of those runs. A closed incident is never
+reopened; a reason that returns opens a new one. An incident carries the request
 ID, dates, counts and a reason from a closed list, never a title or any text of
 an answer. Without the key, or if the outbox cannot be written, the night report
 says so and the sleep goes on.
 
 The night report has one section for each sleep, with what it collected, expired,
-resumed and planned. A sleep that only resumes a request writes its report too.
+resumed and planned. Planning again on the same day keeps the earlier sections. A
+sleep that only resumes a request writes its report too.
 
 ## One record per request, and every step can run again
 

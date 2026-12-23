@@ -1040,10 +1040,238 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
     good = dict(state='waiting', request='12345678-1234-5678-9abc-123456789abc', since='2026-12-20T00:00:00Z',
                 count=10 ** 6, cause='held')
     for state in HARVEST_PROBLEMS:
-        for cause in HARVEST_CAUSES if state != 'unapplied' else [None]:
+        for cause in HARVEST_CAUSES if state in ('waiting', 'expired') else [None]:
             summary, action = harvest_notice(dict(good, state=state, cause=cause))
             assert len(summary) <= 280 and len(action) <= 500, (state, cause, len(summary))
     assert {code for _, code in HARVEST_PROBLEMS.values()} <= ALERTS_PROBLEM_CODES
     for bad in (dict(state='other'), dict(request='a title'), dict(since='yesterday'), dict(count='3'),
                 dict(cause='any text'), dict(request=None)):
         assert harvest_notice(dict(good, **bad)) is None
+
+
+# No valid answer that arrived is ever passed over: what expired is still read, before planning.
+
+def queued(rid, phase):
+    kind, doc = harvest_original(rid)
+    return kind, dict(doc, phase=dict(phase=phase))
+
+
+def cursor(s, session='core:corecodex:100:2~1'):
+    return harvest.load_cursors(harvest.state_paths(s.profile)[1])['sessions'][session]
+
+
+def expired_first(s):
+    """Three sleeps: the first asks, the third expires it and asks another Topic. The first's ID."""
+    [rid] = s.night()
+    s.night()
+    s.night()
+    assert rid not in s.pending() and s.destination(rid) == '100:2'
+    return rid
+
+
+def test_an_answer_that_arrives_after_the_expiry_is_collected_and_its_range_is_not_asked_again(nights):
+    s = nights
+    rid = expired_first(s)
+    s.answer(rid, ONE_PRACTICE.format('the late practice'))
+    s.night()
+    assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+    assert '100:2' not in {record['destination'] for _, record in s.pending().values()}
+    assert cursor(s)['last_request'] == rid and 'expired_requests' not in cursor(s)
+    assert f'request {rid[:8]}: collected late, 1 item(s)' in s.report()
+    assert set(s.told()) <= {'unapplied', 'waiting'} and rid[:8] in s.told()['unapplied'][0][0]
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    assert harvest.main(['consolidate', '--profile', profile, '--apply', '--sueno-config', s.cfg]) == 0
+    assert len(s.rows()) == 1
+
+
+def test_an_answer_that_arrives_after_the_renewed_question_is_collected_too(nights):
+    s = nights
+    rid = expired_first(s)
+    [other] = [r for r in s.pending()]
+    harvest.ingest(s.profile, other, 'nothing new', now=s.at)
+    [renewed] = s.night()
+    assert s.destination(renewed) == '100:2'
+    s.answer(rid, ONE_PRACTICE.format('the late practice'))
+    s.answer(renewed, 'nothing new, I answered this already')
+    s.night()
+    saved = {p.stem: json.loads(p.read_text())['items'] for p in harvest.state_paths(s.profile)[2].glob('*.json')}
+    assert len(saved[rid]) == 1 and saved[renewed] == []
+
+
+def test_a_request_expired_by_hand_is_still_read(nights):
+    s = nights
+    [rid] = s.night()
+    harvest.expire(s.profile, rid, now=s.at)
+    s.answer(rid, ONE_PRACTICE.format('the late practice'))
+    s.night()
+    assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+
+
+@pytest.mark.parametrize('phase, waits', [('queued', True), ('submitting', True), ('accepted', True),
+                                          ('retained_unsent', True), ('resolved', False), ('uncertain', False)])
+def test_a_conversation_is_not_asked_again_while_the_core_still_holds_its_expired_question(nights, phase, waits):
+    """Two harvest questions in the core's queue would share one turn, and its answer would be held."""
+    s = nights
+    rid = expired_first(s)
+    put_docs(core_store(s.profile), queued(rid, phase))
+    harvest.ingest(s.profile, *s.pending(), 'nothing new', now=s.at)
+    s.night()
+    assert ('100:2' in {record['destination'] for _, record in s.pending().values()}) is not waits
+    if waits:
+        assert s.told()['expired'] and f'request {rid[:8]}: expired, but its core still holds it' in s.report()
+        s.answer(rid, ONE_PRACTICE.format('the late practice'))
+        s.night()
+        assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+
+
+def test_a_store_that_cannot_be_read_does_not_pass_over_an_expired_question(nights, monkeypatch):
+    s = nights
+    rid = expired_first(s)
+    s.answer(rid, ONE_PRACTICE.format('the late practice'))
+    harvest.ingest(s.profile, *s.pending(), 'nothing new', now=s.at)
+    real = harvest.read_core_answer
+    monkeypatch.setattr(harvest, 'read_core_answer', lambda profile, request: (
+        (_ for _ in ()).throw(sqlite3.OperationalError('busy')) if request == rid else real(profile, request)))
+    s.night()
+    assert not s.pending() and f'request {rid[:8]}: expired, and its record could not be read' in s.report()
+    monkeypatch.setattr(harvest, 'read_core_answer', real)
+    s.night()
+    assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+
+
+# The notice of an expiry belongs to the conversation, not to the session that was open then.
+
+def renew(s, number, old=1):
+    """The conversation goes on in a new session, with new turns."""
+    store = core_store(s.profile)
+    with closing(sqlite3.connect(store)) as con:
+        docs = {(kind, rid): json.loads(body) for kind, rid, body in con.execute('SELECT kind, id, body FROM docs')}
+        before, after = f'100:2~{old}', f'100:2~{number}'
+        session = docs['session', before]
+        fresh = json.loads(json.dumps(session).replace(before, after))
+        turns = [json.loads(json.dumps(doc).replace(before, after)) for (kind, _), doc in docs.items()
+                 if kind == 'turn' and doc.get('session') == before]
+        session['state'] = dict(state='archived')
+    for turn in turns:
+        turn['id'] = f"t-f{int(turn['id'][3:], 16) if turn['id'][3:].isalnum() else 0:010d}"[:13]
+    put_docs(store, ('session', session), ('session', fresh), *(('turn', t) for t in turns))
+
+
+def test_the_notice_of_an_expiry_closes_when_the_conversation_goes_on_in_another_session(nights):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, 'no block at all')
+    [other] = s.night()
+    assert set(s.told()) == {'expired'}
+    renew(s, 2)
+    harvest.ingest(s.profile, other, 'nothing new', now=s.at)
+    [renewed] = s.night()
+    assert harvest.pending_requests(s.profile)[renewed][0] == 'core:corecodex:100:2~2'
+    assert 'expired' not in s.told()  # asked again
+    harvest.ingest(s.profile, renewed, 'nothing new', now=s.at)
+    s.night()
+    assert s.told() == {}  # and answered
+
+
+def test_the_notice_of_an_expiry_closes_when_the_profile_no_longer_names_the_conversation(nights):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, 'no block at all')
+    [other] = s.night()
+    assert set(s.told()) == {'expired'}
+    path = Path(json.loads(Path(s.cfg).read_text())['profile'])
+    value = json.loads(path.read_text())
+    for source in value['inventory']:
+        source['entries'] = [e for e in source.get('entries', []) if e.get('conversation') != '100:2']
+    path.write_text(json.dumps(value))
+    s.night()
+    assert 'expired' not in s.told()
+
+
+# Smaller ones.
+
+def test_every_sleep_of_a_day_keeps_its_section(nights):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, 'no block at all')
+    s.at -= 3 * HOUR  # all within one UTC day
+    s.night()
+    [day] = harvest.state_paths(s.profile)[3].iterdir()
+    harvest.plan(s.profile, now=s.at)  # nor does a plan by hand take them away
+    text = (day / 'report.md').read_text()
+    assert text.count('## Sleep ') == 2 and f'request {rid[:8]}: invalid' in text
+    assert text.count('## Questionnaire') == 1
+
+
+@pytest.mark.parametrize('field', ['kind', 'destination'])
+@pytest.mark.parametrize('value', [['practice'], {'a': 1}, 3, None])
+def test_a_kind_or_destination_of_another_type_is_an_invalid_answer(field, value):
+    item = dict(dict(kind='practice', destination='dmk', text='x'), **{field: value})
+    with pytest.raises(ValueError, match='kind or destination'):
+        harvest.parse_answer(f"<harvest>{json.dumps(dict(items=[item]))}</harvest>")
+
+
+def test_a_question_whose_admission_was_refused_gets_its_full_wait_once_it_reaches_the_core(nights):
+    s = nights
+    s.control(engine='old')
+    s.night()
+    [rid] = s.pending()
+    s.stop.unlink()
+    s.control()
+    assert s.night() == {rid} and len(s.journal()) == 1
+    assert 'unanswered' not in s.pending()[rid][1] and s.told() == {}  # asked tonight, for the first time
+    s.night()
+    assert rid in s.pending()
+    [(summary, _)] = s.told()['waiting']  # a reason that returns is told again
+    assert 'not been answered' in summary
+    s.night()
+    assert rid not in s.pending()
+
+
+def test_an_admission_refused_every_time_still_leaves_its_place(nights):
+    s = nights
+    s.control(engine='old')
+    s.night()
+    [rid] = s.pending()
+    s.stop.unlink()
+    s.night()
+    assert rid in s.pending() and s.stop.exists()
+    s.stop.unlink()
+    s.control()
+    [other] = s.night()
+    assert rid not in s.pending() and s.destination(other) != s.destination(rid)
+    assert 'admission was refused' in s.told()['expired'][0][0]
+
+
+def test_a_closed_incident_is_never_reopened_a_reason_that_returns_is_a_new_one(nights):
+    from provider_status import Alerts, tell_harvest
+    alerts = Alerts(nights.inbox)
+    one = dict(state='waiting', request='12345678-1234-5678-9abc-123456789abc', since='2026-12-20T00:00:00Z',
+               count=1, cause='held')
+    for notices in ([one], [one], [], [one], [dict(one, count=2)], []):
+        tell_harvest(alerts, 'a harvest', notices)
+        assert sum(r['state'] == 'open' for r in alerts.status()['alerts']) == len(notices)
+    assert [r['state'] for r in alerts.status()['alerts']] == ['resolved', 'resolved']
+
+
+@pytest.mark.parametrize('raw', ['{broken', '[]', '{}', '{"request_id": "x", "items": 3}'])
+def test_an_answer_file_that_cannot_be_read_is_told_and_stops_nothing(nights, raw, capsys):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, ONE_PRACTICE.format('the practice'))
+    s.night()
+    broken = '12345678-1234-5678-9abc-123456789abc'
+    folder = harvest.state_paths(s.profile)[2]
+    (folder / f'{broken}.json').write_text(raw)
+    (folder / 'a private name.json').write_text(raw)
+    s.night()
+    assert s.current_wake()['state'] == 'done'
+    [(summary, action)] = s.told()['damaged']
+    assert broken[:8] in summary and 'private name' not in json.dumps(s.told())
+    assert 'a private name.json' in s.report()
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    capsys.readouterr()
+    assert harvest.main(['consolidate', '--profile', profile, '--apply', '--sueno-config', s.cfg]) == 0
+    assert len(s.rows()) == 1 and (folder / f'{broken}.json').read_text() == raw  # the others are applied
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e['request_id'] for e in lines if e['action'] == 'hold'] == [broken, 'a private name']

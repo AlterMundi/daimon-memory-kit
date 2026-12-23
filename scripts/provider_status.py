@@ -100,13 +100,14 @@ def stopped_notice(stopped):
 # What waits in the session harvest, one incident per request. The codes are those every reader of the
 # outbox already knows, so an older pinned observer still projects them; `harvest_notice` words them.
 HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': ('selection', 'timeout'),
-                    'unapplied': ('consolidation', 'response_incomplete')}
+                    'unapplied': ('consolidation', 'response_incomplete'),
+                    'damaged': ('consolidation', 'response_incomplete')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
     'invalid': 'its answer has no valid harvest block',
     'unreadable': 'its record could not be read',
-    'refused': 'its admission was refused, and STOP holds every sleep until a being reviews it',
+    'refused': 'its admission was refused, which writes STOP: no sleep runs until a being reviews it',
 }
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
@@ -120,7 +121,7 @@ def harvest_notice(harvest):
         cause = harvest.get('cause')
         if (state not in HARVEST_PROBLEMS or not SAFE_REQUEST.fullmatch(request or '')
                 or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
-                or (state != 'unapplied') != (cause in HARVEST_CAUSES)):
+                or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)):
             return None
     except (KeyError, TypeError):
         return None
@@ -128,6 +129,11 @@ def harvest_notice(harvest):
         return (f'Harvest answer {request[:8]} was collected ({since}) and is not applied: {count} item(s) left.',
                 'Nothing is written to memory by itself: review it with session_harvest.py consolidate, then run '
                 'it with --apply --sueno-config.')
+    if state == 'damaged':
+        return (f'The saved harvest answer {request[:8]} cannot be read (file of {since}).',
+                f'It is left as it is and the other answers go on: answers/{request}.json in the harvest state. '
+                'Restore it from a copy, or move it away: if its request is still open, the next sleep collects '
+                'the answer from the core again.')
     look = f'session_harvest.py collect --request-id {request}'
     if state == 'waiting':
         return (f'Harvest request {request[:8]} (asked {since}) waits: {HARVEST_CAUSES[cause]}. '
@@ -135,8 +141,9 @@ def harvest_notice(harvest):
                 f'{look} says why. Without a usable answer it expires by itself in a later sleep, and its '
                 'conversation is asked again after that.')
     return (f'Harvest request {request[:8]} (asked {since}) expired by itself: {HARVEST_CAUSES[cause]}.',
-            f'Its range was not learned; the conversation is asked again in a later sleep. A late answer is '
-            f'still accepted: {look}. If it repeats, look at that conversation.')
+            'Its range was not learned. An answer that arrives late is collected by the next sleep; without one '
+            f'the conversation is asked again, once its core no longer holds this question. {look} says how it '
+            'is. If it repeats, look at that conversation.')
 
 
 def alerts_problem_code(code):
@@ -201,14 +208,23 @@ class HarvestNotice(ProviderProblem):
 
 def tell_harvest(alerts, owner, notices):
     """Make the open harvest incidents of `owner` (one harvest state) exactly `notices`: each is
-    opened or kept, and every other one is closed."""
+    opened or kept, and every other one is closed. A closed incident is never reopened (the alert
+    service refuses it): a reason that returns opens a new one."""
     prefix = f'harvest:{digest(owner)[:16]}:'
     wanted = {f"{prefix}{notice['state']}:{notice['request']}": HarvestNotice(notice) for notice in notices}
+    opened, times = {}, {}
     for row in alerts.status()['alerts']:
-        if row['state'] == 'open' and row['operation_key'].startswith(prefix) and row['operation_key'] not in wanted:
-            alerts.resolve(row['operation_key'])
-    for operation, failure in wanted.items():
-        alerts.report(operation, failure.phase, failure, reopen=True)
+        if not row['operation_key'].startswith(prefix):
+            continue
+        reason = row['operation_key'].partition('#')[0]
+        times[reason] = times.get(reason, 0) + 1
+        if row['state'] == 'open':
+            opened[reason] = row['operation_key']
+            if reason not in wanted:
+                alerts.resolve(row['operation_key'])
+    for reason, failure in wanted.items():
+        again = f'#{times[reason] + 1}' if reason in times else ''
+        alerts.report(opened.get(reason, reason + again), failure.phase, failure)
 
 
 class Alerts:

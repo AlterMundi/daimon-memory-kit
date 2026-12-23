@@ -176,7 +176,8 @@ wrote under its earlier title is that item's write and is acknowledged.
    range is recovered from the night plan that asked it. If no plan names it,
    the answer records `since_turn: null` with a `provenance` note; the range
    is never inferred from a later cursor. The expired request is kept, and
-   its late answer is still ingested. The cursor never moves backwards, and
+   its late answer is still ingested: every sleep reads it again before it
+   plans. The cursor never moves backwards, and
    ingesting removes the matching expired record.
 4. **Consolidate** (`session_harvest.py consolidate [--apply]`). Without
    `--apply`, or in `dry-run` mode, it only prints the effects. With `--apply`
