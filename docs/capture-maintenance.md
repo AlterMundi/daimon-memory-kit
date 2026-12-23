@@ -179,9 +179,10 @@ worker profile:
 
 Both fields must be non-empty text.
 
-- **When it takes effect:** the pause holds only between batches. A batch that has
-  already begun (its `batch-<n>.json` exists for the head) finishes first, and
-  the pause holds from the next run.
+- **When it takes effect:** the pause holds only between batches. It is checked
+  before every head, including within one start. A batch that has already begun
+  (its `batch-<n>.json` exists for the head) finishes first. The next batch is
+  never begun, and the cursor stays where that batch left it.
 - **What still runs:** organization, index, backup and sleep triage.
 - **What capture reports:** `state: idle`, `reason_code: capture_paused`, the
   reason, the hand-over, and `unprocessed` (count, first and last observation id
@@ -189,9 +190,16 @@ Both fields must be non-empty text.
 - **No alert:** a paused run starts no capture cycle, so the head record is
   untouched and `capture_stopped` never fires. Both daimon-alerts observers read
   `idle` as healthy.
+- **A head that stopped before it was prepared:** the paused run withdraws its
+  `capture_stopped` alert, and the night report shows the head as paused, not
+  as stopped. Paused wins because the head is not being worked, by decision,
+  so the stop no longer describes anything that needs doing. A head whose
+  batch has begun is not paused. It keeps its alert until the batch moves or
+  is set aside.
 - **Night report:** the session harvest's night report says
   `Capture paused: <n> observations (<first>-<last>) not processed; they pass to
-  <hand_over>.`
+  <hand_over>.` If the receipt is incomplete, the line says that what stays is
+  unknown, and the rest of the report is written as usual.
 - **Resuming:** remove the field. Capture resumes from where it was.
 
 ## Codex terminal hook deadlines

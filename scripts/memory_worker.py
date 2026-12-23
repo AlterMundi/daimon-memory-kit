@@ -206,9 +206,10 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             status['stopped']=_stop(memory,inbox,state_dir,None,'state_unreadable',None,notice_sender,owner,
                                     set_aside_command,unreadable=error.name)
         else:
-            if paused:
+            if paused:  # the head is not worked by decision: a stop about it no longer holds
                 held.add('capture')
                 status['phases']['capture']=paused
+                Alerts(inbox).resolve('capture-head:'+owner)
         # Stopped means no progress: the same head, and no consultation step saved since the start of
         # the previous cycle (a cut, an error or a cycle without new steps all count). A head
         # recorded before this count existed has no baseline: this cycle sets it.
@@ -234,7 +235,10 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
             checkpoint(path,status)
             operation='worker:'+owner+':'+phase
             try:
-                if phase=='capture':
+                paused=phase=='capture' and _paused(state_dir,inbox,capture_pause)
+                if paused:  # checked before every head: a batch that closed is not followed by another
+                    result=paused
+                elif phase=='capture':
                     head=_enter_head(state_dir,inbox,owner,head)
                     if 'stopped' not in head:
                         status.pop('stopped',None)
@@ -307,7 +311,7 @@ def run(memory, inbox, state_dir, proposer, context, *, organize=None, max_steps
                 }[result['reason']]
             elif result['state'] in {'pending','deferred'} and not safe.get('reason_code'):
                 safe['reason_code']='inspect_retained_phase_work'
-            status['phases'][phase]=safe
+            status['phases'][phase]=result if result.get('reason_code')=='capture_paused' else safe
             if result.get('held_from_dmk'):
                 # The run's report keeps what DMK's scope held, across later idle steps: a count
                 # and the receipt (ledger event key) that holds each reason. One event counts once,
