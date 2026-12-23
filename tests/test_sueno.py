@@ -836,7 +836,7 @@ def nights(core_profile, tmp_path, monkeypatch):
     return s
 
 
-def test_the_next_sleep_collects_by_itself_and_tells_until_the_owner_applies(nights):
+def test_the_next_sleep_collects_by_itself_and_tells_until_the_owner_applies(nights, capsys):
     s = nights
     [rid] = s.night()
     assert s.told() == {}  # asked tonight: nothing is late
@@ -848,8 +848,11 @@ def test_the_next_sleep_collects_by_itself_and_tells_until_the_owner_applies(nig
     assert rid[:8] in summary and '1 item(s) left' in summary and '--apply' in action
     assert f'request {rid[:8]}: collected, 1 item(s)' in s.report()
     profile = json.loads(Path(s.cfg).read_text())['profile']
+    capsys.readouterr()
     assert harvest.main(['consolidate', '--profile', profile, '--apply', '--sueno-config', s.cfg]) == 0
     assert len(s.rows()) == 1 and 'unapplied' not in s.told()  # and the apply itself closes it
+    out, err = capsys.readouterr()  # the output stays one line per item, for who reads it
+    assert [json.loads(line)['destination'] for line in out.splitlines()] == ['dmk'] and 'notices: 0 open' in err
 
 
 INVALID = ['no block at all, with a private phrase', '<harvest>{"items": 3}</harvest>', '<harvest>{broken</harvest>']

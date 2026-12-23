@@ -2028,7 +2028,7 @@ def command(args, profile):
         if before_effect:  # what was applied stops being told as pending
             import sueno_watch
             told = tell(profile, sueno_watch.load(args.sueno_config).get('alerts_worker_profile'))
-            print(json.dumps(dict(notices=told), ensure_ascii=False))
+            print(f'session_harvest: notices: {told}', file=sys.stderr)  # the output has one line per item
         return 4 if halted else 0
     else:
         _, cursor_path, _, nights = state_paths(profile)
