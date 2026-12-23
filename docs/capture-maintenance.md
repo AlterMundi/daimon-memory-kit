@@ -116,6 +116,17 @@ python scripts/memory_runtime.py set-aside --profile <profile> --sequence <head 
   set aside; the alert says so. Fix the cause and the next cycle retries (#158).
 - A state file that cannot be read: no operation; the alert names the file.
 
+A batch with a confirmed mark is only ever decided as omitted. Immediately before the writer,
+if the mark is there and what would be applied is not exactly that omission (the saved proposal
+or decision says anything else), the worker writes nothing, does not advance and stops with
+`state_unreadable` naming the batch file; the reader also refuses a batch file whose mark,
+proposal and decision disagree.
+
+Only this version knows the mark. While a marked batch is undecided, the version switch refuses
+to select another version and says to let this version's worker finish it; an older worker
+(v3.19.1 or before) run on that state would not know the mark and could apply the batch. Keep the
+install order: never run an older worker on a state directory this version has written a mark in.
+
 What is set aside cannot be reconsidered with a command today; `set-aside` says so when it
 runs. `set-aside.json` keeps, for each batch, what such a command would need: the archived
 job and its ledger event, each source revision's fingerprint and the reason given.

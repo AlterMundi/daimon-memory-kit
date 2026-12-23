@@ -816,3 +816,64 @@ def test_every_nested_order_damaged_stops_capture_in_place(setup, monkeypatch, n
     path.write_bytes(original)
     status = cycle(memory, inbox, state, propose, binding)
     assert not [a for a in open_alerts(inbox) if a['stopped'].get('file')], status['phases']
+
+
+# SabioAstra r7: a batch with a confirmed set-aside mark is only ever decided as omitted.
+
+def marked_with_answer(setup, *, keep_decision):
+    """Mark confirmed, omission proposal saved, interrupted before the writer; then only
+    proposal.selection is damaged back to an applied answer, `set_aside: requested` kept."""
+    memory, inbox, state, _, binding, _, raw = setup
+    with pytest.raises(RuntimeError):
+        again(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
+    assert set_aside(memory, inbox, state, 1, 'first')['state'] == 'recorded'
+    with pytest.raises(OSError):
+        again(memory, inbox, state, forbidden, binding,
+              _fault=lambda at: (_ for _ in ()).throw(OSError('cut')) if at == 'before_stage' else None)
+    path = state/'batch-1.json'
+    job = json.loads(path.read_text())
+    assert job['proposal']['set_aside'] == 'requested' and 'set_aside' in job
+    job['proposal']['selection'] = dict(outcome='applied', reason='Encounter', links=[],
+                                        records=[record(job['inputs']['sources'])])
+    if not keep_decision:
+        for key in ('decision', 'decision_for', 'decision_hash'):
+            job.pop(key, None)
+    path.write_text(json.dumps(job))
+    return memory, inbox, state, binding
+
+
+@pytest.mark.parametrize('keep_decision', [False, True])
+@pytest.mark.parametrize('reader', ['coherence check', 'writer check only'])
+def test_a_marked_batch_is_never_applied_whatever_its_proposal_says(setup, monkeypatch, reader, keep_decision):
+    import state_files
+    memory, inbox, state, binding = marked_with_answer(setup, keep_decision=keep_decision)
+    if reader == 'writer check only':  # the reader's second line removed: the writer still refuses
+        monkeypatch.setattr(state_files, 'omission_only', lambda job: True)
+    damaged = (state/'batch-1.json').read_bytes()
+    cursor = lambda: (state/'index.json').read_bytes() if (state/'index.json').exists() else None
+    before = cursor()
+    with pytest.raises(state_files.StateUnreadable, match='batch-1.json'):
+        again(memory, inbox, state, forbidden, binding)
+    status = cycle(memory, inbox, state, forbidden, binding)
+    stopped = open_alerts(inbox)[-1]['stopped']
+    assert stopped['file'] == 'batch-1.json' and stopped['reason'] == 'state_unreadable'
+    assert status['phases']['capture']['reason_code'] == 'state_unreadable'
+    assert chapters(memory) == []  # nothing written for a batch listed as set aside
+    assert (state/'batch-1.json').read_bytes() == damaged and cursor() == before  # not advanced
+    with memory.connect() as con:
+        assert con.execute("SELECT count(*) FROM capture_events WHERE state='applied'").fetchone()[0] == 0
+
+
+def test_the_version_switch_refuses_while_a_marked_batch_is_undecided_and_names_what_to_do(setup, tmp_path):
+    memory, inbox, state, _, binding, _, raw = setup
+    with pytest.raises(RuntimeError):
+        again(memory, inbox, state, lambda r, p: (_ for _ in ()).throw(RuntimeError('transport')), binding)
+    set_aside(memory, inbox, state, 1, 'first')
+    value = dict(state_dir=str(state), database=memory.DB_PATH, inbox=str(inbox.path))
+    report = version_switch.inspect(value, tmp_path/'profile.json')
+    assert report['state'] == 'refused' and report['items'][0]['set_aside'] is True
+    assert 'capture batch 1 is set aside on request and not yet decided' in report['message']
+    assert "let this version's worker finish it" in report['message'] and 'memory_runtime.py run' in report['message']
+    assert '--sequence 1' not in report['message']  # no second set-aside offered
+    assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
+    assert version_switch.inspect(value, tmp_path/'profile.json')['state'] == 'clear'

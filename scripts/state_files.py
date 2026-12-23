@@ -101,6 +101,26 @@ def _navigation_shape(n):
             and _optional(n, 'halted_reason', lambda h: h is None or _text(h)))
 
 
+def set_aside_selection(sequence):
+    """The one decision a batch with a set-aside mark can have: omitted, nothing written."""
+    return dict(outcome='omitted', records=[], links=[], reason=f'Set aside on request (batch {sequence})')
+
+
+def omission_only(job):
+    """A marked batch's proposal and decision agree with its mark: the proposal, once it says
+    `set_aside: requested`, is exactly the omission, and so is any decision made from it."""
+    proposal = job.get('proposal')
+    requested = isinstance(proposal, dict) and proposal.get('set_aside') == 'requested'
+    if 'set_aside' not in job:
+        return not requested  # only set-aside writes a requested proposal, after its mark
+    if not requested:
+        return True  # an answer from before the mark: the worker replaces it, undecided
+    decision = job.get('decision')
+    return (proposal['selection'] == set_aside_selection(job['sequence'])
+            and (decision is None or (decision.get('outcome') == 'omitted'
+                                      and decision.get('records') == [] and decision.get('links') == [])))
+
+
 def _job_shape(v):
     inputs = v.get('inputs') if isinstance(v, dict) else None
     return (_dict(v, owner=dict, inputs=dict, input_hash=str, code_hash=str) and v.get('state') in JOB_STATES
@@ -112,7 +132,8 @@ def _job_shape(v):
             and _optional(v, 'decision', _decision_shape) and _optional(v, 'navigation', _navigation_shape)
             and all(_optional(v, k, _text) for k in ('decision_for', 'decision_hash', 'bundle_id'))
             and _optional(v, 'receipt', lambda r: isinstance(r, dict))
-            and _optional(v, 'context_attempt', _count))
+            and _optional(v, 'context_attempt', _count)
+            and omission_only(v))  # second line; the writer's own check is in portable_producer
 
 
 def _group_shape(v):

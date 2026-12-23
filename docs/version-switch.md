@@ -86,7 +86,9 @@ version; this includes capture work of versions before v3.18.0.
 A pending capture batch begun by another version can also be set aside with this version, from
 whatever state it is in: the refusal names `memory_runtime.py set-aside --profile ... --sequence N
 --reason ...`, and the batch then counts as this version's work ([when capture
-stops](capture-maintenance.md#when-capture-stops)). Other work no version can finish has no repair
+stops](capture-maintenance.md#when-capture-stops)). While a batch set aside on request is not yet
+decided, the switch refuses and says to let this version's worker finish it: an older version does
+not know the mark and could apply the batch. Other work no version can finish has no repair
 yet (#150): the switch stays refused.
 
 ## Install order

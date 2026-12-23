@@ -27,6 +27,10 @@
   returns ABSENT only for a missing file and otherwise a value validated as that file's shape,
   nested objects included (a set-aside mark is exactly a non-empty note and a positive time);
   anything else stops capture in place. A source scan test keeps state reads inside it.
+  A batch with a confirmed set-aside mark is only ever decided as omitted: anything else at the
+  writer stops capture in place without writing, and the reader refuses a batch file whose mark,
+  proposal and decision disagree. The version switch refuses while a marked batch is undecided
+  and says to let this version's worker finish it.
 - Retired: `repair_selection_response.py`, `repair_selection_titles.py`,
   `repair_selection_shape.py`, `portable_producer.reconcile_failed_title`,
   `portable_producer.reprepare_pending` and the trial's `--reprepare-reason`. The title rule,

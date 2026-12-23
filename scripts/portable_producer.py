@@ -20,7 +20,7 @@ import source_pages
 from provider_status import Alerts, ProviderProblem, classify, embedding_service_operation
 import snapshot_store
 from state_files import (ABSENT, HEAD, REGISTRY, StateUnreadable, capture_cursor, read_state,  # noqa: F401
-                         _count)
+                         _count, set_aside_selection)
 
 SCHEMA = 'hmk.portable-producer/v1'
 # The predecessor uses the same frozen inputs, source IDs, decision validation,
@@ -323,8 +323,7 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         if aside and job.get('proposal', {}).get('set_aside') != 'requested':
             # Set aside on request (memory_runtime.py set-aside) from whatever state the batch was
             # retained in: its answer is replaced by an omitted one; nothing of it is read.
-            job['proposal'] = dict(selection=dict(outcome='omitted', records=[], links=[],
-                                   reason=f'Set aside on request (batch {sequence})'),
+            job['proposal'] = dict(selection=set_aside_selection(sequence),
                                    set_aside='requested', dispatch=dict(model_calls=0))
             for key in ('decision', 'decision_for', 'decision_hash'):
                 job.pop(key, None)
@@ -398,6 +397,13 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
             job['state'] = 'proposed'
             checkpoint(job_path,job)
         canon = job.get('navigation',{}).get('canon',[])
+        if aside and not (job['proposal'].get('set_aside') == 'requested'
+                          and job['proposal']['selection'] == set_aside_selection(sequence)):
+            # The single place a decision is made for the writer: a batch with a confirmed set-aside
+            # mark is only ever decided as omitted, exactly. Anything else contradicts its mark:
+            # nothing is written, the cursor stays, and the worker stops here with an alert naming
+            # the batch file (state_unreadable). The reader's coherence check is a second line.
+            raise StateUnreadable(job_path.name)
         # The retained record is the authority: the decision persisted before its first commit
         # attempt (bound to the proposal it was made from) is applied as it is, never rebuilt
         # from today's code, so the ledger finds the same decision identity after any
@@ -406,6 +412,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
         decision = retained or selection.selected_decision(job['proposal']['selection'],
             selection_navigation.effective_sources(job), canon,
             reuse_source_envelopes=job['inputs'].get('reuse_source_envelopes', False))
+        if aside and not (decision['outcome'] == 'omitted' and decision['records'] == [] and decision['links'] == []):
+            raise StateUnreadable(job_path.name)  # see above: a marked batch is only decided as omitted
         if decision['outcome'] == 'deferred':
             result = {'state':'deferred','reason':decision['reason'],
                       'processed_through':index['after'],'proposer_invoked':proposer_invoked}
