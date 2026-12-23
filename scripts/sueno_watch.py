@@ -210,6 +210,40 @@ def human_turns(cfg, days):
     return sorted(events, key=lambda e: e['at']), running, read
 
 
+def topic_coverage(cfg, covered, hours=24):
+    """One line for the night report: of the Topics with a human turn in the last `hours`, how many
+    have an automatic memory path, and which. `covered` maps each conversation the harvest names
+    ("<chat>:<thread>") to its name. Derived from the stores the watcher already reads (the watched
+    core entries and the Gateway store), read-only; it is a statement, never a gate. A Topic is its
+    thread: a conversation the Gateway relays to a core is counted once."""
+    try:
+        events, _, read = human_turns(cfg, hours / 24)
+        titles = {}
+        with closing(open_ro(cfg['gateway_db'])) as con:
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+                titles = {str(thread): title for thread, title in
+                          con.execute('SELECT thread_id, session_title FROM sessions') if title}
+    except (Unreadable, OSError, sqlite3.Error, ValueError) as error:
+        return f'Coverage: unknown, a source could not be read ({type(error).__name__}).'
+    def thread(conversation):
+        return 'general' if conversation is None else str(conversation).rsplit(':', 1)[-1]
+    names = {thread(conversation): name for conversation, name in covered.items()}
+    active = {thread(event['conversation']) for event in events}
+    for event in events:  # a core's own Topic is named by its entry when the Gateway has no title
+        if event['source'].startswith('core:'):
+            titles.setdefault(thread(event['conversation']), event['source'][5:].removeprefix('daimon-'))
+    have = sorted(names[t] for t in active if t in names)
+    lack = sorted(titles.get(t) or ('General' if t == 'general' else f'thread {t}') for t in active if t not in names)
+    window = f'{hours:g} h'
+    line = (f'Coverage: {len(have)} of {len(active)} Topics with human turns in the last {window} have an '
+            f'automatic memory path')
+    if have:
+        line += f" (covered: {', '.join(have)})"
+    if lack:
+        line += f"; no path: {', '.join(lack)}"
+    return line + f". Read: {', '.join(read)}."
+
+
 def human_since(cfg, after):
     """The first human turn after `after` (an aware datetime), or None. Used at every safe point."""
     days = max(1.0, (now() - after).total_seconds() / 86400 + 1)

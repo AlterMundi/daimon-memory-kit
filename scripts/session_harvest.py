@@ -731,9 +731,10 @@ def body_label(owner, harness):
     return label if len(label.encode()) <= 128 and not any(c.isspace() for c in label) else None
 
 
-def plan(profile, *, now=None, wake=None):
+def plan(profile, *, now=None, wake=None, coverage=None):
     """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
-    plan made for a sleep records the wake that created each request (`wake`, `wakes`)."""
+    plan made for a sleep records the wake that created each request (`wake`, `wakes`).
+    `coverage` is the caller's one line on which Topics have an automatic path; it is reported."""
     now = now or now_utc()
     if profile['mode'] == 'live':
         settle_accepted(profile)  # an accepted answer is never waited for again
@@ -819,7 +820,8 @@ def plan(profile, *, now=None, wake=None):
                   planned_at=now.isoformat(), quota=quota,
                   requests=[] if blocked else selected,
                   deferred_by_quota=selected if blocked else [],
-                  skipped=skipped, sources=sources, notes=notes, unmapped_pending=unmapped)
+                  skipped=skipped, sources=sources, notes=notes, unmapped_pending=unmapped,
+                  **({'coverage': coverage} if coverage else {}))
     night = nights / now.strftime('%Y-%m-%d')
     night.mkdir(parents=True, exist_ok=True, mode=0o700)
     checkpoint(night / 'plan.json', result)
@@ -1769,6 +1771,8 @@ def night_report(result, profile):
              '',
              f"Budget: at most {budget.get('max_sessions_per_night', 6)} sessions per night; "
              f"a session needs {budget.get('min_completed_turns', 2)} or more new completed turns.", '']
+    if result.get('coverage'):
+        lines += [result['coverage'], '']
     if result['requests']:
         lines += ['## Would ask' if result['mode'] == 'dry-run' else '## Asked', '',
                   '| Session | New turns | Since | Through | Busy now | Request |', '|---|---|---|---|---|---|']

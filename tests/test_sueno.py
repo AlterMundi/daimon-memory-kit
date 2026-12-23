@@ -698,3 +698,43 @@ def test_the_unit_templates_run_the_selected_release_and_never_a_separate_copy()
         assert '.local/share/dmk-harvest-sueno' not in text
         assert not any('--apply' in line for line in starts)  # the apply is a reviewed, manual step
     assert '[Install]' not in (units / 'dmk-harvest-sueno.service').read_text()  # only the watcher starts it
+
+
+# The night report states the real coverage: Topics with human turns against the Topics the harvest names.
+
+def turn_in(gateway, at, thread, title=None):
+    with closing(sqlite3.connect(gateway)) as con:
+        con.execute('CREATE TABLE IF NOT EXISTS sessions(chat_id INTEGER, thread_id INTEGER, session_title TEXT)')
+        update = con.execute('SELECT COALESCE(MAX(update_id), 0) + 1 FROM incoming_updates').fetchone()[0]
+        message = {'from': dict(id=HUMAN, is_bot=False)} | ({'message_thread_id': thread} if thread else {})
+        con.execute('INSERT INTO incoming_updates VALUES (?,?,?,?)', (update, at.isoformat(), 'done',
+                                                                       json.dumps(dict(message=message))))
+        if title:
+            con.execute('INSERT INTO sessions VALUES (?,?,?)', (HUMAN, thread, title))
+        con.commit()
+
+
+def test_the_night_report_says_how_many_topics_with_turns_have_a_path_and_which(sueno):
+    s = sueno
+    turn_in(s.gateway, NOW - 4 * HOUR, 7, 'Garden')
+    turn_in(s.gateway, NOW - 5 * HOUR, 8)
+    turn_in(s.gateway, NOW - 6 * HOUR, None)  # the chat's General, outside any thread
+    turn_in(s.gateway, NOW - 4 * HOUR, 1)  # a second turn in a named Topic counts it once
+    turn_in(s.gateway, NOW - 30 * HOUR, 9, 'Yesterday')  # outside the window
+    assert s.wake() == 'woke (silence)'
+    s.sh('night')
+    [night] = sorted(harvest.state_paths(s.profile)[3].iterdir())
+    lines = (night / 'report.md').read_text().splitlines()
+    [line] = [x for x in lines if x.startswith('Coverage:')]
+    assert line.startswith('Coverage: 1 of 4 Topics with human turns in the last 24 h have an automatic memory '
+                           'path (covered: coreclaude); no path: Garden, General, thread 8. Read: ')
+    assert 'Yesterday' not in line and line.endswith('gateway.')
+    assert json.loads((night / 'plan.json').read_text())['coverage'] == line
+
+
+def test_coverage_that_cannot_be_read_is_said_and_never_holds_the_night(sueno):
+    s = sueno
+    cfg = sueno_watch.load(s.cfg)
+    os.unlink(s.gateway)
+    assert sueno_watch.topic_coverage(cfg, {'100:1': 'one'}) == \
+        'Coverage: unknown, a source could not be read (Unreadable).'
