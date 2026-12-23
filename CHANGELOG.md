@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.21.0] — 2026-12-23
+
 - The Sueño night report states the real coverage in one line: how many of the Topics with
   human turns in the last 24 hours have an automatic memory path (the conversations the harvest
   names), which ones, and which have none. It is derived read-only from the watched core entries
@@ -15,6 +17,11 @@
   organization, index, backup and triage keep running. A batch that has begun finishes first.
   Capture reports `idle`/`capture_paused` with the unprocessed range and count, opens no cycle
   and no alert, and the night report says what stays and to whom. Removing the field resumes.
+- Upgrading from v3.20.0 reads its state as it is; a head recorded by v3.20.0 has no step count,
+  and its first cycle on v3.21.0 sets that baseline without alerting. Going back to v3.20.0:
+  remove `capture_pause` from the worker profile first (v3.20.0 refuses a profile with a field it
+  does not know); v3.20.0 reads the head's step count and ending, and then has no total step
+  limit again.
 
 ## [3.20.0] — 2026-12-23
 
