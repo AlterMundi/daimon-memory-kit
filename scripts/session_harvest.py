@@ -1142,6 +1142,24 @@ def expired_requests(profile):
             for old in entry.get('expired_requests', []) if CORE_SESSION_KEY.fullmatch(key)}
 
 
+def mark_blocks(profile, blocks):
+    """Keep on each expired request why it keeps its conversation from being asked again now
+    ({request: cause}), and take it off every other one."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    changed = False
+    for entry in state['sessions'].values():
+        for old in entry.get('expired_requests', []):
+            cause = blocks.get(old['request_id'])
+            if old.get('blocks') != cause:
+                changed = True
+                old.pop('blocks', None)
+                if cause:
+                    old['blocks'] = cause
+    if changed:
+        checkpoint(cursor_path, state)
+
+
 def mark_admitted(profile, request, now=None):
     """The question was given to its core (or that is unknown): from here its wait counts."""
     cursor_path = state_paths(profile)[1]
@@ -1190,7 +1208,8 @@ def open_notices(profile):
     - waiting: a pending request that a later sleep found without a usable answer, or whose
       admission was refused;
     - expired: a conversation's latest request, expired by a sleep, until the conversation is asked
-      again or answers, in whichever session, or the profile no longer names it;
+      again or answers, in whichever session, or the profile no longer names it; and any expired
+      request, whoever expired it, for as long as it keeps its conversation from being asked;
     - unapplied: an accepted answer with items `consolidate --apply` has not written;
     - damaged: an answer file that cannot be read (one not named by a request ID is only in the
       sleep's report: its name is not repeated)."""
@@ -1225,10 +1244,13 @@ def open_notices(profile):
                       answer['answered_at'])
     for conversation, olds in expired.items():
         latest = max(olds, key=lambda old: parse_time(old['expired_at']))
-        if latest.get('expired_by') and conversation in named - waiting and (
-                conversation not in answered or answered[conversation] < parse_time(latest['expired_at'])):
-            found.append(notice('expired', latest['request_id'], asked(latest),
-                                len(latest['unanswered']['wakes']), latest['unanswered']['cause']))
+        lost = latest.get('expired_by') and conversation not in waiting and (
+            conversation not in answered or answered[conversation] < parse_time(latest['expired_at']))
+        for old in olds if conversation in named else []:
+            if old.get('blocks') or lost and old is latest:
+                unanswered = old.get('unanswered', {})
+                found.append(notice('expired', old['request_id'], asked(old), len(unanswered.get('wakes', [])),
+                                    old.get('blocks') or unanswered['cause']))
     for answer in answers:
         left = len(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
         if left:
@@ -1379,8 +1401,17 @@ def ingress_item(profile, request, *, now=None):
                              text=QUESTIONNAIRE.format(being=profile['being'], since=pending['since'])))
 
 
-# The core has still to finish an original in one of these phases (daimon-core model.rs `Phase`).
-CORE_HOLDS = {'queued', 'submitting', 'accepted', 'retained_unsent'}
+# The phases in which the core never sends an original to a turn again by itself (daimon-core
+# model.rs `Phase`). In every other one, also one this release does not know, it still holds it.
+CORE_DONE = {'answered', 'uncertain', 'reconciliation', 'interrupted', 'unanswered', 'resolved'}
+
+
+def core_holds(originals):
+    """'absent', 'holds' or 'over', from the question's own originals: their phase is the one evidence
+    of it, whatever turns they had (a refused, withdrawn or cut turn is over and its question waits)."""
+    phases = [str(phase.get('phase')) if isinstance(phase, dict) else None
+              for phase in (original.get('phase') for original in originals)]
+    return 'absent' if not phases else 'over' if set(phases) <= CORE_DONE else 'holds'
 
 
 def read_core_answer(profile, request):
@@ -1393,9 +1424,9 @@ def read_core_answer(profile, request):
     that turn's session harness, read from the core record and nowhere else.
     The answering turn must carry only the question (exclusive coverage); otherwise, and on
     any other doubt, the answer is held and nothing is accepted.
-    Returns dict(state='pending'|'held'|'answered', ...); a pending one says in `core` whether
-    the core never had the question ('absent'), still has to finish it ('holds') or is done with it
-    ('over': resolved by hand, cut, uncertain).
+    Returns dict(state='pending'|'held'|'answered', ...); once the core's store was read,
+    `core` says whether it never had the question ('absent'), may still send it to a turn ('holds')
+    or is done with it ('over'), whatever the state.
     """
     state = load_cursors(state_paths(profile)[1])
     found = find_request(state, request)
@@ -1409,54 +1440,59 @@ def read_core_answer(profile, request):
         return dict(state='held', reason=f'not eligible now: {reason}')
     name, database = core_store_of(profile, key)
     with closing(open_core_readonly(database)) as con:
-        originals = con.execute("SELECT id, body FROM docs WHERE kind='original' "
-                                "AND json_extract(body, '$.dedup') = ?", (harvest_dedup(request),)).fetchall()
-        if not originals:
-            return dict(state='pending', core='absent', reason='the core has not admitted the question yet')
-        if len(originals) != 1:
-            return dict(state='held', reason=f'{len(originals)} originals carry the question')
-        oid, body = originals[0]
-        original = require(json.loads(body), dict, 'core original')
-        phase = original.get('phase')
-        core = 'holds' if isinstance(phase, dict) and phase.get('phase') in CORE_HOLDS else 'over'
-        author = original.get('author') or {}
-        if not isinstance(author, dict) or (author.get('kind'), author.get('name')) != ('module', HARVEST_MODULE):
-            return dict(state='held', reason='the original is not authored by module harvest')
-        address = original.get('return_address') or {}
-        if original.get('wake') != 'routine' or address != dict(surface='internal', conversation=conversation,
-                                                                 message=None):
-            return dict(state='held', reason='the original is not the harvest routine returning internally to '
-                                             'the requested conversation')
-        # Only what is linked to this question is decoded: the filter is in the query.
-        turns = [(tid, require(json.loads(tbody), dict, 'core turn')) for tid, tbody in con.execute(
-            "SELECT id, body FROM docs WHERE kind='turn' AND EXISTS "
-            "(SELECT 1 FROM json_each(body, '$.originals') WHERE value = ?)", (oid,))]
-        if not turns:
-            return dict(state='pending', core=core, reason='no turn has taken the question yet', linked_turns=0)
-        states = [(turn.get('state') or {}) for _, turn in turns]
-        if any(st.get('state') != 'finished' for st in states):
-            return dict(state='pending', core=core, reason='a turn carrying the question has not finished',
-                        linked_turns=len(turns))
-        completed = [(tid, turn) for (tid, turn), st in zip(turns, states)
-                     if isinstance(st.get('result'), dict) and st['result'].get('result') == 'completed']
-        if len(completed) != 1:
-            return dict(state='held', linked_turns=len(turns),
-                        reason=(f'{len(completed)} completed turns carried the question; no single answering body'
-                                if completed else 'no turn carrying the question completed'))
-        tid, turn = completed[0]
-        carried = turn.get('originals') or []
-        if carried != [oid]:
-            # An answer covering anything besides the question (an alert, a person's message) is
-            # not the harvest's answer alone: nothing is accepted, the owner reviews it.
-            return dict(state='held', linked_turns=len(turns),
-                        reason=f'the answering turn carried {len(carried)} originals, not only the harvest question')
-        row = con.execute("SELECT body FROM docs WHERE kind='session' AND id=?", (turn.get('session'),)).fetchone()
-        session = require(json.loads(row[0]), dict, 'core session') if row else {}
-        parts = [require(json.loads(dbody), dict, 'core delivery') for (dbody,) in con.execute(
-            "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') = ?", (tid,))]
-        (elsewhere,) = con.execute(
-            "SELECT COUNT(*) FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') IS NOT ? "
-            "AND EXISTS (SELECT 1 FROM json_each(body, '$.covers') WHERE value = ?)", (tid, oid)).fetchone()
+        rows = [(oid, require(json.loads(body), dict, 'core original')) for oid, body in con.execute(
+            "SELECT id, body FROM docs WHERE kind='original' "
+            "AND json_extract(body, '$.dedup') = ?", (harvest_dedup(request),))]
+        return dict(read_original(con, rows, name, conversation), core=core_holds([o for _, o in rows]))
+
+
+def read_original(con, originals, name, conversation):
+    """The answer to the question that `originals` carry, from its turns (`read_core_answer`)."""
+    if not originals:
+        return dict(state='pending', reason='the core has not admitted the question yet')
+    if len(originals) != 1:
+        return dict(state='held', reason=f'{len(originals)} originals carry the question')
+    oid, original = originals[0]
+    author = original.get('author') or {}
+    if not isinstance(author, dict) or (author.get('kind'), author.get('name')) != ('module', HARVEST_MODULE):
+        return dict(state='held', reason='the original is not authored by module harvest')
+    address = original.get('return_address') or {}
+    if original.get('wake') != 'routine' or address != dict(surface='internal', conversation=conversation,
+                                                             message=None):
+        return dict(state='held', reason='the original is not the harvest routine returning internally to '
+                                         'the requested conversation')
+    # Only what is linked to this question is decoded: the filter is in the query.
+    turns = [(tid, require(json.loads(tbody), dict, 'core turn')) for tid, tbody in con.execute(
+        "SELECT id, body FROM docs WHERE kind='turn' AND EXISTS "
+        "(SELECT 1 FROM json_each(body, '$.originals') WHERE value = ?)", (oid,))]
+    # A withdrawn turn never reached the harness: it answers nothing, and the question went back to wait.
+    turns = [(tid, turn) for tid, turn in turns if (turn.get('state') or {}).get('state') != 'withdrawn']
+    if not turns:
+        return dict(state='pending', reason='no turn has taken the question yet', linked_turns=0)
+    states = [(turn.get('state') or {}) for _, turn in turns]
+    if any(st.get('state') != 'finished' for st in states):
+        return dict(state='pending', reason='a turn carrying the question has not finished',
+                    linked_turns=len(turns))
+    completed = [(tid, turn) for (tid, turn), st in zip(turns, states)
+                 if isinstance(st.get('result'), dict) and st['result'].get('result') == 'completed']
+    if len(completed) != 1:
+        return dict(state='held', linked_turns=len(turns),
+                    reason=(f'{len(completed)} completed turns carried the question; no single answering body'
+                            if completed else 'no turn carrying the question completed'))
+    tid, turn = completed[0]
+    carried = turn.get('originals') or []
+    if carried != [oid]:
+        # An answer covering anything besides the question (an alert, a person's message) is
+        # not the harvest's answer alone: nothing is accepted, the owner reviews it.
+        return dict(state='held', linked_turns=len(turns),
+                    reason=f'the answering turn carried {len(carried)} originals, not only the harvest question')
+    row = con.execute("SELECT body FROM docs WHERE kind='session' AND id=?", (turn.get('session'),)).fetchone()
+    session = require(json.loads(row[0]), dict, 'core session') if row else {}
+    parts = [require(json.loads(dbody), dict, 'core delivery') for (dbody,) in con.execute(
+        "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') = ?", (tid,))]
+    (elsewhere,) = con.execute(
+        "SELECT COUNT(*) FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') IS NOT ? "
+        "AND EXISTS (SELECT 1 FROM json_each(body, '$.covers') WHERE value = ?)", (tid, oid)).fetchone()
     if session.get('conversation') != conversation:
         return dict(state='held', linked_turns=len(turns),
                     reason='the answering turn is not in the conversation the request asked')

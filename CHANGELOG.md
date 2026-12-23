@@ -7,8 +7,9 @@
   expires by itself: at once when its answer is invalid, otherwise in the `expire_after_sleeps`-th
   later sleep that finds none (default 2). Another conversation is asked in its place.
 - An answer that arrives after the expiry is collected by the next sleep, before it plans, and its
-  range is not asked again. A conversation is not asked again while its core still holds the expired
-  question.
+  range is not asked again. A conversation is asked again only once its core is done with the expired
+  question; until then that is told, also when a person expired it.
+- `collect` reads the answer of a question whose first turn was withdrawn; it waited for ever.
 - An answer file that cannot be read no longer stops the sleep or `consolidate`: it is told, left as
   it is, and the others go on.
 - Harvest notices, through the capture worker's alerts (`alerts_worker_profile` in `sueno.json`):

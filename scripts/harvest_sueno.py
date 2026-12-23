@@ -24,8 +24,8 @@ pending request, then its answer), and every step can run again without duplicat
   answer that reader does not accept is not collected and moves no cursor;
 - no valid answer that arrived is passed over: `collect` also reads the expired requests, so the plan
   that follows never asks a range that was answered late. A conversation whose expired question its
-  core still holds is not asked again until that question is over: two in the queue would share one
-  turn, and an answer to both is held;
+  core (or the journal before it) still holds is not asked again until that question is over: two in
+  the queue would share one turn, and an answer to both is held. That is told, whoever expired it;
 - no request takes the others' place for ever. One without a usable answer is told from the first
   later sleep that finds it so, and expires by itself: at once when its answer is invalid (it
   can never be accepted), otherwise in the `expire_after_sleeps`-th such sleep (default 2). Only
@@ -44,7 +44,6 @@ Documented in docs/sueno.md.
 import argparse
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -181,14 +180,26 @@ def read(profile, harvest, rid):
     try:
         return harvest.collect_answer(profile, rid, now=sueno_watch.now())
     except Exception as error:  # noqa: BLE001 - one unreadable record never stops the others
-        return dict(state='unreadable', reason=f'{type(error).__name__}: {error}',
-                    store=isinstance(error, (OSError, sqlite3.Error)))
+        return dict(state='unreadable', reason=f'{type(error).__name__}: {error}')
+
+
+def in_journal(cfg, harvest, conversation, rid):
+    """Whether the ingress journal has a question that its core does not: 'holds' (the core takes it when
+    its entry is up; what it applied is compacted later), 'over', or None when it cannot be told."""
+    try:
+        code, entries, _ = flag(cfg, 'journal', conversation)
+        if code == 0:
+            return 'holds' if harvest.harvest_dedup(rid) in {entry['dedup'] for entry in entries} else 'over'
+    except (OSError, subprocess.SubprocessError, TypeError, KeyError):
+        pass
+    return None
 
 
 def collect_late(cfg, profile, harvest, wake, log):
     """Read the expired requests again. Returns (the conversations that cannot be asked yet, None), or
-    (None, why it is held)."""
-    not_yet = set()
+    (None, why it is held). A conversation is asked again only when it is known that the core is done with
+    its question; until then the request keeps why, and that is told."""
+    not_yet, blocks = set(), {}
     for rid, (conversation, record) in sorted(harvest.expired_requests(profile).items()):
         if record.get('unanswered', {}).get('cause') == 'invalid':
             continue  # its turn is over, and its answer never becomes valid
@@ -196,18 +207,24 @@ def collect_late(cfg, profile, harvest, wake, log):
         if held:
             return None, held
         name, found = f'request {rid[:8]}', read(profile, harvest, rid)
+        core = found.get('core')
+        if core == 'absent':
+            core = in_journal(cfg, harvest, conversation, rid)
         if found['state'] == 'answered':
             log.append(f"{name}: collected late, {len(found['record']['items'])} item(s)")
         elif found['state'] == 'invalid':
             harvest.mark_unanswered(profile, rid, wake['id'], 'invalid', found['reason'], sueno_watch.now())
             log.append(f"{name}: expired, and its late answer is invalid ({found['reason']})")
-        elif found.get('core') == 'holds':
-            not_yet.add(conversation)
+        elif core == 'holds':
+            blocks[rid] = 'in_core'
             log.append(f'{name}: expired, but its core still holds it; its conversation is not asked again yet')
-        elif found.get('store'):
-            not_yet.add(conversation)
+        elif found['state'] == 'unreadable' or 'core' in found and core is None:
+            blocks[rid] = 'unreadable'
             log.append(f"{name}: expired, and its record could not be read ({found['reason']}); its conversation "
                        'is not asked again yet')
+        if rid in blocks:
+            not_yet.add(conversation)
+    harvest.mark_blocks(profile, blocks)
     return not_yet, None
 
 

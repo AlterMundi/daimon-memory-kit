@@ -47,11 +47,28 @@ reads the expired requests again, whoever expired them:
 
 - A late valid answer is collected and moves the cursor, so its range is not asked
   again. This holds also after the renewed question was asked or answered.
-- While the core still has the expired question in its queue or in a turn, its
-  conversation is not asked again: two harvest questions in the queue would share
-  one turn, and an answer to both is held. The same holds while that core's store
-  cannot be read. If the core's entry is down and the question never got in, the
-  sleep cannot know it; a shared turn is then held, told, and asked again.
+- A conversation is asked again only when it is known that its core is done with
+  the expired question. Two harvest questions in one queue would share a turn, and
+  an answer to both is held. While that lasts it is told, whoever expired the
+  request.
+
+What decides is the phase of the question in its core, not the state of its turns:
+
+| Where the question is | Asked again |
+|---|---|
+| Not in the core, and in the ingress journal (the entry is down) | no |
+| `queued`: it waits, also behind a Stop, a hold or a pause, or its turn was withdrawn or cut before it was sent | no |
+| `submitting`: prepared, or sent and not confirmed | no |
+| `accepted`: a turn works on it, or the core restarted under it | no |
+| `retained_unsent`: refused by quota, by load or by a session that cannot serve; the core sends it again | no |
+| A phase this release does not know, or a store or record that cannot be read | no |
+| `uncertain`, `reconciliation`, `interrupted`, `unanswered`, `resolved`: the core never sends it again by itself | yes |
+| `answered`, and the answer cannot be used | yes |
+| Neither in the core nor in the journal | yes |
+
+A person can still send an `uncertain`, `reconciliation` or `unanswered` question
+again by hand after the renewed one was asked. The two may then share a turn: that
+answer is held and told, and the range is asked again.
 
 ## What is told
 
@@ -59,8 +76,9 @@ At the end of each run, and of each `consolidate --apply`, the open notices are
 derived from the saved requests and answers. There is one incident for each:
 - a pending request that a later sleep found without a usable answer, or whose
   admission was refused (a refusal writes STOP, which holds every sleep);
-- a request that expired by itself, until its conversation is asked again or
-  answers, also in another session, or the profile no longer names it. If a
+- a request that a sleep expired, until its conversation is asked again or
+  answers, also in another session, or the profile no longer names it;
+- any expired request, for as long as it keeps its conversation from being asked. If a
   conversation goes back to an engine the harvest cannot ask, take it out of the
   profile;
 - an accepted answer with items that are not applied, including the ones held

@@ -53,6 +53,10 @@ elif cmd == 'admit':
         entries.append(dict(conversation=rest[0], dedup=rest[4], payload=json.loads(rest[5])))
         journal.write_text(json.dumps(entries))
     print(json.dumps(dict(admission='journaled', owner='new', duplicate=duplicate)))
+elif cmd == 'journal':
+    if control.get('journal') == 'broken':
+        sys.exit(1)
+    print(json.dumps([e for e in entries if e['conversation'] == rest[0]]))
 '''
 
 
@@ -1087,6 +1091,7 @@ def test_an_answer_that_arrives_after_the_expiry_is_collected_and_its_range_is_n
 def test_an_answer_that_arrives_after_the_renewed_question_is_collected_too(nights):
     s = nights
     rid = expired_first(s)
+    put_docs(core_store(s.profile), queued(rid, 'uncertain'))  # its core never sends it again by itself
     [other] = [r for r in s.pending()]
     harvest.ingest(s.profile, other, 'nothing new', now=s.at)
     [renewed] = s.night()
@@ -1107,21 +1112,110 @@ def test_a_request_expired_by_hand_is_still_read(nights):
     assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
 
 
-@pytest.mark.parametrize('phase, waits', [('queued', True), ('submitting', True), ('accepted', True),
-                                          ('retained_unsent', True), ('resolved', False), ('uncertain', False)])
-def test_a_conversation_is_not_asked_again_while_the_core_still_holds_its_expired_question(nights, phase, waits):
-    """Two harvest questions in the core's queue would share one turn, and its answer would be held."""
+def turn_of(rid, state, **result):
+    """A turn that carried the question and answered nothing, as the core writes it (model.rs `TurnState`)."""
+    [(kind, turn), _] = answering_turn(f'o-{rid[:12]}', '')
+    turn['state'] = dict(state=state, **(dict(result=result, at=1796500000000) if result else {}))
+    return kind, turn
+
+
+REFUSED = dict(result='refused_before_work', reason='quota', reset=None)
+# Every state in which a core can have a question (daimon-core model.rs `Phase` and `TurnState`), and
+# whether it can still send it to a turn by itself: (phase of the original, its turns, holds).
+CORE_STATES = {
+    'waits its turn, or behind a Stop, a hold or a pause': ('queued', [], True),
+    'queued again: its turn was withdrawn before the harness took it': ('queued', [dict(state='withdrawn')], True),
+    'queued again: its turn was cut before it was sent': (
+        'queued', [dict(state='finished', result='interrupted', cause='requested')], True),
+    'prepared': ('submitting', [dict(state='preparing')], True),
+    'sent and never confirmed, its turn over': ('submitting', [dict(state='finished', result='uncertain')], True),
+    'working': ('accepted', [dict(state='running')], True),
+    'the core restarted under it': ('accepted', [dict(state='recovering')], True),
+    'refused by quota, kept to retry': ('retained_unsent', [dict(state='finished', **REFUSED)], True),
+    'refused twice': ('retained_unsent', [dict(state='finished', **REFUSED)] * 2, True),
+    'a phase this release does not know': ('another', [], True),
+    'uncertain: never sent again by itself': ('uncertain', [dict(state='finished', result='uncertain')], False),
+    'cut by the quota after it worked: reconciliation': (
+        'reconciliation', [dict(state='finished', result='interrupted', cause='quota_after_work')], False),
+    'interrupted by its person': (
+        'interrupted', [dict(state='finished', result='interrupted', cause='requested')], False),
+    'its turn had nothing for it': ('unanswered', [dict(state='finished', result='interrupted')], False),
+    'resolved by hand': ('resolved', [], False),
+}
+
+
+@pytest.mark.parametrize('by_hand', [False, True])
+@pytest.mark.parametrize('case', CORE_STATES)
+def test_a_conversation_is_asked_again_only_once_its_core_is_done_with_the_expired_question(nights, case, by_hand):
+    """Two harvest questions in one queue share a turn, and its answer is held for both. Whoever expired
+    it, a question that keeps its conversation from being asked is told."""
+    s, (phase, turns, holds) = nights, CORE_STATES[case]
+    [rid] = s.night()
+    put_docs(core_store(s.profile), queued(rid, phase), *(turn_of(rid, **turn) for turn in turns))
+    if by_hand:
+        harvest.expire(s.profile, rid, now=s.at)
+    else:
+        s.night()
+        s.night()
+    for _ in range(2):
+        for other in s.pending():
+            harvest.ingest(s.profile, other, 'nothing new', now=s.at)
+        s.night()
+    again = [e for e in s.journal() if e['conversation'] == '100:2' and e['dedup'] != f'harvest:{rid}']
+    assert bool(again) is not holds
+    if not holds:
+        assert 'expired' not in s.told()
+        return
+    [(summary, action)] = s.told()['expired']
+    assert rid[:8] in summary and 'core still holds' in summary and 'not asked again until' in action
+    assert f'request {rid[:8]}: expired, but its core still holds it' in s.report()
+    with closing(sqlite3.connect(core_store(s.profile))) as con:  # its core gets to it at last
+        con.execute("DELETE FROM docs WHERE kind='turn' AND json_extract(body, '$.state.state') IN "
+                    "('preparing', 'running', 'recovering')")
+        con.commit()
+    s.answer(rid, ONE_PRACTICE.format('the late practice'))
+    s.night()
+    assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists() and 'expired' not in s.told()
+
+
+@pytest.mark.parametrize('journal, asked', [('has it', False), ('broken', False), ('lost it', True)])
+def test_a_question_its_core_never_took_is_looked_for_in_the_journal(nights, journal, asked):
+    """The entry of that core is down: it takes what the journal has when it comes back."""
     s = nights
     rid = expired_first(s)
-    put_docs(core_store(s.profile), queued(rid, phase))
+    if journal == 'broken':
+        s.control(journal='broken')
+    if journal == 'lost it':
+        path = s.tmp / 'flagcli' / 'flag-journal.json'
+        path.write_text(json.dumps([e for e in s.journal() if e['dedup'] != f'harvest:{rid}']))
     harvest.ingest(s.profile, *s.pending(), 'nothing new', now=s.at)
     s.night()
-    assert ('100:2' in {record['destination'] for _, record in s.pending().values()}) is not waits
-    if waits:
-        assert s.told()['expired'] and f'request {rid[:8]}: expired, but its core still holds it' in s.report()
-        s.answer(rid, ONE_PRACTICE.format('the late practice'))
+    assert ('100:2' in {record['destination'] for _, record in s.pending().values()}) is asked
+    assert ('expired' in s.told()) is not asked
+
+
+def test_a_topic_kept_from_being_asked_is_told_for_as_long_as_it_lasts(nights):
+    s = nights
+    [rid] = s.night()
+    put_docs(core_store(s.profile), queued(rid, 'queued'))  # its person stopped the conversation
+    harvest.expire(s.profile, rid, now=s.at)
+    for _ in range(6):
+        for other in s.pending():
+            harvest.ingest(s.profile, other, 'nothing new', now=s.at)
         s.night()
-        assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+        assert len(s.told()['expired']) == 1
+    put_docs(core_store(s.profile), queued(rid, 'interrupted'))
+    s.night()
+    assert 'expired' not in s.told()
+
+
+def test_an_answer_given_after_a_withdrawn_or_refused_turn_is_collected(nights):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, ONE_PRACTICE.format('the practice'))
+    put_docs(core_store(s.profile), turn_of(rid, 'withdrawn'), turn_of(rid, 'finished', **REFUSED))
+    s.night()
+    assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
 
 
 def test_a_store_that_cannot_be_read_does_not_pass_over_an_expired_question(nights, monkeypatch):
@@ -1134,6 +1228,7 @@ def test_a_store_that_cannot_be_read_does_not_pass_over_an_expired_question(nigh
         (_ for _ in ()).throw(sqlite3.OperationalError('busy')) if request == rid else real(profile, request)))
     s.night()
     assert not s.pending() and f'request {rid[:8]}: expired, and its record could not be read' in s.report()
+    assert 'could not be read' in s.told()['expired'][0][0]
     monkeypatch.setattr(harvest, 'read_core_answer', real)
     s.night()
     assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()

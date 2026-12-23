@@ -107,6 +107,7 @@ HARVEST_CAUSES = {
     'held': 'its answer or its conversation is held',
     'invalid': 'its answer has no valid harvest block',
     'unreadable': 'its record could not be read',
+    'in_core': 'its core still holds the question',
     'refused': 'its admission was refused, which writes STOP: no sleep runs until a being reviews it',
 }
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -140,7 +141,12 @@ def harvest_notice(harvest):
                 f'Later sleeps that found no usable answer: {count}.',
                 f'{look} says why. Without a usable answer it expires by itself in a later sleep, and its '
                 'conversation is asked again after that.')
-    return (f'Harvest request {request[:8]} (asked {since}) expired by itself: {HARVEST_CAUSES[cause]}.',
+    summary = f'Harvest request {request[:8]} (asked {since}) expired: {HARVEST_CAUSES[cause]}.'
+    if cause in ('in_core', 'unreadable'):
+        return (summary, 'Its conversation is not asked again until that ends. Look whether it is stopped or paused, '
+                f'its account is out of quota, or its entry is down. {look} says how it is; an answer that arrives '
+                'is collected by the next sleep.')
+    return (summary,
             'Its range was not learned. An answer that arrives late is collected by the next sleep; without one '
             f'the conversation is asked again, once its core no longer holds this question. {look} says how it '
             'is. If it repeats, look at that conversation.')
