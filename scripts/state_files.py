@@ -73,7 +73,7 @@ def _head_core(v):
     from provider_status import stopped_notice  # the record the alert, status and night report show
     return (type(v.get('waiting')) is bool and type(v.get('sequence')) is int and v['sequence'] >= 1
             and _count(v.get('cycles')) and _count(v.get('since_ns')) and _text(v.get('reason'))
-            and _optional(v, 'error_type', lambda e: e is None or _text(e))
+            and _optional(v, 'error_type', lambda e: e is None or _text(e)) and _optional(v, 'steps', _count)
             and _optional(v, 'stopped', lambda x: isinstance(x, dict) and stopped_notice(x) is not None))
 
 

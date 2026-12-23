@@ -130,6 +130,17 @@ MAX_COMPLETED_LOOKUP_ROUNDS = 32
 # invocations that dispatched navigation, the next request asks for a final
 # decision (or an explicit deferral naming the missing evidence).
 MAX_NAVIGATION_INVOCATIONS = 3
+# A batch's total answered consultation steps, across every run. Chosen from the processed
+# ledger: CompAII's batches 133-154 (8 steps per run) used 13 to 26 answered steps (median
+# about 20) over 2 to 4 runs. 64 is eight full runs, about 2.5 times the most any batch used:
+# reaching it means the selector consults without converging, never a slow healthy batch.
+MAX_BATCH_STEPS = 64
+STEP_LIMIT_REACHED = f'the batch reached its total limit of {MAX_BATCH_STEPS} consultation steps'
+
+
+def answered_steps(navigation):
+    """Consultation steps the selector answered and the job saved: what counts as progress."""
+    return sum('proposal' in step for step in (navigation or {}).get('steps', []))
 
 
 class SelectionContextTooLarge(ValueError):
@@ -269,6 +280,10 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
             return None, dispatched
         if not state['steps'] or any(k in state['steps'][-1] for k in ('results','feedback')):
             if dispatched >= steps:
+                return None, dispatched
+            if answered_steps(state) >= MAX_BATCH_STEPS:
+                state['halted_reason'] = STEP_LIMIT_REACHED  # alerts in this cycle; set-aside gets it out
+                checkpoint(job_path, job)
                 return None, dispatched
             if not counted:
                 # A job journaled before this counter existed already spent at

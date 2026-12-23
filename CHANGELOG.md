@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+- A capture batch is stopped only when it makes no progress: the consultation steps it has saved,
+  compared at the start of each cycle with the start of the previous one. A healthy batch that
+  needs several runs no longer raises `capture_stopped`. A batch has a total limit of 64 answered
+  consultation steps (eight full runs; the most any processed batch used was 26); reaching it
+  alerts in the same cycle and offers `set-aside`. The three causes are corrections spent and the
+  step limit (same cycle) and a cycle without new steps (start of the next, naming how it ended).
+
 ## [3.20.0] — 2026-12-23
 
 - Capture titles follow the harvest's rule: a title names the knowledge in the author's words and

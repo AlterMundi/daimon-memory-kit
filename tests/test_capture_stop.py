@@ -66,8 +66,9 @@ def next_input(inbox, raw):
 # SabioAstra's probes on #161.
 
 def test_a_writer_failure_outside_any_list_stops_visibly_and_set_aside_gets_it_out(setup, monkeypatch):
-    """(A) SystemExit from the writer, and a misconfigured embedding dimension: the second cycle with
-    the same head raises the alert, naming set-aside; set-aside works; the alert withdraws."""
+    """(A) SystemExit from the writer, and a misconfigured embedding dimension. The first cycle saved
+    the selector's answer, so the second advanced and does not alert; the third saved nothing new
+    since the second began and raises the alert, naming set-aside; set-aside works; it withdraws."""
     memory, inbox, state, propose, binding, calls, raw = setup
     real = memory.add_text
     monkeypatch.setattr(memory, 'add_text', lambda *a, **k: (_ for _ in ()).throw(SystemExit('title exists')))
@@ -76,12 +77,12 @@ def test_a_writer_failure_outside_any_list_stops_visibly_and_set_aside_gets_it_o
     assert open_alerts(inbox) == []
     monkeypatch.setattr(memory, 'add_text', lambda *a, **k: (_ for _ in ()).throw(ValueError('dimension 7')))
     status = cycle(memory, inbox, state, propose, binding)
-    stopped = open_alerts(inbox)[0]['stopped']
-    assert stopped['sequence'] == 1 and stopped['cycles'] == 2 and stopped['reason'] == 'cycle_interrupted'
-    assert stopped['operation'] == f"{COMMAND} --sequence 1 --reason '<why>'" and status['stopped'] == stopped
+    assert open_alerts(inbox) == [] and 'stopped' not in status  # a step was saved since the first began
     status = cycle(memory, inbox, state, propose, binding)
-    stopped = open_alerts(inbox)[0]['stopped']  # the open alert follows the head
-    assert stopped['cycles'] == 3 and stopped['reason'] == 'phase_failed' and stopped['error_type'] == 'ValueError'
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['sequence'] == 1 and stopped['cycles'] == 3 and stopped['reason'] == 'no_new_steps'
+    assert stopped['ended'] == 'phase_failed' and stopped['error_type'] == 'ValueError'
+    assert stopped['operation'] == f"{COMMAND} --sequence 1 --reason '<why>'" and status['stopped'] == stopped
     assert 'dimension' not in json.dumps(open_alerts(inbox))  # a safe reason, never raw text
     set_aside(memory, inbox, state, 1, 'the writer fails; looking into it')
     monkeypatch.setattr(memory, 'add_text', real)
@@ -157,7 +158,8 @@ def test_a_cycle_cut_short_gives_the_alert_in_the_next_cycle(setup):
         with pytest.raises(KeyboardInterrupt):
             cycle(memory, inbox, state, cut, binding)
     stopped = open_alerts(inbox)[0]['stopped']
-    assert stopped['reason'] == 'cycle_interrupted' and stopped['cycles'] == 2 and stopped['sequence'] == 1
+    assert stopped['reason'] == 'no_new_steps' and stopped['ended'] == 'cycle_interrupted'
+    assert stopped['cycles'] == 2 and stopped['sequence'] == 1
 
 
 def test_a_decided_batch_whose_sources_cannot_be_restored_finishes(setup, monkeypatch):
@@ -333,7 +335,8 @@ def test_a_cycle_cut_during_the_second_batch_alerts_at_the_next_start(setup):
     failing = lambda request, path: (_ for _ in ()).throw(RuntimeError('still failing'))
     status = worker(memory, inbox, state, failing, binding, **LONG)['status']
     stopped = open_alerts(inbox)[0]['stopped']
-    assert stopped['sequence'] == 2 and stopped['cycles'] == 2 and stopped['reason'] == 'cycle_interrupted'
+    assert stopped['sequence'] == 2 and stopped['cycles'] == 2 and stopped['reason'] == 'no_new_steps'
+    assert stopped['ended'] == 'cycle_interrupted'
     assert status['stopped']['sequence'] == 2
 
 
@@ -877,3 +880,103 @@ def test_the_version_switch_refuses_while_a_marked_batch_is_undecided_and_names_
     assert '--sequence 1' not in report['message']  # no second set-aside offered
     assert again(memory, inbox, state, forbidden, binding)['set_aside'] == 'requested'
     assert version_switch.inspect(value, tmp_path/'profile.json')['state'] == 'clear'
+
+
+# Direction ruling (stopped means no progress): progress is the consultation steps a batch has
+# saved, compared at the start of each cycle with the start of the previous one.
+
+def search(n):
+    return dict(outcome='lookup', requests=[dict(action='search', query=f'clamp {n}', record_uid='', offset=0,
+                                                 expected_revision=0)])
+
+
+def runs(memory, inbox, state, propose, binding, **kw):
+    return worker(memory, inbox, state, propose, binding, max_steps=3, retrieval='lexical',
+                  set_aside_command=COMMAND, **dict(dict(navigation_steps=2), **kw))['status']
+
+
+def healthy(calls):
+    """A batch that consults five times, then decides: three runs of two steps."""
+    return answers(calls, *[lambda s, n=n: search(n) for n in range(5)], good)
+
+
+def test_a_healthy_batch_that_needs_three_runs_never_alerts(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    for _ in range(2):
+        status = runs(memory, inbox, state, healthy(calls), binding)
+        assert status['phases']['capture']['reason_code'] == 'navigation_budget_exhausted'
+        assert open_alerts(inbox) == [] and 'stopped' not in status
+    status = runs(memory, inbox, state, healthy(calls), binding)
+    assert status['phases']['capture']['state'] == 'complete' and chapters(memory) == ['Jo']
+    assert open_alerts(inbox) == [] and len(calls) == 6
+
+
+def test_a_run_without_new_steps_alerts_at_the_start_of_the_next(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    failing = lambda request, path: (_ for _ in ()).throw(RuntimeError('transport'))
+    runs(memory, inbox, state, healthy(calls), binding)          # saves two steps
+    status = runs(memory, inbox, state, failing, binding)        # advanced since the first began: quiet
+    assert open_alerts(inbox) == [] and 'stopped' not in status
+    status = runs(memory, inbox, state, failing, binding)        # nothing saved since the second began
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['reason'] == 'no_new_steps' and stopped['ended'] == 'phase_failed' and stopped['cycles'] == 3
+    assert stopped['operation'] == f"{COMMAND} --sequence 1 --reason '<why>'" and status['stopped'] == stopped
+    # It advances again: the run after the one that saved steps withdraws the alert; the batch finishes.
+    status = runs(memory, inbox, state, healthy(calls), binding)
+    assert open_alerts(inbox)  # this run began with no new steps since the last began
+    status = runs(memory, inbox, state, healthy(calls), binding)
+    assert open_alerts(inbox) == [] and 'stopped' not in status
+
+
+def test_a_cut_mid_cycle_without_saved_steps_counts(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    calls = []
+    cut = lambda request, path: (_ for _ in ()).throw(KeyboardInterrupt())
+    runs(memory, inbox, state, healthy(calls), binding)
+    with pytest.raises(KeyboardInterrupt):
+        runs(memory, inbox, state, cut, binding)                # began after a run that saved steps
+    assert open_alerts(inbox) == []
+    with pytest.raises(KeyboardInterrupt):
+        runs(memory, inbox, state, cut, binding)                # the cut run saved nothing
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['reason'] == 'no_new_steps' and stopped['ended'] == 'cycle_interrupted'
+
+
+def test_the_total_step_limit_alerts_in_the_same_cycle_and_names_set_aside(setup, monkeypatch):
+    memory, inbox, state, _, binding, _, _ = setup
+    monkeypatch.setattr(selection_navigation, 'MAX_BATCH_STEPS', 3)
+    calls = []
+    status = runs(memory, inbox, state, answers(calls, *[lambda s, n=n: search(n) for n in range(9)]), binding,
+                  navigation_steps=8)
+    assert len(calls) == 3 and status['phases']['capture']['reason_code'] == 'step_limit_reached'
+    stopped = open_alerts(inbox)[0]['stopped']
+    assert stopped['reason'] == 'step_limit_reached' and stopped['cycles'] == 1
+    assert stopped['operation'] == f"{COMMAND} --sequence 1 --reason '<why>'" and status['stopped'] == stopped
+    status = runs(memory, inbox, state, forbidden, binding)       # spent: stays stopped, no model call
+    assert open_alerts(inbox)[0]['stopped']['reason'] == 'step_limit_reached'
+    assert set_aside(memory, inbox, state, 1, 'consults without converging')['state'] == 'recorded'
+    status = runs(memory, inbox, state, forbidden, binding)
+    assert open_alerts(inbox) == [] and chapters(memory) == []
+    assert status['set_aside'] == [dict(sequence=1, state='set_aside', reason='requested')]
+
+
+def test_the_limit_is_eight_full_runs_and_counts_answered_steps_only():
+    assert selection_navigation.MAX_BATCH_STEPS == 64
+    nav = dict(steps=[dict(request={}, proposal={}), dict(request={})])  # the second was never answered
+    assert selection_navigation.answered_steps(nav) == 1 and selection_navigation.answered_steps(None) == 0
+
+
+def test_a_head_recorded_before_the_step_count_sets_its_baseline_without_alerting(setup):
+    memory, inbox, state, _, binding, _, _ = setup
+    failing = lambda request, path: (_ for _ in ()).throw(RuntimeError('transport'))
+    runs(memory, inbox, state, failing, binding)
+    head = json.loads((state/'capture-head.json').read_text())
+    del head['steps']  # as v3.20.0 wrote it
+    (state/'capture-head.json').write_text(json.dumps(head))
+    status = runs(memory, inbox, state, failing, binding)
+    assert open_alerts(inbox) == [] and 'stopped' not in status
+    assert json.loads((state/'capture-head.json').read_text())['steps'] == 0
+    runs(memory, inbox, state, failing, binding)
+    assert open_alerts(inbox)[0]['stopped']['reason'] == 'no_new_steps'

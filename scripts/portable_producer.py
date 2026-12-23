@@ -384,7 +384,8 @@ def process_once(memory, inbox, state_dir, proposer, context, *, limit=32,
                     pending = job['navigation'].get('source_budget_pending',{})
                     halted = job['navigation'].get('halted_reason')
                     return {'state':'pending','reason':pending.get('reason') or halted or 'navigation invocation budget reached',
-                        **({'reason_code':'corrections_exhausted'} if halted and not pending else {}),
+                        **({'reason_code':'step_limit_reached' if halted == selection_navigation.STEP_LIMIT_REACHED
+                            else 'corrections_exhausted'} if halted and not pending else {}),
                         'processed_through':index['after'],'proposer_invoked':proposer_invoked,
                         'minimum_required_bytes':pending.get('minimum_required_bytes'),
                         'source_max_bytes':source_max_bytes,
@@ -589,6 +590,13 @@ def set_aside(memory, inbox, state_dir, sequence, reason):
 def set_aside_view(state_dir):
     """What could not be learned because a being set it aside: batch and reason, no answer text."""
     return [dict(sequence=e['sequence'], state=e['state'], reason='requested') for e in set_aside_entries(state_dir)]
+
+
+def saved_steps(state_dir, sequence):
+    """The consultation steps batch `sequence` has saved (0 when it is not prepared): progress is
+    measured from this durable count, so a cut or an error between two cycles counts as no progress."""
+    job = read_state(Path(state_dir)/f'batch-{sequence}.json')
+    return 0 if job is ABSENT else selection_navigation.answered_steps(job.get('navigation'))
 
 
 def head_operation(memory, state_dir, sequence, command):
