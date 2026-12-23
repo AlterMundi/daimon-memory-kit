@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.20.0] — 2026-12-23
+
 - Capture titles follow the harvest's rule: a title names the knowledge in the author's words and
   need not be a quotation of the sources. One check, `dmk_scope.title_hold`, judges the worker's
   selection, the ledger and the harvest. An add naming a missing shelf is a correction instead of
@@ -36,6 +38,8 @@
   `portable_producer.reprepare_pending` and the trial's `--reprepare-reason`. The title rule,
   corrections and `set-aside` reach every state they repaired, including those an older version
   leaves; a stopped batch is set aside, and cannot be reconsidered with a command today.
+- Upgrading from v3.19.1 reads its state as it is (pending and complete batches). Going back to
+  v3.19.1 is safe only while no batch is set aside: v3.19.1 does not know the mark.
 
 - Sleep triage no longer stays blocked after a refusal that certainly did no work and passes by
   itself (rate limited, pool unavailable, unreachable socket): the next ordinary run sends it
