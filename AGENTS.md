@@ -1,5 +1,7 @@
 # DaimonMemoryKit
 
+Read [NORTE.md](NORTE.md), this project's map, before planning, reviewing or ruling on work here.
+
 ## What it is
 
 DMK keeps durable memory locally for a being across harnesses. It preserves
