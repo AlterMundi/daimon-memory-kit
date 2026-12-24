@@ -10,16 +10,74 @@ example configuration is in `templates/sueno.json.example`.
   the owner's last human turn from the configured core stores and Gateway
   store. After `watch.silence_hours` of silence (2 to 3), it writes a wake record
   and starts the pipeline. It never sends anything to a conversation.
-- `harvest_sueno.py`, the **first half of the sleep**, is started only by the
-  watcher (`dmk-harvest-sueno.service` has no timer). In each wake it collects
-  the answers to what earlier sleeps asked, and then carries at most one request to its conversation's own core ingress: a routine `harvest`
-  module original with an internal return address.
+- `harvest_sueno.py`, the **sleep**, is started only by the watcher
+  (`dmk-harvest-sueno.service` has no timer). In each wake it collects the
+  answers to what earlier sleeps asked, writes them, and then asks up to three
+  Topics, one question each. A question goes to its conversation's own core
+  ingress: a routine `harvest` module original with an internal return address.
 
-Writing to the memory belongs to the owner, who runs it by hand with
-`session_harvest.py` (see [session-harvest.md](session-harvest.md)):
-`consolidate --apply --sueno-config <sueno.json>` checks STOP and the human's
-return before every effect. The night report and an alert say that an answer
-was collected and is not applied yet.
+## Writing in the sleep
+
+With `"consolidate_in_sleep": true` in `sueno.json`, the sleep that collects an
+answer also writes it, before it asks anything new. It runs the same
+`consolidate` that a person runs by hand (see
+[session-harvest.md](session-harvest.md)), with the sleep's own check of STOP and
+of the human's return before every item. Without the key nothing changes:
+`consolidate --apply --sueno-config <sueno.json>`, by hand, writes.
+
+- **Once each.** Every effect is create-only, keyed `<request>#<item>`. A sleep
+  that is cut and starts again, or that a person's `consolidate --apply` meets,
+  writes each item once. The two never run at the same time: the second waits
+  (`answers.lock` in the harvest state) and starts from what the first left.
+- **By the body that lived it.** The record's `source_instance` was fixed when
+  the answer was accepted, from the session that answered. Who runs the sleep
+  plays no part.
+- **One item never stops the others.** An item that cannot be written stays
+  pending, with its reason, and the next sleep tries again. A writer that hangs is
+  ended after 120 seconds, as a failure of that item.
+- A correction is still a new record, a possible duplicate in a first answer is
+  still held for a person, and `--write` and `--drop` still decide it.
+
+The night report says, in the section of each sleep:
+- `learned in <Topic>, between <A> and <B>, by <body>:` and, for each item, its
+  title, its record UID (or where else it went, and why) and its
+  `<request>#<item>`. This comes from the saved answers, so it is also said when
+  a person applied it, or when the process that wrote it was cut before its report;
+- `not applied:` each item that is still not written, with its reason. The
+  `unapplied` alert stays open while there is one;
+- `not asked:` each Topic that could be asked and had no place, and each one near
+  its edge ([below](#who-is-asked-first)).
+
+## Who is asked first
+
+One sleep asks at most `max_requests_per_sleep` Topics, 1 to 3, and at most one
+question to each. A question that an earlier sleep asked and nobody answered
+yet takes one of the places when it is resumed.
+
+There is one order. **The Topic whose oldest unasked turn has waited longest goes
+first**, counted in whole days. That is the one nearest to the edge of its lookback
+(`initial_lookback_days`). Between Topics that wait since the same day, the one with
+most unasked turns goes first. A turn waits since it was finished. If a question
+already covered it and got no answer, it waits since that question.
+
+That last part keeps what v3.23.0 wanted with "the one asked longest ago goes
+first": a busy Topic has only new turns after it is asked, so it goes behind the
+quiet ones, and a Topic that never answers does not keep its place. The date of the
+last question is no longer an order of its own.
+
+**No turn leaves the lookback without a question or a notice.** A Topic whose
+session has a cursor loses nothing: its next question starts at the cursor. A
+session that never answered is asked only about the last `initial_lookback_days`,
+so its older turns drop out. For those:
+- `EDGE_NOTICE_DAYS` (7, or half of a shorter lookback) before its oldest unasked
+  turn leaves, the Topic is named in the night report with its reason, and an
+  `edge` alert opens. It closes when the Topic is asked.
+- The edge moves only over what was told. Each sleep keeps, for each Topic, the
+  date up to which it has spoken (`edges` in `cursors.json`). If no sleep ran for a
+  month, if the Topic was held, or if the alert could not be written, the turns
+  stay in reach until a sleep has told it, and leave at a later one.
+- The first time a sleep sees a Topic, its history before the lookback stays out,
+  as before, and that is not told.
 
 ## Collecting, and requests without an answer
 
@@ -76,6 +134,7 @@ At the end of each run, and of each `consolidate --apply`, the open notices are
 derived from the saved requests and answers. There is one incident for each:
 - a pending request that a later sleep found without a usable answer, or whose
   admission was refused (a refusal writes STOP, which holds every sleep);
+- a Topic with turns nobody asked about that will soon leave its lookback;
 - a request that a sleep expired, until its conversation is asked again or
   answers, also in another session, or the profile no longer names it;
 - any expired request, for as long as it keeps its conversation from being asked. If a
@@ -94,8 +153,8 @@ ID, dates, counts and a reason from a closed list, never a title or any text of
 an answer. Without the key, or if the outbox cannot be written, the night report
 says so and the sleep goes on.
 
-The night report has one section for each sleep, with what it collected, expired,
-resumed and planned. Planning again on the same day keeps the earlier sections. A
+The night report has one section for each sleep, with what it collected, wrote,
+expired, resumed and planned. Planning again on the same day keeps the earlier sections. A
 sleep that only resumes a request writes its report too.
 
 ## One record per request, and every step can run again
@@ -109,7 +168,8 @@ same command simply runs again:
   - A wake that inherits a pending request from an earlier wake writes itself
     onto that record (`claim`) before touching it.
   - The wake's budget is the number of requests it created or resumed
-    (`wake_requests`), so there is at most one question per wake per Topic.
+    (`wake_requests`), and a Topic that has one is not planned again, so there is
+    at most one question per wake per Topic.
   - A request with no origin wake, such as one planned by hand, is never
     admitted.
 - **The admission is idempotent.** `daimon-engine-flag admit` journals a
@@ -118,7 +178,7 @@ same command simply runs again:
   original with a dedup key once (`Core::receive_inner`, keyed by conversation
   and key). Admitting `harvest:<request>` again after an interruption changes
   nothing.
-- **Every effect of the owner's half is create-only, keyed
+- **Every effect of the writing is create-only, keyed
   `<request>#<item>`.** This covers the pool record (`add-text --create-only`
   under a title naming the key), the experiment-log line (ending in
   `[harvest <request>#<item>]`) and the proposal files (named by request and
@@ -133,8 +193,8 @@ same command simply runs again:
 
 ## STOP and the human's return
 
-These are checked immediately before every effect: a collection, an expiry, the
-plan, the resume and the admission. A running pipeline can outlive a disabled timer, so the check is not
+These are checked immediately before every effect: a collection, an expiry, each
+item written, the plan, the resume and each admission. A running pipeline can outlive a disabled timer, so the check is not
 only made when the run starts. STOP is read last, after the human's-return read
 and every other read that can be slow, so a STOP placed during them still holds
 the effect.
@@ -147,6 +207,8 @@ the effect.
 
 STOP also holds the watcher. While STOP is present it writes no wake, spends no
 canary and starts no pipeline.
+
+### By hand
 
 The owner's hand-run apply is guarded the same way. On a live profile,
 `session_harvest.py consolidate --apply` refuses to run (exit 2) without
@@ -188,7 +250,11 @@ holds the night or changes what is asked.
 empty values exit 2, as in `session_harvest`:
 - `runtime` is the release's `scripts` directory. The pipeline refuses a
   `session_harvest` imported from anywhere else.
-- `profile` is a live harvest profile with `max_sessions_per_night: 1`.
+- `profile` is a live harvest profile with `max_sessions_per_night` from 1 to 3.
+- `max_requests_per_sleep` (optional, default 1, at most 3) is how many Topics one
+  sleep may ask. The smaller of this one and the profile's holds.
+- `consolidate_in_sleep` (optional, default `false`) makes the sleep write what it
+  collected.
 - `flag_cli` and `flag_store` are the owner's `daimon-engine-flag` and its store.
   The receiving core must accept the `harvest` module at its ingress.
 - `outbox` is the directory of STOP.
@@ -208,5 +274,10 @@ empty values exit 2, as in `session_harvest`:
 2. Keep the wake records and the logs.
 3. Pending requests stay in session_harvest's state; reconcile them there with
    `collect`, `ingest` or `expire`.
-4. An earlier release ignores the two optional keys and the fields this one adds
-   to a request. It does not close the harvest alerts that are open.
+4. To go back to writing by hand, take `consolidate_in_sleep` out of `sueno.json`.
+   What was written stays, and what was not is told as before.
+5. Before selecting v3.23.0 or earlier, set the profile's `max_sessions_per_night`
+   back to 1 (those releases refuse any other value) and `max_requests_per_sleep`
+   to 1. They ignore the other keys and the fields this one adds, and they do not
+   know the edge notice: their next run closes it. They do not write by
+   themselves.

@@ -1,0 +1,337 @@
+"""The sleep that collects also writes (`consolidate_in_sleep`), asks up to three Topics, and tells
+before any turn leaves a Topic's lookback. Same synthetic core, Gateway and engine flag as test_sueno."""
+import datetime as dt
+import json
+import sqlite3
+import subprocess
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+import harvest_sueno
+import session_harvest as harvest
+from tests.test_session_harvest import (  # noqa: F401 - fixtures
+    NOW, ONE_PRACTICE, answering_turn, clear_turns, core_profile, core_store, harvest_original, lived, profile,
+    put_docs)
+from tests.test_sueno import HOUR, Crash, human_turn, nights  # noqa: F401 - fixture
+
+DAY = dt.timedelta(days=1)
+TOPICS = {'100:1': ('coreclaude', '100:1~2'), '100:2': ('corecodex', '100:2~1'), '100:3': ('coreagy', '100:3~1')}
+TWO = ('<harvest>{"items":[{"kind":"lesson","text":"the first","destination":"dmk","why_durable":"w"},'
+       '{"kind":"lesson","text":"the second","destination":"dmk","why_durable":"w"}]}</harvest>')
+
+
+@pytest.fixture
+def alone(nights):  # noqa: F811
+    """Sleeps that write by themselves and may ask three Topics."""
+    s = nights
+    s.profile_path = Path(json.loads(Path(s.cfg).read_text())['profile'])
+
+    def budget(**values):
+        value = json.loads(s.profile_path.read_text())
+        value['budget'].update(values)
+        s.profile_path.write_text(json.dumps(value))
+        s.profile['budget'].update(values)
+    s.budget = budget
+    s.configure(consolidate_in_sleep=True, max_requests_per_sleep=3)
+    budget(max_sessions_per_night=3)
+
+    def says(rid, raw):
+        """The asked Topic answers in its own core."""
+        conversation = s.destination(rid)
+        entry, session = TOPICS[conversation]
+        put_docs(core_store(s.profile, entry), harvest_original(rid, conversation=conversation),
+                 *answering_turn(f'o-{rid[:12]}', raw, session=session, conversation=conversation))
+    s.says = says
+    s.by_topic = lambda asked: {s.destination(rid): rid for rid in asked}
+    s.file = lambda rid: harvest.state_paths(s.profile)[2] / f'{rid}.json'
+    s.edges = lambda: harvest.load_cursors(harvest.state_paths(s.profile)[1]).get('edges', {})
+    return s
+
+
+def last_sleep(s):
+    return s.report().rpartition('## Sleep ')[2]
+
+
+# 1 to 3: written in the sleep, by the body that lived it, and said.
+
+def test_the_sleep_that_collects_writes_attributes_and_reports(alone):
+    s = alone
+    asked = s.by_topic(s.night())
+    assert set(asked) == {'100:1', '100:2'}  # Agy has only one turn
+    s.says(asked['100:1'], ONE_PRACTICE.format('lived with Claude'))
+    s.says(asked['100:2'], ONE_PRACTICE.format('lived with Codex'))
+    s.night()
+    rows = {raw: (uid, json.loads(meta)) for _, _, uid, raw, meta in s.rows()}
+    # The binding that owns the pool is one body's; each record is of the body that answered.
+    assert {raw: meta['source_instance'] for raw, (_, meta) in rows.items()} == {
+        'lived with Claude': 'fixture.claude@host', 'lived with Codex': 'fixture.codex@host'}
+    assert s.told() == {}  # nothing waits for a hand
+    said = last_sleep(s)
+    for topic, body, conversation in (('CoreClaude', 'claude', '100:1'), ('CoreCodex', 'codex', '100:2')):
+        text = f'lived with {body.capitalize()}'
+        answer = json.loads(s.file(asked[conversation]).read_text())
+        days = ' and '.join(at[:16].replace('T', ' ') + ' UTC' for at in (answer['since'], answer['through_at']))
+        assert f'learned in {topic}, between {days}, by fixture.{body}@host:' in said
+        assert f'"{text}": record {rows[text][0]} [{asked[conversation]}#1]' in said
+    s.night()
+    assert len(s.rows()) == 2 and 'learned in' not in last_sleep(s)  # once written, once said
+
+
+@pytest.mark.parametrize('cut', ['before the first', 'before its note', 'after its note', 'before the report'])
+def test_a_sleep_cut_in_the_middle_writes_each_item_once_and_says_them_all(alone, monkeypatch, cut):
+    s = alone
+    rid = s.by_topic(s.night())['100:2']
+    s.says(rid, TWO)
+    armed = [True]
+
+    def once(module, name, after):
+        real = getattr(module, name)
+
+        def wrapped(*args, **kw):
+            result = real(*args, **kw) if after else None
+            if armed[0]:
+                armed[0] = False
+                raise Crash(cut)
+            return result if after else real(*args, **kw)
+        monkeypatch.setattr(module, name, wrapped)
+    once(*{'before the first': (harvest, 'perform', False), 'before its note': (harvest, 'perform', True),
+           'after its note': (harvest, 'note_applied', True),
+           'before the report': (harvest_sueno, 'tell_and_report', False)}[cut])
+    with pytest.raises(Crash):
+        s.night()
+    s.sh('night')  # the watcher starts the same sleep again
+    s.sh('night')
+    if cut == 'before the report':  # its wake had already ended: the next sleep says it
+        s.night()
+    assert sorted(row[3] for row in s.rows()) == ['the first', 'the second']
+    assert all(f'[{rid}#{n}]' in s.report() for n in (1, 2)) and 'not applied' not in s.report()
+
+
+@pytest.mark.parametrize('arrives', ['stop', 'human'])
+def test_stop_or_a_human_between_two_writes_holds_the_rest_and_a_later_sleep_goes_on(alone, monkeypatch, arrives):
+    s = alone
+    rid = s.by_topic(s.night())['100:2']
+    s.says(rid, TWO)
+    real, seen = harvest_sueno.guard, []
+
+    def guard(cfg, effect):
+        seen.append(effect)
+        if seen.count('writing') == 2 and effect == 'writing':
+            if arrives == 'stop':
+                s.stop.parent.mkdir(parents=True, exist_ok=True)
+                s.stop.touch()
+            else:
+                human_turn(s.gateway, s.at - dt.timedelta(minutes=1))
+        return real(cfg, effect)
+    monkeypatch.setattr(harvest_sueno, 'guard', guard)
+    s.night()
+    assert [row[3] for row in s.rows()] == ['the first'] and seen[-1] == 'writing'  # and nothing was asked
+    said = last_sleep(s)
+    assert f'[{rid}#1]' in said and f'not applied: "the second" [{rid}#2], from CoreCodex' in said
+    assert ('STOP is present' if arrives == 'stop' else 'a human turn arrived') in said
+    assert '1 item(s) left' in s.told()['unapplied'][0][0]
+    if arrives == 'stop':
+        s.stop.unlink()
+        s.sh('night')
+    else:
+        assert s.current_wake()['state'] == 'interrupted'
+        s.night()
+    assert len(s.rows()) == 2 and 'unapplied' not in s.told()
+
+
+def test_an_item_that_is_not_applied_is_told_and_named_and_stops_no_other(alone):
+    s = alone
+    asked = s.by_topic(s.night())
+    s.says(asked['100:1'], '<harvest>{"items":[{"kind":"lesson","text":"password: hunter2hunter2","destination":"dmk",'
+                           '"title":"about a key","why_durable":"w"}]}</harvest>')
+    s.says(asked['100:2'], TWO)
+    old = json.loads(json.dumps(dict(  # accepted by an earlier reader: its pool is not absolute
+        request_id='12345678-1234-5678-9abc-123456789abc', being='fixture-being', session_id='core:corecodex:100:2~1',
+        destination='100:2', through_at='2026-12-01T00:00:00+00:00', through_turn=1, consolidated=[],
+        answered_at='2026-12-01T00:00:00+00:00', pool=dict(database='pool/library.db'),
+        items=[dict(kind='lesson', destination='dmk', text='x', title='an old one', why_durable='w')])))
+    s.file(old['request_id']).parent.mkdir(exist_ok=True)
+    s.file(old['request_id']).write_text(json.dumps(old))
+    s.night()
+    assert sorted(row[3] for row in s.rows()) == ['the first', 'the second']
+    said = last_sleep(s)
+    assert f'not applied: "about a key" [{asked["100:1"]}#1], from CoreClaude' in said and 'hunter2' not in said
+    assert 'a secret-like value was withheld' in said and 'pool database is not an absolute path' in said
+    assert len(s.told()['unapplied']) == 2
+
+
+def test_a_writer_that_fails_or_hangs_holds_its_item_and_the_night_goes_on(alone, monkeypatch):
+    s = alone
+    s.says(s.by_topic(s.night())['100:2'], TWO)
+    real = harvest.ask_writer
+
+    def ask(effect, runner, *extra):
+        if effect['text'] == 'the first' and not extra:
+            raise subprocess.TimeoutExpired('memoryctl', harvest.WRITER_SECONDS)
+        return real(effect, runner, *extra)
+    monkeypatch.setattr(harvest, 'ask_writer', ask)
+    s.night()
+    assert [row[3] for row in s.rows()] == ['the second'] and s.current_wake()['state'] == 'done'
+    assert 'the write failed (TimeoutExpired); it stays pending' in last_sleep(s)
+
+
+def test_a_writing_that_cannot_run_at_all_is_said_and_the_night_goes_on(alone, monkeypatch):
+    s = alone
+    rid = s.by_topic(s.night())['100:2']
+    s.says(rid, TWO)
+    monkeypatch.setattr(harvest, 'consolidate', lambda *a, **k: (_ for _ in ()).throw(OSError('no disk')))
+    s.night()
+    assert s.current_wake()['state'] == 'done' and s.told()['unapplied']
+    assert last_sleep(s).count('the writing could not run (OSError: no disk)') == 3  # once, and by each item
+
+
+def test_without_the_setting_nothing_is_written(alone):
+    s = alone
+    s.configure(consolidate_in_sleep=False)
+    rid = s.by_topic(s.night())['100:2']
+    s.says(rid, TWO)
+    s.night()
+    assert s.rows() == [] and s.told()['unapplied']
+    assert 'written by hand (sueno.json does not set consolidate_in_sleep)' in last_sleep(s)
+    s.configure(consolidate_in_sleep='yes')
+    with pytest.raises(ValueError, match='consolidate_in_sleep'):
+        harvest_sueno.load(s.cfg)
+
+
+def test_a_held_duplicate_is_named_once_and_written_when_the_other_is_gone(alone):
+    s = alone
+    asked = s.by_topic(s.night())
+    for rid in asked.values():
+        s.says(rid, ONE_PRACTICE.format('told in the two of them'))
+    s.night()
+    [(_, _, uid, _, _)] = s.rows()
+    [held] = [rid for rid in asked.values() if json.loads(s.file(rid).read_text())['consolidated'] == []]
+    said = last_sleep(s)
+    assert f'possible duplicate {held}#1 of {uid}: held' in said and 'not applied' not in said
+    with closing(sqlite3.connect(s.db)) as con:
+        con.execute("UPDATE chapters SET raw='another thing altogether, not alike'")
+        con.commit()
+    s.night()
+    assert len(s.rows()) == 2 and f'[{held}#1]' in last_sleep(s) and 'possible duplicate' not in last_sleep(s)
+
+
+def test_a_hand_and_a_sleep_never_apply_at_the_same_time(alone, monkeypatch):
+    s = alone
+    s.says(s.by_topic(s.night())['100:2'], TWO)
+    order, real = [], harvest.route_answers
+
+    @harvest.one_at_a_time
+    def by_hand(profile):
+        order.append('hand in')
+        started.set()
+        time.sleep(0.5)
+        order.append('hand out')
+    started = threading.Event()
+    hand = threading.Thread(target=by_hand, args=(s.profile,))
+    monkeypatch.setattr(harvest, 'route_answers', lambda *a, **k: (order.append('sleep'), real(*a, **k))[1])
+    # The lock is taken before the step runs, so the sleep reads what the hand left.
+    hand.start()
+    started.wait()
+    s.night()
+    hand.join()
+    assert order == ['hand in', 'hand out', 'sleep'] and len(s.rows()) == 2
+
+
+# 4: up to three questions, one for each Topic, and nobody reaches the edge in silence.
+
+def test_a_sleep_asks_three_topics_one_question_each_and_lists_who_did_not_fit(alone):
+    s = alone
+    lived(s.tmp, 'coreagy', 0.1)
+    asked = s.by_topic(s.night())
+    assert set(asked) == {'100:1', '100:2', '100:3'} and len(s.journal()) == 3
+    assert s.night() == set(asked.values()) and len(s.journal()) == 3  # the same three, never a second one
+
+
+def test_the_smaller_of_the_two_budgets_holds_and_the_rest_is_listed(alone):
+    s = alone
+    s.budget(max_sessions_per_night=2)
+    lived(s.tmp, 'coreagy', 0.1)
+    s.night()
+    assert len(s.pending()) == 2
+    [line] = [line for line in last_sleep(s).splitlines() if 'not asked: ' in line]
+    assert 'no place left in this sleep (2 at most)' in line and 'waiting since 2026-12-0' in line
+    s.sh('night')
+    assert len(s.pending()) == 2
+
+
+@pytest.mark.parametrize('where, value', [('profile', 0), ('profile', 4), ('profile', '3'), ('sueno', 4),
+                                          ('sueno', 0), ('sueno', True), ('sueno', 1.5)])
+def test_a_budget_out_of_range_is_refused(alone, where, value):
+    alone.budget(max_sessions_per_night=value) if where == 'profile' else alone.configure(max_requests_per_sleep=value)
+    with pytest.raises(ValueError, match='1 to 3'):
+        harvest_sueno.load(alone.cfg)
+
+
+def quiet(s, *days_ago):
+    """Only CoreAgy has turns nobody asked about; it has too few of them to be asked."""
+    for entry in ('coreclaude', 'corecodex', 'coreagy'):
+        clear_turns(s.tmp, entry)
+    lived(s.tmp, 'coreagy', *days_ago)
+
+
+def test_a_topic_is_told_before_its_turn_leaves_the_lookback(alone):
+    s = alone
+    s.budget(initial_lookback_days=30)
+    quiet(s, 22)
+    s.night()
+    assert 'edge' not in s.told() and s.edges()['100:3']['told']  # 8 days are left
+    s.at += DAY
+    s.night()
+    [(summary, action)] = s.told()['edge']
+    assert '1 turn(s)' in summary and 'From 2026-12-13T07:00:00Z they leave' in summary
+    assert 'CoreAgy' not in summary + action and '100:3' not in summary + action
+    assert 'not asked: CoreAgy, 1 turn(s) never asked about, waiting since 2026-11-13: only 1 new turn(s)' in s.report()
+    assert 'They begin to leave its reach on 2026-12-13 07:00 UTC' in s.report()
+    lived(s.tmp, 'coreagy', 0, first=200)  # now it can be asked, and it is
+    [rid] = s.night()
+    assert s.destination(rid) == '100:3' and s.told() == {}
+
+
+def test_no_turn_leaves_untold_however_long_nobody_slept(alone):
+    """Seven days of notice are not enough when the sleeps stop for forty: the edge waits for the word."""
+    s = alone
+    s.budget(initial_lookback_days=30)
+    quiet(s, 10)
+    s.night()
+    assert s.told() == {}
+    s.at += 40 * DAY
+    s.night()
+    assert '1 turn(s)' in s.told()['edge'][0][0]  # past its thirty days, never told: still in reach
+    lived(s.tmp, 'coreagy', -41, first=200)
+    s.at += DAY
+    s.night()
+    assert s.told() == {} and s.pending() == {}  # told, so it may leave
+
+
+def test_what_could_not_be_told_does_not_leave(alone):
+    s = alone
+    s.budget(initial_lookback_days=30)
+    quiet(s, 29)
+    s.night()
+    told = s.edges()['100:3']['told']
+    s.configure(alerts_worker_profile=str(s.tmp / 'absent.json'))
+    s.at += 5 * DAY
+    s.night()
+    assert 'could not be told' in s.report() and s.edges()['100:3']['told'] == told
+
+
+def test_the_edge_notice_closes_when_the_profile_no_longer_names_the_topic(alone):
+    s = alone
+    s.budget(initial_lookback_days=30)
+    quiet(s, 25)
+    s.night()
+    assert set(s.told()) == {'edge'}
+    value = json.loads(s.profile_path.read_text())
+    value['inventory'][0]['entries'] = [e for e in value['inventory'][0]['entries'] if e['conversation'] != '100:3']
+    s.profile_path.write_text(json.dumps(value))
+    s.night()
+    assert s.told() == {}

@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+- The sleep writes by itself what it collects, with `"consolidate_in_sleep": true` in `sueno.json`. It is
+  the owner's own `consolidate --apply`, with STOP and the human's return checked before every item, and it
+  writes each item once however often it is cut or run again. Without the key nothing changes.
+- The night report says what was learned: Topic, from when to when, body, title and record UID, whoever
+  applied it. It also names each item that was not applied and each Topic that was not asked, with why.
+- A sleep can ask up to three Topics, one question each: `max_requests_per_sleep` in `sueno.json` and
+  `max_sessions_per_night` in the profile, 1 to 3, the smaller one holds.
+- One order, in place of "asked longest ago goes first": the Topic whose oldest unasked turn has waited
+  longest, in whole days, then the one with most unasked turns. A turn that a question covered with no
+  answer waits since that question.
+- No turn leaves the lookback without a question or a notice. A Topic is told 7 days before, in the report
+  and by an alert, and the edge moves only over what was told, also after a long time with no sleep.
+- `consolidate --apply` and a sleep never write at the same time, and a memory writer that hangs is ended
+  after 120 seconds as a failure of its one item.
+- Before going back to v3.23.0, set `max_sessions_per_night` to 1: it refuses any other value.
+
 ## [3.23.0] — 2026-12-24
 
 - A Topic that moved to the new core is asked only about what it lived there. The first question of a

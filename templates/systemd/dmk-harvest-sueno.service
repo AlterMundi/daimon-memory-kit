@@ -1,5 +1,5 @@
 [Unit]
-Description=DMK Sueño sleep pipeline: carry at most one harvest request to its core (model-free)
+Description=DMK Sueño sleep pipeline: collect, write and ask up to three Topics (model-free)
 # No timer: only dmk-sueno-watch.service starts this unit, after it has written a silence wake record.
 Documentation=https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/sueno.md
 
@@ -7,10 +7,11 @@ Documentation=https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/sue
 Type=oneshot
 UMask=0077
 Nice=10
-TimeoutStartSec=5min
-# The first half of the sleep: carry this wake's one request to its core (plan, resume, admit).
-# STOP and the human's return are checked immediately before every effect. Collect and
-# consolidate are the owner's, by hand (session_harvest.py).
+# A sleep that is cut here goes on where it was when the watcher starts it again.
+TimeoutStartSec=20min
+# Collect what earlier sleeps asked, write it (consolidate_in_sleep in sueno.json; without it the owner
+# does, with session_harvest.py) and carry this wake's requests to their cores (plan, resume, admit).
+# STOP and the human's return are checked immediately before every effect.
 ExecStart=/usr/bin/python3 -B -I %h/.local/share/daimon-memory-kit/runtime/current/scripts/harvest_sueno.py night --config %h/.config/daimon-memory-kit/sueno.json
 StandardOutput=append:%h/.local/state/dmk-sueno/sueno.log
 StandardError=append:%h/.local/state/dmk-sueno/sueno.log

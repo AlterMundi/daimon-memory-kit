@@ -425,7 +425,7 @@ def test_a_moved_topic_is_asked_only_from_its_first_turn_here(core_profile, tmp_
 
 
 def test_a_busy_topic_never_keeps_the_place_of_a_quiet_one(core_profile, tmp_path):
-    """One question per sleep: never asked first, then the one asked longest ago, answered or not."""
+    """One question per sleep: the one whose turns wait longest, answered or not."""
     core_profile['budget']['max_sessions_per_night'] = 1
     turn, day, order = 9, NOW, []
     for answered in (True, False, True, True):
@@ -443,23 +443,56 @@ def test_a_busy_topic_never_keeps_the_place_of_a_quiet_one(core_profile, tmp_pat
     assert order == ['CoreCodex', 'CoreClaude', 'CoreCodex', 'CoreClaude']
 
 
-def test_the_order_is_of_the_questions_not_of_their_answers(core_profile, tmp_path):
-    """A is asked on Monday and B on Tuesday; B answers that day and A on Wednesday: A goes next."""
-    core_profile['budget']['max_sessions_per_night'] = 1
-    days = [NOW + dt.timedelta(days=n) for n in range(4)]
-    [a] = harvest.plan(core_profile, now=days[0])['requests']
-    [b] = harvest.plan(core_profile, now=days[1])['requests']
-    assert (a['title'], b['title']) == ('CoreCodex', 'CoreClaude')
-    harvest.ingest(core_profile, b['request_id'], 'nothing new', now=days[1])
-    harvest.ingest(core_profile, a['request_id'], 'nothing new', now=days[2])
-    at = int(days[2].timestamp() * 1000)
+def clear_turns(tmp_path, entry):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
+        con.execute("DELETE FROM docs WHERE kind='turn'")
+        con.commit()
+
+
+def lived(tmp_path, entry, *days_ago, first=100):
+    """Completed turns of a Topic, the given days before NOW."""
+    where = dict(corecodex=('100:2', '100:2~1'), coreclaude=('100:1', '100:1~2'), coreagy=('100:3', '100:3~1'))[entry]
+    for n, days in enumerate(sorted(days_ago, reverse=True)):
+        add_codex_turn(tmp_path, first + n, int((NOW - dt.timedelta(days=days)).timestamp() * 1000), entry=entry,
+                       conversation=where[0], session=where[1])
+
+
+def test_the_oldest_unasked_turn_goes_first_then_the_most_of_them(core_profile, tmp_path):
+    for entry, days in (('corecodex', [2.5, 0.3, 0.2, 0.1]), ('coreclaude', [5, 0.1]), ('coreagy', [2.2, 2.1, 2, 1, 1])):
+        clear_turns(tmp_path, entry)
+        lived(tmp_path, entry, *days)
+    plan = harvest.plan(core_profile, now=NOW)
+    # The quiet one is nearest to its edge; the other two wait since the same day, and Agy has more turns.
+    assert [r['title'] for r in plan['requests']] == ['CoreClaude', 'CoreAgy', 'CoreCodex']
+
+
+def test_a_question_without_an_answer_is_what_its_turns_wait_from(core_profile, tmp_path):
+    """v3.23.0's rule and the ruling's in one date: a Topic that never answers leaves its place."""
+    core_profile['budget'].update(max_sessions_per_night=1, initial_lookback_days=30)
+    for entry, days in (('corecodex', [6, 6]), ('coreclaude', [3, 3]), ('coreagy', [1.5, 1.5])):
+        clear_turns(tmp_path, entry)
+        lived(tmp_path, entry, *days)
+    order = []
+    for day in range(6):
+        [asked] = harvest.plan(core_profile, now=NOW + dt.timedelta(days=day))['requests']
+        order.append(asked['title'])
+        harvest.expire(core_profile, asked['request_id'], now=NOW + dt.timedelta(days=day))
+    assert order == ['CoreCodex', 'CoreClaude', 'CoreAgy'] * 2
+
+
+def test_an_old_expired_question_says_nothing_of_turns_answered_since(core_profile, tmp_path):
+    for entry in ('coreclaude', 'coreagy'):
+        clear_turns(tmp_path, entry)
+    first = harvest.plan(core_profile, now=NOW)['requests'][0]
+    harvest.expire(core_profile, first['request_id'], now=NOW)
+    [again] = harvest.plan(core_profile, now=NOW + dt.timedelta(hours=1))['requests']
+    harvest.ingest(core_profile, again['request_id'], 'nothing new', now=NOW)
+    later = NOW + dt.timedelta(days=6)
     for n in (21, 22):
-        add_codex_turn(tmp_path, n, at)
-    for n in range(21, 27):  # B has the most new activity
-        add_codex_turn(tmp_path, n, at, entry='coreclaude', conversation='100:1', session='100:1~2')
-    plan = harvest.plan(core_profile, now=days[3])
-    assert [r['title'] for r in plan['requests']] == ['CoreCodex']
-    assert [s['title'] for s in plan['skipped'] if 'budget' in s['reason']] == ['CoreClaude']
+        add_codex_turn(tmp_path, n, int(later.timestamp() * 1000) - n)
+    state = harvest.load_cursors(Path(core_profile['state_dir']) / 'cursors.json')
+    topic = harvest.standing(core_profile, state, harvest.read_sessions(core_profile)[0], later)['100:2']
+    assert topic['since'] == topic['unasked'][0] and (later - topic['since']).days == 0 and topic['leaves'] is None
 
 
 def test_a_topic_long_in_the_core_keeps_the_lookback(core_profile, tmp_path):
