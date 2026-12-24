@@ -668,7 +668,8 @@ def harvest_original(request, *, conversation='100:2', author=None, oid=None, wa
                             author=author or dict(kind='module', name='harvest'), surface='internal',
                             text='question', return_address=dict(surface=surface, conversation=conversation,
                                                                  message=None),
-                            dedup=harvest.harvest_dedup(request), **({'wake': wake} if wake else {}))
+                            dedup=harvest.harvest_dedup(request), phase=dict(phase='answered'),
+                            **({'wake': wake} if wake else {}))
 
 
 TURNS = iter(range(900, 10 ** 6))

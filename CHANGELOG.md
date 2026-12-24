@@ -1,5 +1,26 @@
 ## [Unreleased]
 
+- The sleep collects by itself, with the owner's own reader, what earlier sleeps asked. An answer
+  that reader refuses is not collected and moves no cursor (`collect` answers `invalid`, exit 4).
+  Writing to the memory stays by hand.
+- A harvest request no longer holds the others' place for ever (#170). One without a usable answer
+  expires by itself: at once when its answer is invalid, otherwise in the `expire_after_sleeps`-th
+  later sleep that finds none (default 2). Another conversation is asked in its place.
+- An answer that arrives after the expiry is collected by the next sleep, before it plans, and its
+  range is not asked again. A conversation is asked again only once its core is done with the expired
+  question; until then that is told, also when a person expired it.
+- `collect` reads the answer of a question whose first turn was withdrawn; it waited for ever.
+- An answer file that cannot be read no longer stops the sleep or `consolidate`: it is told, left as
+  it is, and the others go on.
+- Harvest notices, through the capture worker's alerts (`alerts_worker_profile` in `sueno.json`):
+  a request that waits, one that expired by itself, an answer collected and not applied, and an
+  answer file that cannot be read. Each
+  closes when its reason ends. An observer pinned to an earlier release still reads them, under
+  codes it knows.
+- The night report's coverage counts the Topics from which an accepted answer arrived, with its
+  date, instead of those the profile names. Every sleep writes its section, also one that only
+  resumes a request.
+
 ## [3.21.0] — 2026-12-23
 
 - The Sueño night report states the real coverage in one line: how many of the Topics with

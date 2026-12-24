@@ -8,6 +8,8 @@
  "carry_hours": 6,
  "max_requests_per_sleep": 1,
  "flag_timeout_seconds": 30,
+ "expire_after_sleeps": 2,
+ "alerts_worker_profile": "/home/USER/.config/daimon-memory-kit/capture-worker.json",
  "watch": {
   "human_id": 0,
   "silence_hours": 2.5,

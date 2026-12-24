@@ -11,16 +11,92 @@ example configuration is in `templates/sueno.json.example`.
   store. After `watch.silence_hours` of silence (2 to 3), it writes a wake record
   and starts the pipeline. It never sends anything to a conversation.
 - `harvest_sueno.py`, the **first half of the sleep**, is started only by the
-  watcher (`dmk-harvest-sueno.service` has no timer). In each wake it carries at
-  most one request to its conversation's own core ingress: a routine `harvest`
+  watcher (`dmk-harvest-sueno.service` has no timer). In each wake it collects
+  the answers to what earlier sleeps asked, and then carries at most one request to its conversation's own core ingress: a routine `harvest`
   module original with an internal return address.
 
-The second half belongs to the owner, who runs it by hand with
-`session_harvest.py` (see [session-harvest.md](session-harvest.md)): `collect`
-reads the answer the core recorded, and `consolidate --apply --sueno-config
-<sueno.json>` writes it, checking STOP and the human's return before every
-effect.
-Automating that half is a later step.
+Writing to the memory belongs to the owner, who runs it by hand with
+`session_harvest.py` (see [session-harvest.md](session-harvest.md)):
+`consolidate --apply --sueno-config <sueno.json>` checks STOP and the human's
+return before every effect. The night report and an alert say that an answer
+was collected and is not applied yet.
+
+## Collecting, and requests without an answer
+
+A sleep starts by running `collect` on every pending request, with the same
+reader the owner uses by hand. So an answer is collected by the sleep after the
+one that asked it. What each request gets:
+
+- **Answered.** The answer is accepted and the cursor moves.
+- **Invalid** (the reader refuses it: no closed block, broken JSON, an
+  unsupported item). It is not collected and the cursor does not move. A finished
+  answer never becomes valid, so the request expires in that same sleep.
+- **Waiting** (never answered, held, or its record cannot be read). From the
+  first later sleep that finds it so, it is told. It expires by itself in the
+  `expire_after_sleeps`-th such sleep (default 2). A held or unreadable request
+  gains nothing from another admission, so it does not use the wake's budget.
+  Sleeps count from the one that gave the question to its core. Before that, only
+  refused admissions count, against the same number.
+
+An expiry is the same one the owner has by hand: the range is kept, and the
+conversation is asked again under a new request. The sleep that expires a request
+does not ask that conversation again; its place goes to another one.
+
+No valid answer that arrived is passed over. Every sleep, before it plans, also
+reads the expired requests again, whoever expired them:
+
+- A late valid answer is collected and moves the cursor, so its range is not asked
+  again. This holds also after the renewed question was asked or answered.
+- A conversation is asked again only when it is known that its core is done with
+  the expired question. Two harvest questions in one queue would share a turn, and
+  an answer to both is held. While that lasts it is told, whoever expired the
+  request.
+
+What decides is the phase of the question in its core, not the state of its turns:
+
+| Where the question is | Asked again |
+|---|---|
+| Not in the core, and in the ingress journal (the entry is down) | no |
+| `queued`: it waits, also behind a Stop, a hold or a pause, or its turn was withdrawn or cut before it was sent | no |
+| `submitting`: prepared, or sent and not confirmed | no |
+| `accepted`: a turn works on it, or the core restarted under it | no |
+| `retained_unsent`: refused by quota, by load or by a session that cannot serve; the core sends it again | no |
+| A phase this release does not know, or a store or record that cannot be read | no |
+| `uncertain`, `reconciliation`, `interrupted`, `unanswered`, `resolved`: the core never sends it again by itself | yes |
+| `answered`, and the answer cannot be used | yes |
+| Neither in the core nor in the journal | yes |
+
+A person can still send an `uncertain`, `reconciliation` or `unanswered` question
+again by hand after the renewed one was asked. The two may then share a turn: that
+answer is held and told, and the range is asked again.
+
+## What is told
+
+At the end of each run, and of each `consolidate --apply`, the open notices are
+derived from the saved requests and answers. There is one incident for each:
+- a pending request that a later sleep found without a usable answer, or whose
+  admission was refused (a refusal writes STOP, which holds every sleep);
+- a request that a sleep expired, until its conversation is asked again or
+  answers, also in another session, or the profile no longer names it;
+- any expired request, for as long as it keeps its conversation from being asked. If a
+  conversation goes back to an engine the harvest cannot ask, take it out of the
+  profile;
+- an accepted answer with items that are not applied, including the ones held
+  for the owner;
+- an answer file that cannot be read. It is left as it is, and the sleep and
+  `consolidate` go on with the others.
+
+They are written to the capture worker's own outbox, the one the alerts observer
+already reads: `alerts_worker_profile` names the worker's profile. An incident
+closes when its reason ends, at the next of those runs. A closed incident is never
+reopened; a reason that returns opens a new one. An incident carries the request
+ID, dates, counts and a reason from a closed list, never a title or any text of
+an answer. Without the key, or if the outbox cannot be written, the night report
+says so and the sleep goes on.
+
+The night report has one section for each sleep, with what it collected, expired,
+resumed and planned. Planning again on the same day keeps the earlier sections. A
+sleep that only resumes a request writes its report too.
 
 ## One record per request, and every step can run again
 
@@ -57,8 +133,8 @@ same command simply runs again:
 
 ## STOP and the human's return
 
-These are checked immediately before every effect: the plan, the resume and the
-admission. A running pipeline can outlive a disabled timer, so the check is not
+These are checked immediately before every effect: a collection, an expiry, the
+plan, the resume and the admission. A running pipeline can outlive a disabled timer, so the check is not
 only made when the run starts. STOP is read last, after the human's-return read
 and every other read that can be slow, so a STOP placed during them still holds
 the effect.
@@ -87,11 +163,12 @@ running the command again once STOP is cleared writes it exactly once.
 ## Coverage in the night report
 
 The night report has one line on coverage. It counts the Topics with a human turn
-in the last 24 hours and says how many of them have an automatic memory path,
-meaning the conversations the harvest profile names. It lists the covered ones
-by name and the rest by title. For example:
+in the last 24 hours and says from how many of them something has arrived: an
+answer the harvest accepted, with the date of the latest one. The Topics that the
+harvest profile names and that never answered are listed apart, and so are the
+ones it does not name. For example:
 
-    Coverage: 2 of 4 Topics with human turns in the last 24 h have an automatic memory path (covered: alpha, beta); no path: Garden, gamma. Read: core:daimon-alpha, ..., gateway.
+    Coverage: 1 of 4 Topics with human turns in the last 24 h have an accepted harvest answer (latest: alpha 2026-01-20); named by the harvest, nothing arrived yet: beta; no path: Garden, gamma. Read: core:daimon-alpha, ..., gateway.
 
 The line is derived only from the stores the watcher already reads: the watched
 core entries and the Gateway store. Each is opened read-only and closed as soon
@@ -115,6 +192,10 @@ empty values exit 2, as in `session_harvest`:
 - `flag_cli` and `flag_store` are the owner's `daimon-engine-flag` and its store.
   The receiving core must accept the `harvest` module at its ingress.
 - `outbox` is the directory of STOP.
+- `expire_after_sleeps` (optional, default 2) is how many later sleeps may find a
+  request without a usable answer before it expires.
+- `alerts_worker_profile` (optional) is the capture worker's profile, whose
+  `inbox` holds the alerts outbox.
 - `watch` configures the watcher: `human_id`, `silence_hours`, `entries`,
   `state_dir`, `canary_once` and the fallback, which is off by default.
 
@@ -127,3 +208,5 @@ empty values exit 2, as in `session_harvest`:
 2. Keep the wake records and the logs.
 3. Pending requests stay in session_harvest's state; reconcile them there with
    `collect`, `ingest` or `expire`.
+4. An earlier release ignores the two optional keys and the fields this one adds
+   to a request. It does not close the harvest alerts that are open.

@@ -521,6 +521,23 @@ def outstanding(cursors, notes):
     return by_destination, unmapped
 
 
+def saved_answers(profile, damaged=None):
+    """(path, answer) for every accepted answer. A file that is not one is left as it is, its path is
+    added to `damaged`, and the others go on: one broken file never stops a sleep or an apply."""
+    folder = state_paths(profile)[2]
+    for path in sorted(folder.glob('*.json')) if folder.exists() else []:
+        try:
+            answer = json.loads(path.read_text())
+            if not isinstance(answer['request_id'], str) or not isinstance(answer['items'], list):
+                raise ValueError('not an accepted answer')
+            parse_time(answer['answered_at'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if damaged is not None:
+                damaged.append(path)
+            continue
+        yield path, answer
+
+
 def used_request_ids(entry, answers):
     """IDs this session must never reuse: pending, retained expired and answered requests."""
     used = {old['request_id'] for old in entry.get('expired_requests', [])}
@@ -731,6 +748,9 @@ def body_label(owner, harness):
     return label if len(label.encode()) <= 128 and not any(c.isspace() for c in label) else None
 
 
+SLEEPS = '<!-- what each sleep of this day did -->'
+
+
 def plan(profile, *, now=None, wake=None, coverage=None):
     """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
     plan made for a sleep records the wake that created each request (`wake`, `wakes`).
@@ -825,7 +845,10 @@ def plan(profile, *, now=None, wake=None, coverage=None):
     night = nights / now.strftime('%Y-%m-%d')
     night.mkdir(parents=True, exist_ok=True, mode=0o700)
     checkpoint(night / 'plan.json', result)
-    (night / 'report.md').write_text(night_report(result, profile))
+    path = night / 'report.md'
+    # What the sleeps of this day did stays, whoever plans again.
+    _, marker, did = path.read_text().partition(SLEEPS) if path.exists() else ('', '', '')
+    path.write_text(night_report(result, profile) + (f'\n{marker}{did}' if marker else ''))
     if profile['mode'] == 'live' and not blocked:
         state = load_cursors(cursor_path)
         for item in selected:
@@ -869,7 +892,7 @@ def parse_answer(raw):
             raise ValueError('harvest item must be an object')
         item = {k: CONTROL.sub('', v) if isinstance(v, str) else v for k, v in item.items()}
         kind, destination, text = item.get('kind'), item.get('destination'), item.get('text')
-        kind = LEGACY_KINDS.get(kind, kind)
+        kind = LEGACY_KINDS.get(kind, kind) if isinstance(kind, str) else None
         if kind not in KINDS or destination not in DESTINATIONS:
             raise ValueError('harvest item has an unsupported kind or destination')
         if kind == 'project' and destination == 'dmk':
@@ -1057,13 +1080,10 @@ def settle_accepted(profile):
     expired (an acceptance interrupted between its two writes). Returns the settled request IDs.
     Evidence that does not agree (the answer names another session than the cursor holding its
     request) raises ValueError: nothing is guessed."""
-    _, cursor_path, answers, _ = state_paths(profile)
-    if not answers.exists():
-        return []
+    cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     settled = []
-    for path in sorted(answers.glob('*.json')):
-        answer = json.loads(path.read_text())
+    for _, answer in saved_answers(profile):
         found = find_request(state, answer.get('request_id'))
         if found is None:
             continue
@@ -1096,15 +1116,13 @@ def claim(profile, request, wake):
 def wake_requests(profile, wake):
     """The requests a wake created or resumed, from their one record (pending, expired or
     answered): its budget. {request: record}."""
-    _, cursor_path, answers, _ = state_paths(profile)
-    state = load_cursors(cursor_path)
+    state = load_cursors(state_paths(profile)[1])
     found = {}
     for entry in state['sessions'].values():
         for record in [entry.get('pending_request') or {}] + entry.get('expired_requests', []):
             if wake in record.get('wakes', []):
                 found[record['request_id']] = record
-    for path in sorted(answers.glob('*.json')) if answers.exists() else []:
-        record = json.loads(path.read_text())
+    for _, record in saved_answers(profile):
         if wake in record.get('wakes', []):
             found[record['request_id']] = record
     return found
@@ -1117,8 +1135,157 @@ def pending_requests(profile):
             for key, e in state['sessions'].items() if e.get('pending_request')}
 
 
-def expire(profile, request, *, now=None):
-    """Explicitly give up waiting for a pending request so the session can be asked again.
+def expired_requests(profile):
+    """{request: (conversation, record)} for every expired new-core request, whoever expired it."""
+    return {old['request_id']: (old.get('destination') or core_conversation_of(key), old)
+            for key, entry in load_cursors(state_paths(profile)[1])['sessions'].items()
+            for old in entry.get('expired_requests', []) if CORE_SESSION_KEY.fullmatch(key)}
+
+
+def mark_blocks(profile, blocks):
+    """Keep on each expired request why it keeps its conversation from being asked again now
+    ({request: cause}), and take it off every other one."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    changed = False
+    for entry in state['sessions'].values():
+        for old in entry.get('expired_requests', []):
+            cause = blocks.get(old['request_id'])
+            if old.get('blocks') != cause:
+                changed = True
+                old.pop('blocks', None)
+                if cause:
+                    old['blocks'] = cause
+    if changed:
+        checkpoint(cursor_path, state)
+
+
+def mark_admitted(profile, request, now=None):
+    """The question was given to its core (or that is unknown): from here its wait counts."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    pending = find_request(state, request)[2]
+    pending.setdefault('admitted_at', (now or now_utc()).isoformat())
+    if pending.get('held', {}).get('stopped'):
+        pending.pop('held')  # that refusal is over
+    checkpoint(cursor_path, state)
+
+
+def mark_unanswered(profile, request, wake, cause, reason, now=None):
+    """Record, once per sleep, that `wake` found no usable answer for a pending request an earlier
+    moment asked, and why. Returns how many sleeps have found none: what the expiry bound counts."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    pending = find_request(state, request)[2]
+    seen = pending.get('unanswered', {}).get('wakes', [])
+    pending['unanswered'] = dict(wakes=seen + ([] if wake in seen else [wake]), cause=cause, reason=reason,
+                                 at=(now or now_utc()).isoformat())
+    checkpoint(cursor_path, state)
+    return len(pending['unanswered']['wakes'])
+
+
+def expired_in(profile, wake):
+    """The conversations whose request the sleep `wake` expired."""
+    return {old.get('destination') for entry in load_cursors(state_paths(profile)[1])['sessions'].values()
+            for old in entry.get('expired_requests', []) if old.get('expired_by') == wake}
+
+
+REQUEST_ID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+def accepted_dates(profile):
+    """{conversation: date of its latest accepted answer}: what really arrived."""
+    found = {}
+    for _, answer in saved_answers(profile):
+        key = answer.get('destination') or core_conversation_of(answer.get('session_id'))
+        found[key] = max(found.get(key, ''), answer['answered_at'][:10])
+    return found
+
+
+def open_notices(profile):
+    """What a being has to know now, derived only from the saved requests and answers (nothing else is
+    kept, so a notice can neither be missed nor outlive its reason):
+    - waiting: a pending request that a later sleep found without a usable answer, or whose
+      admission was refused;
+    - expired: a conversation's latest request, expired by a sleep, until the conversation is asked
+      again or answers, in whichever session, or the profile no longer names it; and any expired
+      request, whoever expired it, for as long as it keeps its conversation from being asked;
+    - unapplied: an accepted answer with items `consolidate --apply` has not written;
+    - damaged: an answer file that cannot be read (one not named by a request ID is only in the
+      sleep's report: its name is not repeated)."""
+    def notice(state, request, since, count, cause=None):
+        return dict(state=state, request=request, count=count, **({'cause': cause} if cause else {}),
+                    since=parse_time(since).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+
+    def asked(record):  # the oldest records kept no planning time
+        return record.get('planned_at') or record['through_at']
+    found, damaged = [], []
+    answers = [answer for _, answer in saved_answers(profile, damaged)]
+    named = {spec.get('conversation') for _, spec, _ in named_entries(profile)}
+    waiting, expired, answered = set(), {}, {}  # by conversation: a session ends, its conversation goes on
+
+    def latest_answer(conversation, at):
+        answered[conversation] = max(parse_time(at), answered.get(conversation, parse_time(at)))
+    for key, entry in load_cursors(state_paths(profile)[1])['sessions'].items():
+        if entry.get('last_answered_at'):
+            latest_answer(core_conversation_of(key), entry['last_answered_at'])
+        for old in entry.get('expired_requests', []):
+            expired.setdefault(old.get('destination') or core_conversation_of(key), []).append(old)
+        pending = entry.get('pending_request')
+        if pending:
+            waiting.add(pending.get('destination') or core_conversation_of(key))
+            unanswered, held = pending.get('unanswered'), pending.get('held')
+            if unanswered or held:
+                cause = unanswered['cause'] if unanswered else 'refused' if held.get('stopped') else 'held'
+                found.append(notice('waiting', pending['request_id'], asked(pending),
+                                    len((unanswered or {}).get('wakes', [])), cause))
+    for answer in answers:
+        latest_answer(answer.get('destination') or core_conversation_of(answer.get('session_id')),
+                      answer['answered_at'])
+    for conversation, olds in expired.items():
+        latest = max(olds, key=lambda old: parse_time(old['expired_at']))
+        lost = latest.get('expired_by') and conversation not in waiting and (
+            conversation not in answered or answered[conversation] < parse_time(latest['expired_at']))
+        for old in olds if conversation in named else []:
+            if old.get('blocks') or lost and old is latest:
+                unanswered = old.get('unanswered', {})
+                found.append(notice('expired', old['request_id'], asked(old), len(unanswered.get('wakes', [])),
+                                    old.get('blocks') or unanswered['cause']))
+    for answer in answers:
+        left = len(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
+        if left:
+            found.append(notice('unapplied', answer['request_id'], answer['answered_at'], left))
+    for path in damaged:
+        if REQUEST_ID.fullmatch(path.stem):
+            changed = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
+            found.append(notice('damaged', path.stem, changed, 0))
+    return found
+
+
+def tell(profile, worker_profile):
+    """Make the alerts say exactly `open_notices`, through the capture worker's own outbox (the inbox
+    its profile names, which the alerts observer already reads). Returns one line for the log and
+    the night report; whatever goes wrong is said there and never stops the caller."""
+    try:
+        notices = open_notices(profile)
+        if not worker_profile:
+            return f'{len(notices)} open, told nowhere: sueno.json names no alerts_worker_profile'
+        from capture_inbox import Inbox
+        from provider_status import Alerts, tell_harvest
+        worker = json.loads(Path(absolute_path(worker_profile, 'config alerts_worker_profile')).read_text())
+        inbox = Path(absolute_path(worker['inbox'], 'worker profile inbox'))
+        if not inbox.is_file():
+            raise ValueError('the worker profile names no existing inbox')
+        binding = json.loads(Path(absolute_path(worker['binding'], 'worker profile binding')).read_text())
+        tell_harvest(Alerts(Inbox(inbox, binding)), str(Path(profile['state_dir']).resolve()), notices)
+        return f'{len(notices)} open'
+    except Exception as error:  # noqa: BLE001 - said, and the work it speaks of goes on
+        return f'could not be told ({type(error).__name__}: {error})'
+
+
+def expire(profile, request, *, now=None, by=None):
+    """Give up waiting for a pending request so the session can be asked again: explicitly by the
+    owner, or `by` the sleep whose wake is given.
 
     The request is kept under expired_requests: a late answer is still ingested.
     """
@@ -1132,7 +1299,8 @@ def expire(profile, request, *, now=None):
             if 'since_turn' not in pending:
                 recovered = planned_range(profile, request)
                 pending.update(recovered or dict(since_turn=None, provenance='range unavailable'))
-            entry.setdefault('expired_requests', []).append(dict(entry.pop('pending_request'), expired_at=now.isoformat()))
+            entry.setdefault('expired_requests', []).append(dict(
+                entry.pop('pending_request'), expired_at=now.isoformat(), **(dict(expired_by=by) if by else {})))
             # The renewed question gets a distinct ID, stable through ordinary replans.
             entry['renewals'] = entry.get('renewals', 0) + 1
             checkpoint(cursor_path, state)
@@ -1193,14 +1361,17 @@ def ineligibility(profile, key, destination, view=None):
     return view[name] if view and name in view else decide(specs[0], profile['being'])
 
 
-def hold_pending(profile, key, request, reason, now=None):
-    """Keep the request pending and record why it was not admitted or accepted."""
+def hold_pending(profile, key, request, reason, now=None, *, refused_in=None):
+    """Keep the request pending and record why it was not admitted or accepted (`refused_in`: the
+    sleep whose admission was refused, which also wrote STOP)."""
     cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     found = find_request(state, request)
     if found is None:
         return
-    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat())
+    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(), **(dict(stopped=True) if refused_in else {}))
+    if refused_in and refused_in not in found[2].setdefault('refused_in', []):
+        found[2]['refused_in'].append(refused_in)
     checkpoint(cursor_path, state)
 
 
@@ -1230,6 +1401,19 @@ def ingress_item(profile, request, *, now=None):
                              text=QUESTIONNAIRE.format(being=profile['being'], since=pending['since'])))
 
 
+# The phases in which the core never sends an original to a turn again by itself (daimon-core
+# model.rs `Phase`). In every other one, also one this release does not know, it still holds it.
+CORE_DONE = {'answered', 'uncertain', 'reconciliation', 'interrupted', 'unanswered', 'resolved'}
+
+
+def core_holds(originals):
+    """'absent', 'holds' or 'over', from the question's own originals: their phase is the one evidence
+    of it, whatever turns they had (a refused, withdrawn or cut turn is over and its question waits)."""
+    phases = [str(phase.get('phase')) if isinstance(phase, dict) else None
+              for phase in (original.get('phase') for original in originals)]
+    return 'absent' if not phases else 'over' if set(phases) <= CORE_DONE else 'holds'
+
+
 def read_core_answer(profile, request):
     """What the core recorded for one harvest question, read-only.
 
@@ -1240,7 +1424,9 @@ def read_core_answer(profile, request):
     that turn's session harness, read from the core record and nowhere else.
     The answering turn must carry only the question (exclusive coverage); otherwise, and on
     any other doubt, the answer is held and nothing is accepted.
-    Returns dict(state='pending'|'held'|'answered', ...).
+    Returns dict(state='pending'|'held'|'answered', ...); once the core's store was read,
+    `core` says whether it never had the question ('absent'), may still send it to a turn ('holds')
+    or is done with it ('over'), whatever the state.
     """
     state = load_cursors(state_paths(profile)[1])
     found = find_request(state, request)
@@ -1254,52 +1440,59 @@ def read_core_answer(profile, request):
         return dict(state='held', reason=f'not eligible now: {reason}')
     name, database = core_store_of(profile, key)
     with closing(open_core_readonly(database)) as con:
-        originals = con.execute("SELECT id, body FROM docs WHERE kind='original' "
-                                "AND json_extract(body, '$.dedup') = ?", (harvest_dedup(request),)).fetchall()
-        if not originals:
-            return dict(state='pending', reason='the core has not admitted the question yet')
-        if len(originals) != 1:
-            return dict(state='held', reason=f'{len(originals)} originals carry the question')
-        oid, body = originals[0]
-        original = require(json.loads(body), dict, 'core original')
-        author = original.get('author') or {}
-        if not isinstance(author, dict) or (author.get('kind'), author.get('name')) != ('module', HARVEST_MODULE):
-            return dict(state='held', reason='the original is not authored by module harvest')
-        address = original.get('return_address') or {}
-        if original.get('wake') != 'routine' or address != dict(surface='internal', conversation=conversation,
-                                                                 message=None):
-            return dict(state='held', reason='the original is not the harvest routine returning internally to '
-                                             'the requested conversation')
-        # Only what is linked to this question is decoded: the filter is in the query.
-        turns = [(tid, require(json.loads(tbody), dict, 'core turn')) for tid, tbody in con.execute(
-            "SELECT id, body FROM docs WHERE kind='turn' AND EXISTS "
-            "(SELECT 1 FROM json_each(body, '$.originals') WHERE value = ?)", (oid,))]
-        if not turns:
-            return dict(state='pending', reason='no turn has taken the question yet', linked_turns=0)
-        states = [(turn.get('state') or {}) for _, turn in turns]
-        if any(st.get('state') != 'finished' for st in states):
-            return dict(state='pending', reason='a turn carrying the question has not finished',
-                        linked_turns=len(turns))
-        completed = [(tid, turn) for (tid, turn), st in zip(turns, states)
-                     if isinstance(st.get('result'), dict) and st['result'].get('result') == 'completed']
-        if len(completed) != 1:
-            return dict(state='held', linked_turns=len(turns),
-                        reason=(f'{len(completed)} completed turns carried the question; no single answering body'
-                                if completed else 'no turn carrying the question completed'))
-        tid, turn = completed[0]
-        carried = turn.get('originals') or []
-        if carried != [oid]:
-            # An answer covering anything besides the question (an alert, a person's message) is
-            # not the harvest's answer alone: nothing is accepted, the owner reviews it.
-            return dict(state='held', linked_turns=len(turns),
-                        reason=f'the answering turn carried {len(carried)} originals, not only the harvest question')
-        row = con.execute("SELECT body FROM docs WHERE kind='session' AND id=?", (turn.get('session'),)).fetchone()
-        session = require(json.loads(row[0]), dict, 'core session') if row else {}
-        parts = [require(json.loads(dbody), dict, 'core delivery') for (dbody,) in con.execute(
-            "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') = ?", (tid,))]
-        (elsewhere,) = con.execute(
-            "SELECT COUNT(*) FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') IS NOT ? "
-            "AND EXISTS (SELECT 1 FROM json_each(body, '$.covers') WHERE value = ?)", (tid, oid)).fetchone()
+        rows = [(oid, require(json.loads(body), dict, 'core original')) for oid, body in con.execute(
+            "SELECT id, body FROM docs WHERE kind='original' "
+            "AND json_extract(body, '$.dedup') = ?", (harvest_dedup(request),))]
+        return dict(read_original(con, rows, name, conversation), core=core_holds([o for _, o in rows]))
+
+
+def read_original(con, originals, name, conversation):
+    """The answer to the question that `originals` carry, from its turns (`read_core_answer`)."""
+    if not originals:
+        return dict(state='pending', reason='the core has not admitted the question yet')
+    if len(originals) != 1:
+        return dict(state='held', reason=f'{len(originals)} originals carry the question')
+    oid, original = originals[0]
+    author = original.get('author') or {}
+    if not isinstance(author, dict) or (author.get('kind'), author.get('name')) != ('module', HARVEST_MODULE):
+        return dict(state='held', reason='the original is not authored by module harvest')
+    address = original.get('return_address') or {}
+    if original.get('wake') != 'routine' or address != dict(surface='internal', conversation=conversation,
+                                                             message=None):
+        return dict(state='held', reason='the original is not the harvest routine returning internally to '
+                                         'the requested conversation')
+    # Only what is linked to this question is decoded: the filter is in the query.
+    turns = [(tid, require(json.loads(tbody), dict, 'core turn')) for tid, tbody in con.execute(
+        "SELECT id, body FROM docs WHERE kind='turn' AND EXISTS "
+        "(SELECT 1 FROM json_each(body, '$.originals') WHERE value = ?)", (oid,))]
+    # A withdrawn turn never reached the harness: it answers nothing, and the question went back to wait.
+    turns = [(tid, turn) for tid, turn in turns if (turn.get('state') or {}).get('state') != 'withdrawn']
+    if not turns:
+        return dict(state='pending', reason='no turn has taken the question yet', linked_turns=0)
+    states = [(turn.get('state') or {}) for _, turn in turns]
+    if any(st.get('state') != 'finished' for st in states):
+        return dict(state='pending', reason='a turn carrying the question has not finished',
+                    linked_turns=len(turns))
+    completed = [(tid, turn) for (tid, turn), st in zip(turns, states)
+                 if isinstance(st.get('result'), dict) and st['result'].get('result') == 'completed']
+    if len(completed) != 1:
+        return dict(state='held', linked_turns=len(turns),
+                    reason=(f'{len(completed)} completed turns carried the question; no single answering body'
+                            if completed else 'no turn carrying the question completed'))
+    tid, turn = completed[0]
+    carried = turn.get('originals') or []
+    if carried != [oid]:
+        # An answer covering anything besides the question (an alert, a person's message) is
+        # not the harvest's answer alone: nothing is accepted, the owner reviews it.
+        return dict(state='held', linked_turns=len(turns),
+                    reason=f'the answering turn carried {len(carried)} originals, not only the harvest question')
+    row = con.execute("SELECT body FROM docs WHERE kind='session' AND id=?", (turn.get('session'),)).fetchone()
+    session = require(json.loads(row[0]), dict, 'core session') if row else {}
+    parts = [require(json.loads(dbody), dict, 'core delivery') for (dbody,) in con.execute(
+        "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') = ?", (tid,))]
+    (elsewhere,) = con.execute(
+        "SELECT COUNT(*) FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn') IS NOT ? "
+        "AND EXISTS (SELECT 1 FROM json_each(body, '$.covers') WHERE value = ?)", (tid, oid)).fetchone()
     if session.get('conversation') != conversation:
         return dict(state='held', linked_turns=len(turns),
                     reason='the answering turn is not in the conversation the request asked')
@@ -1362,9 +1555,16 @@ def answer_text(deliveries, oid, address):
 
 def collect_answer(profile, request, *, now=None):
     """Read one request's answer from the core record and, when it is answered, accept it
-    with the answering turn's harness. Pending and held answers change nothing."""
+    with the answering turn's harness. Pending and held answers change nothing; an answer the
+    parser refuses is `invalid`: not accepted, its cursor does not move, and the reason is kept.
+    The sleep and the owner by hand both collect here."""
     found = read_core_answer(profile, request)
     if found['state'] == 'answered':
+        try:
+            parse_answer(found['text'])
+        except ValueError as error:
+            hold_pending(profile, None, request, f'invalid answer: {error}', now)
+            return dict(state='invalid', reason=str(error), linked_turns=found['linked_turns'])
         found['record'] = _accept(profile, request, found['text'], harness=found['harness'],
                                   answered_by=found['answered_by'], now=now)
     return found
@@ -1610,19 +1810,17 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
     `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
     run there: that effect and the rest are held (marked `halted`), and every effect already
     performed stays checkpointed, so a later run resumes with exactly one write per item."""
-    _, _, answers, _ = state_paths(profile)
-    effects = []
-    if not answers.exists():
-        return effects
+    damaged = []
+    files = list(saved_answers(profile, damaged))  # one list, validated and then processed
+    effects = [dict(destination=None, action='hold', request_id=path.stem, item=None,
+                    reason='the answer file cannot be read; it is left as it is') for path in damaged]
     live = apply and profile['mode'] == 'live'
     view = None
-    files = sorted(answers.glob('*.json'))  # one list, validated and then processed
-    for path in files:  # before any effect, one file at a time: a kept pool that is not absolute stops the run
-        pool = json.loads(path.read_text()).get('pool') or {}
+    for _, answer in files:  # before any effect, one file at a time: a kept pool that is not absolute stops the run
+        pool = answer.get('pool') or {}
         if pool.get('database') is not None:
             absolute_path(pool['database'], 'state answer pool.database')
-    for path in files:
-        answer = json.loads(path.read_text())
+    for path, answer in files:
         done = set(answer.get('consolidated', []))
         if set(range(len(answer['items']))) <= done:
             continue  # completed: no eligibility read
@@ -1835,10 +2033,8 @@ def night_report(result, profile):
         lines += ['## Project notes, by Topic (never DMK; for each Topic\'s own record)', '']
         for topic in topics:
             lines += [f'### {topic.stem}', '', topic.read_text().rstrip(), '']
-    answers_dir = Path(profile['state_dir']) / 'answers'
     filed = []
-    for path in sorted(answers_dir.glob('*.json')) if answers_dir.exists() else []:
-        answer = json.loads(path.read_text())
+    for _, answer in saved_answers(profile):
         unfiled = unfiled_project_items(answer)
         if 'project_updates' not in answer and 'project_updates_malformed' not in answer and not unfiled:
             continue
@@ -1911,7 +2107,7 @@ def command(args, profile):
         if record:
             found.update(items=len(record['items']), source_instance=record.get('source_instance'))
         print(json.dumps(found, ensure_ascii=False))
-        return 0 if found['state'] != 'held' else 4
+        return 0 if found['state'] not in ('held', 'invalid') else 4
     elif args.command == 'expire':
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))
     elif args.command == 'consolidate':
@@ -1927,6 +2123,10 @@ def command(args, profile):
             effect.pop('body', None)
             halted = halted or bool(effect.get('halted'))
             print(json.dumps(effect, ensure_ascii=False))
+        if before_effect:  # what was applied stops being told as pending
+            import sueno_watch
+            told = tell(profile, sueno_watch.load(args.sueno_config).get('alerts_worker_profile'))
+            print(f'session_harvest: notices: {told}', file=sys.stderr)  # the output has one line per item
         return 4 if halted else 0
     else:
         _, cursor_path, _, nights = state_paths(profile)

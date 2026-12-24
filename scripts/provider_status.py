@@ -97,6 +97,61 @@ def stopped_notice(stopped):
     return summary, action
 
 
+# What waits in the session harvest, one incident per request. The codes are those every reader of the
+# outbox already knows, so an older pinned observer still projects them; `harvest_notice` words them.
+HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': ('selection', 'timeout'),
+                    'unapplied': ('consolidation', 'response_incomplete'),
+                    'damaged': ('consolidation', 'response_incomplete')}
+HARVEST_CAUSES = {
+    'unanswered': 'it has not been answered',
+    'held': 'its answer or its conversation is held',
+    'invalid': 'its answer has no valid harvest block',
+    'unreadable': 'its record could not be read',
+    'in_core': 'its core still holds the question',
+    'refused': 'its admission was refused, which writes STOP: no sleep runs until a being reviews it',
+}
+SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+def harvest_notice(harvest):
+    """Summary (<= 280) and action (<= 500) for one harvest request, from checked fields only: the
+    request, since when, why, how many sleeps or items. Never a title, a conversation or any text of
+    an answer. None when a field does not check."""
+    try:
+        state, request, since, count = (harvest[k] for k in ('state', 'request', 'since', 'count'))
+        cause = harvest.get('cause')
+        if (state not in HARVEST_PROBLEMS or not SAFE_REQUEST.fullmatch(request or '')
+                or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
+                or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)):
+            return None
+    except (KeyError, TypeError):
+        return None
+    if state == 'unapplied':
+        return (f'Harvest answer {request[:8]} was collected ({since}) and is not applied: {count} item(s) left.',
+                'Nothing is written to memory by itself: review it with session_harvest.py consolidate, then run '
+                'it with --apply --sueno-config.')
+    if state == 'damaged':
+        return (f'The saved harvest answer {request[:8]} cannot be read (file of {since}).',
+                f'It is left as it is and the other answers go on: answers/{request}.json in the harvest state. '
+                'Restore it from a copy, or move it away: if its request is still open, the next sleep collects '
+                'the answer from the core again.')
+    look = f'session_harvest.py collect --request-id {request}'
+    if state == 'waiting':
+        return (f'Harvest request {request[:8]} (asked {since}) waits: {HARVEST_CAUSES[cause]}. '
+                f'Later sleeps that found no usable answer: {count}.',
+                f'{look} says why. Without a usable answer it expires by itself in a later sleep, and its '
+                'conversation is asked again after that.')
+    summary = f'Harvest request {request[:8]} (asked {since}) expired: {HARVEST_CAUSES[cause]}.'
+    if cause in ('in_core', 'unreadable'):
+        return (summary, 'Its conversation is not asked again until that ends. Look whether it is stopped or paused, '
+                f'its account is out of quota, or its entry is down. {look} says how it is; an answer that arrives '
+                'is collected by the next sleep.')
+    return (summary,
+            'Its range was not learned. An answer that arrives late is collected by the next sleep; without one '
+            f'the conversation is asked again, once its core no longer holds this question. {look} says how it '
+            'is. If it repeats, look at that conversation.')
+
+
 def alerts_problem_code(code):
     """Return the Alerts-accepted problem code for one DMK alert code."""
     projected = ALERTS_PROJECTED_CODES.get(code, code)
@@ -144,6 +199,38 @@ class ProviderProblem(ValueError):
         self.problem=dict(code=problem['code'],action=ACTIONS[problem['code']],
             http_status=problem.get('http_status'),remote_completion=problem.get('remote_completion','unknown'))
         super().__init__(f"{provider}: {self.problem['code']}. {self.problem['action']}")
+
+
+class HarvestNotice(ProviderProblem):
+    refresh = True  # the count and the cause follow the request
+
+    def __init__(self, harvest):
+        if harvest_notice(harvest) is None:
+            raise ValueError('unsupported harvest notice')
+        self.phase, code = HARVEST_PROBLEMS[harvest['state']]
+        super().__init__('session-harvest', harvest['request'], dict(code=code))
+        self.problem.update(harvest=harvest, action=harvest_notice(harvest)[1])
+
+
+def tell_harvest(alerts, owner, notices):
+    """Make the open harvest incidents of `owner` (one harvest state) exactly `notices`: each is
+    opened or kept, and every other one is closed. A closed incident is never reopened (the alert
+    service refuses it): a reason that returns opens a new one."""
+    prefix = f'harvest:{digest(owner)[:16]}:'
+    wanted = {f"{prefix}{notice['state']}:{notice['request']}": HarvestNotice(notice) for notice in notices}
+    opened, times = {}, {}
+    for row in alerts.status()['alerts']:
+        if not row['operation_key'].startswith(prefix):
+            continue
+        reason = row['operation_key'].partition('#')[0]
+        times[reason] = times.get(reason, 0) + 1
+        if row['state'] == 'open':
+            opened[reason] = row['operation_key']
+            if reason not in wanted:
+                alerts.resolve(row['operation_key'])
+    for reason, failure in wanted.items():
+        again = f'#{times[reason] + 1}' if reason in times else ''
+        alerts.report(opened.get(reason, reason + again), failure.phase, failure)
 
 
 class Alerts:
@@ -257,6 +344,9 @@ def safe_projection(inbox, *, after=0, limit=100):
             processing_state=row['state'],work_preserved=True))
         notice=stopped_notice(problem.get('stopped')) if code=='capture_stopped' and row['state']=='open' else None
         if notice:  # the batch, the safe reason and the exact operation reach Alerts
+            items[-1].update(summary=notice[0],action=notice[1])
+        notice=harvest_notice(problem['harvest']) if 'harvest' in problem and row['state']=='open' else None
+        if notice:
             items[-1].update(summary=notice[0],action=notice[1])
         if phase=='backup':
             items[-1]['summary']=('Periodic memory backup needs recovery; committed memory writes have separate receipts.'
