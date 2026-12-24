@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.23.0] — 2026-12-24
+
 - A Topic that moved to the new core is asked only about what it lived there. The first question of a
   session started `initial_lookback_days` ago, which could be before the move or inside what an earlier
   session had answered, and the same memory could be written twice. The question now says that nothing
