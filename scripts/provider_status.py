@@ -110,7 +110,7 @@ HARVEST_CAUSES = {
     'unreadable': 'its record could not be read',
     'in_core': 'its core still holds the question',
     'not_admitted': 'its admission was refused',
-    'refused': 'its admission was refused, which writes STOP: no sleep runs until a being reviews it',
+    'refused': 'its admission was refused or the engine-flag command failed, which writes STOP: no sleep runs until a being reviews it',
 }
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 

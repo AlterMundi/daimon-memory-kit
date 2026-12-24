@@ -37,7 +37,7 @@ pending request, then its answer), and every step can run again without duplicat
   (there it needs `--sueno-config`, for the same checks): its effects are create-only, keyed
   `<request>#<item>`, so a sleep cut in the middle and run again writes each item once;
 - one refused admission holds its own conversation and never the others. STOP is written only when the
-  engine-flag command could not say who owns any of them.
+  engine-flag command failed for every conversation it was called for.
 
 The question is a routine `harvest` module original with an internal return address, written by
 the owner into the engine-flag journal; the answer is read later from the core's record.
@@ -152,9 +152,10 @@ def guard(cfg, effect):
 
 def admit(cfg, harvest, profile, rid, wake):
     """Journal `harvest:<rid>` for its core. Idempotent (see the module docstring). Returns 'journaled';
-    'refused', which is about this conversation only; 'broken' when the engine-flag command did not say
-    who owns it; 'unknown' when the admission did not answer; or 'held' when nothing more may be done now."""
-    def refuse(reason, state='refused'):  # kept on the request: it is told, and tried again by a later sleep
+    'unfit' when its own records refuse it, before any command is called; 'not owned' or 'declined' when
+    the engine-flag command answered no; 'owner failed' or 'admit failed' when that command did not answer
+    in its form; 'unknown' when the admission took too long; or 'held' when nothing more may be done now."""
+    def refuse(state, reason):  # kept on the request: it is told, and tried again by a later sleep
         harvest.hold_pending(profile, None, rid, reason, sueno_watch.now(), refused_in=wake['id'])
         return report(state, reason=reason, request_id=rid)
     try:
@@ -162,17 +163,17 @@ def admit(cfg, harvest, profile, rid, wake):
         # revalidating the request against current core data.
         ingress = harvest.ingress_item(profile, rid, now=sueno_watch.now())
     except Exception as error:  # noqa: BLE001 - whatever its own records raise is about this request only
-        return refuse(f'request {rid} was not admitted ({error}); it stays pending for review')
+        return refuse('unfit', f'request {rid} was not admitted ({error}); it stays pending for review')
     key = ingress['conversation']
     try:
         code, owner, err = flag(cfg, 'owner', key)
     except (OSError, subprocess.SubprocessError) as error:
         code, owner, err = -1, None, f'{type(error).__name__}: {error}'
     if code != 0 or not isinstance(owner, dict) or 'engine' not in owner:
-        return refuse(f'the engine-flag command did not say who owns {key} ({owner or err}); nothing was '
-                      'journaled', 'broken')
+        return refuse('owner failed', f'the engine-flag command did not say who owns {key} ({owner or err}); '
+                                      'nothing was journaled')
     if owner['engine'] != 'new':
-        return refuse(f'conversation {key} is not owned by the new core ({owner or err}); nothing was journaled')
+        return refuse('not owned', f'conversation {key} is not owned by the new core ({owner}); nothing was journaled')
     held = guard(cfg, 'admission')
     if held:
         return report('held', reason=held, request_id=rid)
@@ -182,11 +183,14 @@ def admit(cfg, harvest, profile, rid, wake):
     except subprocess.TimeoutExpired as error:  # unknown outcome: the next run admits again, harmlessly
         harvest.mark_admitted(profile, rid, sueno_watch.now())
         return report('unknown', reason=f'the admission did not answer ({error}); it is retried', request_id=rid)
-    journaled = isinstance(admitted, dict) and admitted.get('admission') == 'journaled' \
-        and admitted.get('owner') == 'new' and not admitted.get('handover')
-    if code != 0 or not journaled:
-        return refuse(f'request {rid} was not journaled for {key} ({admitted or err}); a direct admission is a '
-                      'refusal')
+    except (OSError, subprocess.SubprocessError) as error:
+        code, admitted, err = -1, None, f'{type(error).__name__}: {error}'
+    if code != 0 or not isinstance(admitted, dict) or 'admission' not in admitted:
+        return refuse('admit failed', f'the engine-flag command failed to admit request {rid} for {key} '
+                                      f'({admitted or err})')
+    if admitted['admission'] != 'journaled' or admitted.get('owner') != 'new' or admitted.get('handover'):
+        return refuse('declined', f'request {rid} was not journaled for {key} ({admitted}); a direct admission is a '
+                                  'refusal')
     harvest.mark_admitted(profile, rid, sueno_watch.now())
     return report('journaled', request_id=rid, conversation=key, duplicate=bool(admitted.get('duplicate')))
 
@@ -301,35 +305,55 @@ def write(cfg, profile, harvest, run):
 
 def account(cfg, profile, harvest, run, now):
     """What the report says of the night, from the saved records: what was learned, what was not applied
-    and why, and the Topics that were not asked. Returns the conversations whose edge it speaks of."""
-    for heading, lines in harvest.learned(profile):
-        run.log.append('\n'.join([heading] + [f'  - {line}' for line in lines]))
-    said = '\n'.join(run.log)
-    run.log += [line for item, line in harvest.not_applied(profile, run.reasons, run.otherwise)
-                if f'possible duplicate {item} of' not in said]
+    and why, and the Topics that were not asked. Returns the conversations whose edge it speaks of, and
+    those whose history it says for the first time. A part that fails is said, and the rest goes on."""
+    try:
+        for heading, lines in harvest.learned(profile):
+            run.log.append('\n'.join([heading] + [f'  - {line}' for line in lines]))
+        before = '\n'.join(run.log)
+        run.log += [line for item, line in harvest.not_applied(profile, run.reasons, run.otherwise)
+                    if f'possible duplicate {item} of' not in before]
+    except Exception as error:  # noqa: BLE001 - what was learned stays untold, for the next report
+        run.log.append(f'what was learned could not be said ({type(error).__name__}: {error})')
     try:
         topics = harvest.mark_edges(profile, now)
     except Exception as error:  # noqa: BLE001 - said; nothing is taken as told, so nothing leaves
         run.log.append(f'what waits to be asked could not be read ({type(error).__name__}: {error})')
-        return []
-    for conversation, topic in sorted(topics.items(), key=lambda kv: (kv[1]['since'] is None, kv[1]['since'], kv[0])):
-        if topic['near'] or topic['delta'] and not topic['pending'] and not topic['reason']:
-            why = 'it has a question with no answer yet' if topic['pending'] else topic['reason'] or (
-                'its earlier question expired tonight, or its core still holds it' if conversation in run.excluded
-                else run.not_asked)
-            what = f"{len(topic['unasked'])} turn(s) never asked about" if topic['unasked'] else \
-                'its last question got no answer'
-            run.log.append(f"not asked: {topic['title']}, {what}, waiting since {topic['since']:%Y-%m-%d}: {why}" + (
-                               f". They begin to leave its reach on {topic['leaves']:%Y-%m-%d %H:%M} UTC"
-                               if topic['near'] else ''))
-    return list(topics)
+        return [], []
+    said, never = [], []
+    for conversation, topic in topics.items():
+        try:
+            if topic.get('fault'):
+                raise ValueError(topic['fault'])
+            before = topic.get('history')
+            lines = [f"left out: {topic['title']}, {before[0]} turn(s) before {before[1]:%Y-%m-%d %H:%M} UTC, "
+                     'lived before the first sleep that saw it and not asked'] if before and before[0] else []
+            if topic['near'] or topic['delta'] and not topic['pending'] and not topic['reason']:
+                lines.append(waiting_line(topic, conversation in run.excluded, run.not_asked))
+        except Exception as error:  # noqa: BLE001 - this Topic's own fault, and none of its turns may leave
+            run.log.append(f"{topic.get('title') or conversation}: what it has not been asked could not be said "
+                           f'({type(error).__name__}: {error})')
+            continue
+        run.log += lines
+        said.append(conversation)
+        never += [conversation] if 'history' in topic else []
+    return said, never
+
+
+def waiting_line(topic, excluded, not_asked):
+    why = 'it has a question with no answer yet' if topic['pending'] else topic['reason'] or (
+        'its earlier question expired tonight, or its core still holds it' if excluded else not_asked)
+    what = f"{len(topic['unasked'])} turn(s) never asked about" if topic['unasked'] else \
+        'its last question got no answer'
+    return f"not asked: {topic['title']}, {what}, waiting since {topic['since']:%Y-%m-%d}: {why}" + (
+        f". They begin to leave its reach on {topic['leaves']:%Y-%m-%d %H:%M} UTC" if topic['near'] else '')
 
 
 def tell_and_report(cfg, profile, harvest, wake, run):
     """The end of a run that got past its first check: the open notices are made current, and the
     night report gets what this sleep did, whether or not it planned a question."""
     now = sueno_watch.now()
-    topics = account(cfg, profile, harvest, run, now)
+    topics, never = account(cfg, profile, harvest, run, now)
     notices = harvest.tell(profile, cfg.get('alerts_worker_profile'))
     log = run.log + ['notices: ' + notices]
     night = harvest.state_paths(profile)[3] / sueno_watch.now().strftime('%Y-%m-%d')
@@ -345,6 +369,7 @@ def tell_and_report(cfg, profile, harvest, wake, run):
     path.write_text(text)
     harvest.duplicates_told(profile, text, now=sueno_watch.now())
     harvest.learned_told(profile, text, now=sueno_watch.now())
+    harvest.history_told(profile, never, now)
     if not notices.startswith(harvest.NOT_TOLD):  # what no alert could say has not been told
         harvest.edges_told(profile, topics, now)
 
@@ -443,10 +468,16 @@ def sleep(cfg, profile, harvest, run):
                 return 'held'  # STOP or the human's return: nothing more for anybody
             if outcomes[rid] != 'journaled':
                 log.append(f'request {rid[:8]}: not admitted ({outcomes[rid]}); it is tried again')
-    if outcomes and set(outcomes.values()) == {'broken'}:
-        # Not about a conversation: the command that says who owns them answered for none.
-        reason = 'the engine-flag command did not say who owns any conversation of this sleep'
-        for rid in outcomes:
+    # A command that failed every time it was called is nobody's own fault: STOP.
+    came = set(outcomes.values())
+    failed = [step for step, answered in (('owner', came - {'unfit', 'owner failed'}),
+                                          ('admit', came & {'journaled', 'declined', 'unknown'}))
+              if f'{step} failed' in came and not answered]
+    if failed:
+        reason = (f"the engine-flag command failed at `{'` and `'.join(failed)}` for every conversation it was "
+                  'called for')
+        log.append(f'STOP: {reason}')
+        for rid in (rid for rid, outcome in outcomes.items() if outcome.endswith(' failed')):
             harvest.hold_pending(profile, None, rid, reason, sueno_watch.now(), refused_in=wake['id'], stopped=True)
         return stop(cfg, reason)
     if 'unknown' in outcomes.values():

@@ -818,13 +818,15 @@ def standing(profile, state, sessions, now):
 
     `since` and `fresh` are the order (`plan`): since when it waits, and how many unasked turns the
     session that would answer holds. A turn waits since it was finished, or, when a question was planned
-    for it and got no answer, since that question, also when its core refused it."""
+    for it and got no answer, since that question, also when its core refused it.
+
+    What goes wrong with one conversation is its own: it is left with a `fault` and the others go on."""
     cursors, asked, given = state['sessions'], questions(state['sessions']), questions(state['sessions'], given=True)
     pending = outstanding(cursors, [])[0]
     minimum = int(profile['budget'].get('min_completed_turns', 2))
     found = {}
-    for conversation in dict.fromkeys(s['conversation'] for s in sessions):
-        own = [s for s in sessions if s['conversation'] == conversation]
+
+    def stand(conversation, own):
         answering = next((s for s in own if not s['inactive_reason']), None)
         cursor = cursors.get(answering['id'], {}) if answering else {}
         limited, start = 'through_turn' not in cursor, reach(profile, state, conversation, now)
@@ -835,26 +837,59 @@ def standing(profile, state, sessions, now):
                  and (not limited or parse_time(t[1]) >= start)]
         again = last_question and any(parse_time(at) <= covered for _, at in delta)
         waits = [at for at in times if covered is None or at > covered][:1] + ([last_question] if again else [])
-        found[conversation] = dict(
+        # Turns whose question never reached its core still wait, also when no session holds them any more.
+        waits = waits or unasked[:1] or [parse_time(at) for _, at in delta[:1]]
+        return dict(
             title=own[0]['title'], start=start, delta=delta, unasked=unasked, pending=conversation in pending,
             fresh=sum(covered is None or parse_time(at) > covered for _, at in delta),
-            since=min(waits) if waits else parse_time(delta[0][1]) if delta else None,
+            since=min(waits, default=None),
             leaves=unasked[0] + dt.timedelta(days=lookback_days(profile)) if unasked and limited else None,
             reason='no session can answer' if answering is None else
                    f'only {len(delta)} new turn(s); it waits for more' if len(delta) < minimum else None)
+    for conversation in dict.fromkeys(s['conversation'] for s in sessions):
+        own = [s for s in sessions if s['conversation'] == conversation]
+        try:
+            found[conversation] = stand(conversation, own)
+        except Exception as error:  # noqa: BLE001 - told by `plan` and by the sleep's report
+            found[conversation] = dict(title=own[0]['title'], fault=f'{type(error).__name__}: {error}')
     return found
+
+
+def history(profile, state, sessions, conversation, start):
+    """(how many turns, before when) of a conversation were lived before anything the harvest asked about
+    or can ask: before its first question, or before its lookback when it has none. None when it had
+    questions and no record keeps where they started."""
+    asked = [r for key, entry in state['sessions'].items() if core_conversation_of(key) == conversation
+             for r in [entry.get('pending_request')] + entry.get('expired_requests', []) if r]
+    asked += [a for _, a in saved_answers(profile)
+              if (a.get('destination') or core_conversation_of(a.get('session_id'))) == conversation]
+    since = [parse_time(at) for at in (r.get('since') or (planned_range(profile, r['request_id']) or {}).get('since')
+                                       for r in asked) if at]
+    if asked and not since:
+        return None
+    before = min(since, default=start)
+    return sum(parse_time(at) < before for s in sessions if s['conversation'] == conversation
+               for _, at in s['turns']), before
 
 
 def mark_edges(profile, now):
     """Look at every Topic again at the end of a sleep, and keep on each what will leave its lookback
     within the notice (`open_notices` tells it). Returns `standing`, for the report, without the Topics
-    whose own records could not be read: nothing of those is taken as told."""
+    whose own records could not be read: nothing of those is taken as told. The first time, a Topic also
+    has its `history`, until `history_told`."""
     sessions, _, _ = read_sessions(profile)
     cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     found = standing(profile, state, sessions, now)
     for conversation, topic in found.items():
+        if topic.get('fault'):
+            continue
         edge = state.setdefault('edges', {}).setdefault(conversation, {})
+        if not edge.get('history_told'):
+            try:
+                topic['history'] = history(profile, state, sessions, conversation, topic['start'])
+            except Exception as error:  # noqa: BLE001 - only this Topic is not said, and stays unsaid
+                topic['fault'] = f'{type(error).__name__}: {error}'
         topic['near'] = topic['leaves'] is not None and topic['leaves'] < now + edge_notice(profile)
         edge.pop('leaving', None)
         if topic['near']:
@@ -863,6 +898,15 @@ def mark_edges(profile, now):
                                    count=len(topic['unasked']))
     checkpoint(cursor_path, state)
     return found
+
+
+def history_told(profile, conversations, now):
+    """The report was written: what it says of the time before these conversations' first sleep is said once."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    for conversation in conversations:
+        state.setdefault('edges', {}).setdefault(conversation, {}).setdefault('history_told', now.isoformat())
+    checkpoint(cursor_path, state)
 
 
 def edges_told(profile, conversations, now):
@@ -919,6 +963,11 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
         summary['completed_turns'] += len(session['turns'])
     waiting, unmapped = outstanding(cursors, notes)
     for session in sessions:
+        fault = topics[session['conversation']].get('fault')
+        if fault:
+            skipped.append(dict(session_id=session['id'], title=session['title'], source=session['source'],
+                                reason=f'what it has not been asked could not be read ({fault})'))
+            continue
         session['destination'] = session['conversation']
         session['blocked'] = session['inactive_reason']
         cursor = cursors.get(str(session['id']), {})
@@ -2117,8 +2166,12 @@ def learned(profile):
         untold = sorted((int(i), done) for i, done in answer.get('applied', {}).items() if not done.get('told_at'))
         if untold:
             body = answer.get('source_instance') or 'a body its answer does not name'
-            found.append((f'learned in {about(profile, answer, names)}, by {body}:',
-                          [learned_line(answer, index, done) for index, done in untold]))
+            try:
+                found.append((f'learned in {about(profile, answer, names)}, by {body}:',
+                              [learned_line(answer, index, done) for index, done in untold]))
+            except Exception as error:  # noqa: BLE001 - said, and the other answers go on
+                found.append((f"learned from request {answer['request_id']}, and it cannot be said what "
+                              f'({type(error).__name__}: {error})', []))
     return found
 
 
@@ -2137,8 +2190,11 @@ def learned_line(answer, index, done):
 def learned_told(profile, report, *, now=None):
     """The report was written: what it says was learned is not said again."""
     for path, answer in list(saved_answers(profile)):
-        told = [done for index, done in answer.get('applied', {}).items()
-                if not done.get('told_at') and learned_line(answer, int(index), done) in report]
+        try:
+            told = [done for index, done in answer.get('applied', {}).items()
+                    if not done.get('told_at') and learned_line(answer, int(index), done) in report]
+        except Exception:  # noqa: BLE001 - `learned` could not say it either, and named it
+            continue
         if told:
             for done in told:
                 done['told_at'] = (now or now_utc()).isoformat()
@@ -2151,9 +2207,14 @@ def not_applied(profile, reasons, otherwise):
     names, lines = topic_names(profile), []
     for _, answer in saved_answers(profile):
         for index in sorted(set(range(len(answer['items']))) - set(answer.get('consolidated', []))):
-            event, title = item_event_id(answer, index), answer['items'][index].get('title') or 'untitled'
-            lines.append((event, f'not applied: "{one_line(title)}" [{event}], from {about(profile, answer, names)}: '
-                                 f'{reasons.get(event, otherwise)}'))
+            event = item_event_id(answer, index)
+            why = reasons.get(event, otherwise)
+            try:
+                title = one_line(answer['items'][index].get('title') or 'untitled')
+                line = f'not applied: "{title}" [{event}], from {about(profile, answer, names)}: {why}'
+            except Exception as error:  # noqa: BLE001 - named by its key, and the others go on
+                line = f'not applied: [{event}], which cannot be read ({type(error).__name__}: {error}): {why}'
+            lines.append((event, line))
     return lines
 
 

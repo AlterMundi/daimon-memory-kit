@@ -16,7 +16,7 @@ import session_harvest as harvest
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
     NOW, ONE_PRACTICE, answering_turn, clear_turns, core_profile, core_store, harvest_original, lived, profile,
     put_docs, set_owner, flag_path)
-from tests.test_sueno import HOUR, Crash, human_turn, nights  # noqa: F401 - fixture
+from tests.test_sueno import HOUR, Crash, human_turn, nights, renew  # noqa: F401 - fixture
 
 DAY = dt.timedelta(days=1)
 TOPICS = {'100:1': ('coreclaude', '100:1~2'), '100:2': ('corecodex', '100:2~1'), '100:3': ('coreagy', '100:3~1')}
@@ -392,3 +392,161 @@ def test_the_return_of_a_person_still_ends_the_sleep_before_the_next_admission(a
     s.night()
     assert s.journal() == [] and len(s.calls('owner')) == 1 and len(s.pending()) == 2
     assert s.current_wake()['state'] == 'interrupted'
+
+
+# The independent reading: one Topic's fault never silences the others, and a fault of all stops.
+
+@pytest.mark.parametrize('then', ['closed', 'renewed'])
+def test_a_refused_question_whose_session_ended_never_silences_the_night(alone, then):
+    s = alone
+    s.budget(initial_lookback_days=30)
+    clear_turns(s.tmp, 'corecodex')
+    lived(s.tmp, 'corecodex', 25, 24)
+    flag = Path(json.loads(Path(s.cfg).read_text())['flag_cli'])
+    flag.write_text(flag.read_text().replace(
+        "print(json.dumps(dict(conversation=rest[0], engine=control.get('engine', 'new'))))",
+        "print(json.dumps(dict(conversation=rest[0], engine='old' if rest[0] == '100:2' else 'new')))"))
+    asked = s.by_topic(s.night())
+    s.says(asked['100:1'], ONE_PRACTICE.format('the other Topic goes on'))
+    store = core_store(s.profile)
+    if then == 'renewed':
+        renew(s, 2)
+        with closing(sqlite3.connect(store)) as con:  # the new session has lived nothing yet
+            con.execute("DELETE FROM docs WHERE kind='turn' AND json_extract(body, '$.session')='100:2~2'")
+            con.commit()
+    else:
+        with closing(sqlite3.connect(store)) as con:
+            con.execute("UPDATE docs SET body=json_set(body, '$.state.state', 'closed') WHERE kind='session'")
+            con.commit()
+    for night in range(4):
+        s.night()
+        said = last_sleep(s)
+        assert 'not asked: CoreCodex, 2 turn(s) never asked about, waiting since 2026-11-10' in said
+        assert 'could not be' not in said and s.told()['edge']
+        assert ('learned in CoreClaude' in said) == (night == 0)
+    assert len(s.rows()) == 1
+
+
+@pytest.mark.parametrize('where', ['standing', 'line'])
+def test_the_fault_of_one_topic_is_named_and_the_others_are_told(alone, monkeypatch, where):
+    s = alone
+    s.budget(initial_lookback_days=30)
+    for entry in ('coreclaude', 'corecodex', 'coreagy'):
+        clear_turns(s.tmp, entry)
+        lived(s.tmp, entry, 25)
+    if where == 'standing':
+        real = harvest.reach
+        monkeypatch.setattr(harvest, 'reach', lambda profile, state, conversation, now: real(
+            profile, state, conversation, now if conversation != '100:2' else None))
+    else:
+        real_line = harvest_sueno.waiting_line
+        monkeypatch.setattr(harvest_sueno, 'waiting_line', lambda topic, *more: real_line(
+            dict(topic, since=None) if topic['title'] == 'CoreCodex' else topic, *more))
+    s.night()
+    said = last_sleep(s)
+    assert 'CoreCodex: what it has not been asked could not be said (' in said
+    assert 'not asked: CoreClaude, 1 turn(s)' in said and 'not asked: CoreAgy, 1 turn(s)' in said
+    assert len(s.told()['edge']) == (2 if where == 'standing' else 3) and s.current_wake()['state'] == 'done'
+    assert 'told' in s.edges()['100:1'] and 'told' not in s.edges().get('100:2', {})
+
+
+def test_an_answer_that_cannot_be_said_does_not_silence_the_others(alone, monkeypatch):
+    s = alone
+    asked = s.by_topic(s.night())
+    for rid, text in ((asked['100:1'], 'one thing from Claude'), (asked['100:2'], 'and quite another from Codex')):
+        s.says(rid, ONE_PRACTICE.format(text))
+    real = harvest.learned_line
+    monkeypatch.setattr(harvest, 'learned_line', lambda answer, *more: real(
+        answer if answer['request_id'] != asked['100:1'] else None, *more))
+    s.night()
+    said = last_sleep(s)
+    assert f"learned from request {asked['100:1']}, and it cannot be said what" in said
+    assert 'learned in CoreCodex' in said and 'notices: ' in said
+
+
+def break_flag(s, command, only=None):
+    flag = Path(json.loads(Path(s.cfg).read_text())['flag_cli'])
+    where = f"cmd == '{command}'" + (f" and rest[0] == '{only}'" if only else '')
+    flag.write_text(flag.read_text().replace(
+        "if cmd == 'owner':", f"if {where}:\n    print(json.dumps(dict(error='disk full')))\n    sys.exit(1)\n"
+        "if cmd == 'owner':", 1))
+
+
+@pytest.mark.parametrize('command', ['owner', 'admit'])
+def test_a_command_that_fails_for_all_stops_and_is_named(alone, command):
+    s = alone
+    break_flag(s, command)
+    s.night()
+    assert s.stop.exists() and s.current_wake()['state'] == 'stopped' and len(s.calls(command)) == 2
+    assert f'failed at `{command}`' in json.loads(s.stop.read_text())['reason']
+    assert f'STOP: the engine-flag command failed at `{command}`' in last_sleep(s)
+    assert all('the engine-flag command failed, which writes STOP' in summary for summary, _ in s.told()['waiting'])
+
+
+@pytest.mark.parametrize('command', ['owner', 'admit'])
+def test_a_command_that_fails_for_one_holds_that_one(alone, command):
+    s = alone
+    break_flag(s, command, only='100:2')
+    s.night()
+    assert not s.stop.exists() and [e['conversation'] for e in s.journal()] == ['100:1']
+    assert len(s.told()['waiting']) == 1 and s.current_wake()['state'] == 'done'
+
+
+@pytest.mark.parametrize('command, other', [('owner', 'unfit'), ('admit', 'unfit'), ('admit', 'old')])
+def test_what_another_request_was_refused_for_does_not_hide_a_command_that_fails(alone, monkeypatch, command, other):
+    s = alone
+    break_flag(s, command)
+    if other == 'unfit':
+        real = harvest.ingress_item
+
+        def item(profile, rid, **kw):
+            if s.destination(rid) == '100:1':
+                raise ValueError('its own records refuse it')
+            return real(profile, rid, **kw)
+        monkeypatch.setattr(harvest, 'ingress_item', item)
+    else:
+        flag = Path(json.loads(Path(s.cfg).read_text())['flag_cli'])
+        flag.write_text(flag.read_text().replace("control.get('engine', 'new')",
+                                                 "'old' if rest[0] == '100:1' else 'new'"))
+    s.night()
+    assert s.stop.exists() and f'`{command}`' in json.loads(s.stop.read_text())['reason']
+    held = {record['destination']: record['held'] for _, record in s.pending().values()}
+    assert 'stopped' not in held['100:1'] and held['100:2']['stopped']
+
+
+def test_the_history_before_the_first_sleep_is_said_once_with_no_alert(alone):
+    s = alone
+    s.budget(initial_lookback_days=30)
+    for entry in ('coreclaude', 'corecodex', 'coreagy'):
+        clear_turns(s.tmp, entry)
+    lived(s.tmp, 'corecodex', 50, 45, 2, 1)  # asked in that same sleep
+    lived(s.tmp, 'coreagy', 40, 28)          # seen, and with too little to be asked
+    lived(s.tmp, 'coreclaude', 3, 2)         # nothing before
+    s.configure(alerts_worker_profile=str(s.tmp / 'absent.json'))  # said by the report, whatever the alerts do
+    s.night()
+    lines = [line for line in last_sleep(s).splitlines() if 'left out: ' in line]
+    assert sorted(lines) == [
+        f'- left out: {name}, {count} turn(s) before 2026-11-05 07:00 UTC, '
+        'lived before the first sleep that saw it and not asked'
+        for name, count in (('CoreAgy', 1), ('CoreCodex', 2))]
+    s.configure(alerts_worker_profile=str(s.worker))
+    for _ in range(3):
+        s.at += 3 * DAY
+        s.night()  # nor is what is told at the edge, and then leaves, history
+        assert 'left out: ' not in last_sleep(s)
+
+
+def test_a_topic_an_earlier_release_asked_has_the_history_before_its_first_question(alone):
+    s = alone
+    asked = s.by_topic(s.night())['100:2']
+    state = harvest.load_cursors(harvest.state_paths(s.profile)[1])
+    state.pop('edges')  # as that release left it: no edges, and an answer that does not keep its start
+    harvest.checkpoint(harvest.state_paths(s.profile)[1], state)
+    s.says(asked, ONE_PRACTICE.format('x'))
+    harvest.collect_answer(s.profile, asked, now=s.at)
+    answer = json.loads(s.file(asked).read_text())
+    answer.pop('since')
+    s.file(asked).write_text(json.dumps(answer))
+    s.at += 5 * DAY
+    s.night()
+    assert 'left out: CoreCodex, 1 turn(s) before 2026-11-28 07:00 UTC' in last_sleep(s)

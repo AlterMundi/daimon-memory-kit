@@ -77,8 +77,13 @@ so its older turns drop out. For those:
   date up to which it has spoken (`edges` in `cursors.json`). If no sleep ran for a
   month, if the Topic was held, or if the alert could not be written, the turns
   stay in reach until a sleep has told it, and leave at a later one.
+- Without `alerts_worker_profile`, the night report alone counts as telling.
 - The first time a sleep sees a Topic, its history before the lookback stays out,
-  as before, and that is not told.
+  as before. The report says it once, with no alert: `left out:`, the
+  Topic, how many turns and before when. For a Topic that an earlier release
+  already asked, that is what was lived before its first question.
+- What cannot be read or said of one Topic is named on its own line. The other
+  Topics and the alerts go on, and none of its turns leaves.
 
 ## Collecting, and requests without an answer
 
@@ -219,8 +224,12 @@ removes it. Now:
 | The request does not check against its Topic's current records | That request waits; the others go on |
 | The engine flag says that the new core does not own the conversation | The same |
 | The admission was answered, and not with "journaled for the new core" | The same |
-| The engine-flag command did not say who owns a conversation, and did for another | The same |
-| The engine-flag command did not say it for any conversation of the sleep | STOP, as before |
+| The engine-flag command failed for this conversation (it did not say who owns it, or `admit` ended with an error or with no answer in its form), and answered for another | The same |
+| One of the two, `owner` or `admit`, failed for every conversation it was called for | STOP, as before, and the report and the STOP file name the command |
+
+A request that its own records refuse calls no command, so it does not count for
+that last line. An `admit` that takes too long may have been done, so it is tried
+again in the same sleep.
 
 A refused request is told at once and tried again by the next sleep. It expires
 like any other after `expire_after_sleeps` refusals. The human's return and a STOP
