@@ -64,10 +64,12 @@ DMK_KINDS, KINDS, LEGACY_KINDS = dmk_scope.DMK_KINDS, dmk_scope.KINDS, dmk_scope
 DESTINATIONS = ('dmk', 'project', 'skill_change', 'new_skill', 'context', 'experiment')
 ENGRAM_TYPES = {'milestone': 'episodic', 'experience': 'episodic', 'first_idea': 'semantic', 'people': 'semantic',
                 'lesson': 'procedural'}
-# The report's "possible duplicate" note. A note only: it never changes what is written.
+# The "possible duplicate" of an item: a note, except in the answer to a session's first question,
+# where the item is held before its write (`consolidate`).
 POSSIBLE_DUPLICATE_JACCARD = 0.6   # a pool record sharing this share of content words is named
 POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
 POSSIBLE_DUPLICATE_SEARCH_LIMIT = 10
+POSSIBLE_DUPLICATE_HOLD_DAYS = 7    # a held one nobody decides on is then not written, and told once
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
 CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')  # removed when an answer is accepted
@@ -893,6 +895,7 @@ def plan(profile, *, now=None, wake=None, coverage=None):
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
                                             through_at=item['through_at'], planned_at=now.isoformat(),
+                                            **(dict(first=True) if item.get('first') else {}),
                                             **(dict(wake=wake, wakes=[wake]) if wake else {}))
         checkpoint(cursor_path, state)
     return result
@@ -1061,6 +1064,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
                   source_instance=body_label(owner, harness),
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
                   consolidated=[])
+    if pending.get('first'):
+        record['first'] = True
     if updates is not None:
         record['project_updates'] = updates
     if malformed:
@@ -1770,8 +1775,8 @@ def possible_duplicate(effect, runner):
     search by the item's key terms on its shelf, then a content-word Jaccard of at least
     POSSIBLE_DUPLICATE_JACCARD against the record's first paragraph (equality for texts under
     POSSIBLE_DUPLICATE_MIN_WORDS words). The item's own earlier write (same source_event_id) is
-    skipped. The answering Topic judges redundancy (`already_in`, `corrects`); this never
-    changes what is written."""
+    skipped. The answering Topic judges redundancy (`already_in`, `corrects`); this changes
+    nothing that is written, except in a session's first answer (`consolidate`)."""
     mine = content_words(effect['text'])
     terms = sorted(mine, key=lambda w: (-len(w), w))[:12]
     if not terms:
@@ -1838,13 +1843,61 @@ def apply_guard(sueno_config, stop_file=None, *, started):
     return before_effect
 
 
-def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None):
+def failure(error):
+    """What a command that failed said last, or what kind of failure it was."""
+    return ((getattr(error, 'stderr', None) or '').strip().splitlines()[-1:] or [type(error).__name__])[0][:200]
+
+
+class UnknownDuplicate(ValueError):
+    """A decision names something that is not a held possible duplicate."""
+
+
+def end_duplicate(answer, index, ended, now):
+    """A held possible duplicate is decided, or its time is over: its item is not pending any more."""
+    answer['duplicates'][str(index)].update(ended=ended, ended_at=now.isoformat())
+    if ended != 'write':  # a write is acknowledged by its own effect
+        answer.setdefault('consolidated', []).append(index)
+
+
+def held_duplicates(profile, *, now=None):
+    """One line for each possible duplicate held in a session's first answer. One that nobody decided
+    on for POSSIBLE_DUPLICATE_HOLD_DAYS ends here: it is not written, its text stays in the answer
+    file, and only this once is it told."""
+    now, lines = now or now_utc(), []
+    for path, answer in list(saved_answers(profile)):
+        for index, held in sorted(answer.get('duplicates', {}).items()):
+            if held.get('ended'):
+                continue
+            until = parse_time(held['held_at']) + dt.timedelta(days=POSSIBLE_DUPLICATE_HOLD_DAYS)
+            name = f"possible duplicate {item_event_id(answer, int(index))} of {held['record_uid']}"
+            if now >= until:
+                end_duplicate(answer, int(index), 'expired', now)
+                checkpoint(path, answer)
+                lines.append(f'{name}: nobody decided in {POSSIBLE_DUPLICATE_HOLD_DAYS} days, so it is not '
+                             'written; its text stays in the answer file')
+            else:
+                lines.append(f"{name}: held, not written; `consolidate --apply` decides with --write or --drop, "
+                             f'until {until.date().isoformat()}')
+    return lines
+
+
+def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None, decisions=None, now=None):
     """Route every unconsolidated item; with apply (live), perform each and checkpoint it.
     `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
     run there: that effect and the rest are held (marked `halted`), and every effect already
-    performed stays checkpointed, so a later run resumes with exactly one write per item."""
+    performed stays checkpointed, so a later run resumes with exactly one write per item.
+
+    A possible duplicate in the answer to a session's first question is held before its write: the
+    session may hold what was already harvested before it. `decisions` ({'<request>#<item>': 'write'
+    or 'drop'}) says what to do with the ones held; every other item goes on."""
+    now, decisions = now or now_utc(), decisions or {}
     damaged = []
     files = list(saved_answers(profile, damaged))  # one list, validated and then processed
+    held = {item_event_id(answer, int(index)) for _, answer in files
+            for index, one in answer.get('duplicates', {}).items() if not one.get('ended')}
+    unknown = sorted(set(decisions) - held)
+    if unknown:
+        raise UnknownDuplicate(f"no possible duplicate is held as {', '.join(unknown)}; nothing was done")
     effects = [dict(destination=None, action='hold', request_id=path.stem, item=None,
                     reason='the answer file cannot be read; it is left as it is') for path in damaged]
     live = apply and profile['mode'] == 'live'
@@ -1870,20 +1923,39 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
-                if effect['action'] == 'add-text' and not effect['declared']:
-                    try:  # a note for the report; whatever it finds, the item is written as given
+                decided = decisions.get(item_event_id(answer, index))
+                if effect['action'] == 'add-text' and not effect['declared'] and not decided:
+                    try:
                         uid = possible_duplicate(effect, runner)
-                    except Exception as error:  # noqa: BLE001 - the note is optional
+                    except Exception as error:  # noqa: BLE001 - only a first answer needs it
                         effect['possible_duplicate_check'] = f'could not run: {error}'
+                        if answer.get('first'):
+                            effect.update(action='hold', reason='the possible duplicate check of a first answer '
+                                                                f'could not run ({failure(error)}); it stays pending')
+                            effects.append(effect)
+                            continue
                     else:
                         if uid:
                             effect.update(possible_duplicate=uid, note=f'possible duplicate of {uid}')
+                            if answer.get('first'):
+                                answer.setdefault('duplicates', {}).setdefault(
+                                    str(index), dict(held_at=now.isoformat()))['record_uid'] = uid
+                                checkpoint(path, answer)
+                                effect.update(action='hold', reason=f'possible duplicate of {uid} in a first answer: '
+                                              f'decide with --write or --drop {effect["event_id"]}')
+                                effects.append(effect)
+                                continue
                 # Last, after the search: STOP or the human's return holds the effect, never written.
                 halted = before_effect(effect) if before_effect else None
                 if halted:
                     effect.update(action='hold', reason=f'halted before the effect: {halted}', halted=True)
                     effects.append(effect)
                     return effects
+                if decided == 'drop':
+                    end_duplicate(answer, index, 'drop', now)
+                    checkpoint(path, answer)
+                    effects.append(dict(effect, action='drop'))
+                    continue
                 try:
                     perform(effect, runner)
                 except DivergentRecord as e:
@@ -1894,10 +1966,11 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                 except (subprocess.SubprocessError, OSError, ValueError) as e:
                     # Any failure to start or run the writer for one item never stops the others:
                     # that item is reported, and it stays pending.
-                    detail = (getattr(e, 'stderr', None) or '').strip().splitlines()[-1:] or [type(e).__name__]
-                    effect.update(action='hold', reason=f'the write failed ({detail[0][:200]}); it stays pending')
+                    effect.update(action='hold', reason=f'the write failed ({failure(e)}); it stays pending')
                     effects.append(effect)
                     continue
+                if str(index) in answer.get('duplicates', {}):  # decided, or its duplicate is gone
+                    end_duplicate(answer, index, 'write', now)
                 answer.setdefault('consolidated', []).append(index)
                 checkpoint(path, answer)
                 effect['performed'] = True
@@ -2107,6 +2180,10 @@ def main(argv=None):
             p.add_argument('--apply', action='store_true')
             p.add_argument('--sueno-config', help="Sueño's sueno.json: its STOP file and the watcher's sources "
                                                   "for the human's return, checked before every effect")
+            p.add_argument('--write', action='append', default=[], metavar='REQUEST#ITEM',
+                           help='write this held possible duplicate (with --apply)')
+            p.add_argument('--drop', action='append', default=[], metavar='REQUEST#ITEM',
+                           help='do not write this held possible duplicate (with --apply)')
             p.add_argument('--stop-file', help="an additional STOP file, checked as well as sueno.json's")
     args = parser.parse_args(argv)
     args.started = started
@@ -2147,6 +2224,11 @@ def command(args, profile):
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))
     elif args.command == 'consolidate':
         before_effect = None
+        decisions = {**dict.fromkeys(args.write, 'write'), **dict.fromkeys(args.drop, 'drop')}
+        if set(args.write) & set(args.drop) or decisions and not (args.apply and profile['mode'] == 'live'):
+            print('session_harvest: --write and --drop need --apply on a live profile, and one item takes one '
+                  'of them', file=sys.stderr)
+            return 2
         if args.apply and profile['mode'] == 'live':
             if not args.sueno_config:
                 print("session_harvest: consolidate --apply on a live profile needs --sueno-config: STOP and "
@@ -2154,7 +2236,12 @@ def command(args, profile):
                 return 2
             before_effect = apply_guard(args.sueno_config, args.stop_file, started=args.started)
         halted = False
-        for effect in consolidate(profile, apply=args.apply, before_effect=before_effect):
+        try:
+            effects = consolidate(profile, apply=args.apply, before_effect=before_effect, decisions=decisions)
+        except UnknownDuplicate as error:
+            print(f'session_harvest: {error}', file=sys.stderr)
+            return 2
+        for effect in effects:
             effect.pop('body', None)
             halted = halted or bool(effect.get('halted'))
             print(json.dumps(effect, ensure_ascii=False))

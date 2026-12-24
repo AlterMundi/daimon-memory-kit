@@ -859,6 +859,31 @@ def test_the_next_sleep_collects_by_itself_and_tells_until_the_owner_applies(nig
     assert [json.loads(line)['destination'] for line in out.splitlines()] == ['dmk'] and 'notices: 0 open' in err
 
 
+def test_a_duplicate_of_a_first_answer_is_in_the_report_until_who_applies_drops_it(nights, capsys):
+    s = nights
+    [first] = s.night()
+    s.answer(first, ONE_PRACTICE.format('the practice'))
+    [second] = s.night()  # the other Topic, asked for the first time, answers the same
+    harvest.ingest(s.profile, second, ONE_PRACTICE.format('the practice'))
+    s.night()
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+
+    def apply(*more):
+        capsys.readouterr()
+        code = harvest.main(['consolidate', '--profile', profile, '--apply', '--sueno-config', s.cfg, *more])
+        return code, capsys.readouterr()
+    assert apply()[0] == 0 and len(s.rows()) == 1
+    s.night()
+    [(summary, _)] = s.told()['unapplied']
+    assert second[:8] in summary
+    assert f'possible duplicate {second}#1 of ' in s.report() and '--write or --drop' in s.report()
+    assert apply('--write', f'{second}#1', '--drop', f'{second}#1')[0] == 2
+    assert apply('--drop', f'{first}#1')[0] == 2 and len(s.rows()) == 1
+    code, said = apply('--drop', f'{second}#1')
+    assert code == 0 and json.loads(said.out)['action'] == 'drop'
+    assert len(s.rows()) == 1 and 'unapplied' not in s.told()
+
+
 INVALID = ['no block at all, with a private phrase', '<harvest>{"items": 3}</harvest>', '<harvest>{broken</harvest>']
 
 

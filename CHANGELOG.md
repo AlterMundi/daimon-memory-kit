@@ -7,6 +7,11 @@
 - The Topic asked longest ago goes first, and one never asked before any other. With one question per
   sleep, the busiest Topic was asked every time and a quiet one could wait without end; after
   `initial_lookback_days` its first turns were left out with nothing said.
+- A possible duplicate no longer only gets a note when it is in the answer to a session's first question:
+  it is held before the write, and the rest of the answer goes on. `consolidate --apply` decides with
+  `--write` or `--drop` and the item's `<request>#<item>`. The night report lists it; after 7 days with no
+  decision it is not written, and that is told once. In every other answer the note still changes nothing.
+  Before going back to v3.22.0, decide on the ones held: that release does not know the hold and writes them.
 
 ## [3.22.0] — 2026-12-24
 

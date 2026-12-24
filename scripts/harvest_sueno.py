@@ -313,6 +313,7 @@ def sleep(cfg, profile, harvest, log):
     for _ in harvest.saved_answers(profile, damaged):
         pass
     log.extend(f'answer file {path.name} cannot be read; it is left as it is' for path in damaged)
+    log.extend(harvest.held_duplicates(profile, now=sueno_watch.now()))
     not_yet, held = collect_late(cfg, profile, harvest, wake, log)
     if held:
         return report('held', reason=held)

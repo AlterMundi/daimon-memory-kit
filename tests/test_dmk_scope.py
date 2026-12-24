@@ -141,22 +141,86 @@ def test_the_two_mara_sentences_give_two_records_the_second_a_correction(core_pr
     assert 'correction' in json.loads(tags)
 
 
+LIVED = 'Ask the person who lived an experience before rewriting their story about it.'
+AGAIN = 'Before rewriting their story about it, ask the person who lived the experience.'
+
+
+def twice(core_profile, run, *, first):
+    """LIVED is in memory; CoreClaude's answer tells it again (AGAIN) beside something new. The answer is
+    the one to its session's first question, or a later one. Returns (LIVED's record, the request)."""
+    plan = harvest.plan(core_profile, now=NOW)
+    accepted(core_profile, answer(item(text=LIVED, **DURABLE)), plan=plan)
+    [written] = harvest.consolidate(core_profile, apply=True, runner=run)
+    request = accepted(core_profile, answer(item(text=AGAIN, **DURABLE), item(text=MARA_NOT, kind='people', **DURABLE)),
+                       plan=plan, title='CoreClaude')['request_id']
+    path = Path(core_profile['state_dir']) / 'answers' / f'{request}.json'
+    saved = json.loads(path.read_text())
+    assert saved['first'] is True
+    if not first:
+        del saved['first']
+        path.write_text(json.dumps(saved))
+    return written, request
+
+
 def test_no_item_is_dropped_for_being_similar_the_report_only_notes_it(core_profile, pool):
     db, run = pool
-    plan = harvest.plan(core_profile, now=NOW)
-    text = 'Ask the person who lived an experience before rewriting their story about it.'
-    accepted(core_profile, answer(item(text=text, **DURABLE)), plan=plan)
-    harvest.consolidate(core_profile, apply=True, runner=run)
+    twice(core_profile, run, first=False)
     [(_, _, uid, _, _)] = harvest_rows(db)
-    accepted(core_profile, answer(
-        item(text='Before rewriting their story about it, ask the person who lived the experience.', **DURABLE),
-        item(text=MARA_NOT, kind='people', **DURABLE)), plan=plan, title='CoreClaude')
     effects = harvest.consolidate(core_profile, apply=True, runner=run)
     assert [(e['action'], e.get('performed')) for e in effects] == [('add-text', True)] * 2
     assert effects[0]['possible_duplicate'] == uid and effects[0]['note'] == f'possible duplicate of {uid}'
     assert 'possible_duplicate' not in effects[1]
     assert len(harvest_rows(db)) == 3
     assert harvest.consolidate(core_profile, apply=True, runner=run) == []
+
+
+@pytest.mark.parametrize('decision, rows', [('write', 3), ('drop', 2)])
+def test_a_possible_duplicate_in_a_first_answer_waits_for_who_applies(core_profile, pool, decision, rows):
+    db, run = pool
+    _, request = twice(core_profile, run, first=True)
+    [(_, _, uid, _, _)] = harvest_rows(db)
+    for _ in range(2):  # it stays held, and never stops the rest of the answer
+        effects = harvest.consolidate(core_profile, apply=True, runner=run, now=NOW)
+        assert effects[0]['action'] == 'hold' and uid in effects[0]['reason'] and 'performed' not in effects[0]
+        assert len(harvest_rows(db)) == 2
+    assert [n['count'] for n in harvest.open_notices(core_profile) if n['state'] == 'unapplied'] == [1]
+    [line] = harvest.held_duplicates(core_profile, now=NOW)
+    assert f'{request}#1 of {uid}' in line and 'held' in line and AGAIN not in line
+    with pytest.raises(harvest.UnknownDuplicate, match='#2'):  # not a held one: nothing is done
+        harvest.consolidate(core_profile, apply=True, runner=run, decisions={f'{request}#1': decision, f'{request}#2': 'drop'})
+    assert len(harvest_rows(db)) == 2
+    [effect] = harvest.consolidate(core_profile, apply=True, runner=run, decisions={f'{request}#1': decision})
+    assert effect['action'] == ('add-text' if decision == 'write' else 'drop')
+    assert len(harvest_rows(db)) == rows
+    assert harvest.consolidate(core_profile, apply=True, runner=run) == []
+    assert harvest.held_duplicates(core_profile, now=NOW) == [] == harvest.open_notices(core_profile)
+
+
+def test_a_held_duplicate_nobody_decides_on_ends_and_is_told_once(core_profile, pool):
+    db, run = pool
+    _, request = twice(core_profile, run, first=True)
+    harvest.consolidate(core_profile, apply=True, runner=run, now=NOW)
+    later = NOW + dt.timedelta(days=harvest.POSSIBLE_DUPLICATE_HOLD_DAYS)
+    harvest.consolidate(core_profile, apply=True, runner=run, now=later - dt.timedelta(hours=1))  # starts no new wait
+    assert 'held' in harvest.held_duplicates(core_profile, now=later - dt.timedelta(hours=1))[0]
+    [line] = harvest.held_duplicates(core_profile, now=later)
+    assert f'{request}#1' in line and 'nobody decided in 7 days, so it is not written' in line
+    assert harvest.held_duplicates(core_profile, now=later) == [] == harvest.open_notices(core_profile)
+    assert harvest.consolidate(core_profile, apply=True, runner=run) == [] and len(harvest_rows(db)) == 2
+    saved = json.loads((Path(core_profile['state_dir']) / 'answers' / f'{request}.json').read_text())
+    assert saved['items'][0]['text'] == AGAIN and saved['duplicates']['0']['ended'] == 'expired'
+
+
+def test_a_held_duplicate_whose_record_is_gone_is_written(core_profile, pool):
+    db, run = pool
+    twice(core_profile, run, first=True)
+    harvest.consolidate(core_profile, apply=True, runner=run)
+
+    def runner(argv, **kw):
+        return run(argv, **kw) if 'search' not in argv else type('Done', (), dict(stdout='[]'))
+    [effect] = harvest.consolidate(core_profile, apply=True, runner=runner)
+    assert effect['performed'] and len(harvest_rows(db)) == 3
+    assert harvest.held_duplicates(core_profile) == []
 
 
 def test_already_in_is_kept_on_the_record_and_skips_the_note(core_profile, pool):
@@ -182,17 +246,21 @@ def test_an_item_s_own_earlier_write_is_not_its_possible_duplicate(core_profile,
     assert 'possible_duplicate' not in effect
 
 
-def test_a_duplicate_check_that_cannot_run_still_writes_the_item(core_profile, pool):
+@pytest.mark.parametrize('first', [False, True])
+def test_a_duplicate_check_that_cannot_run_holds_only_a_first_answer(core_profile, pool, first):
     db, run = pool
-    accepted(core_profile, answer(item(**DURABLE)))
+    twice(core_profile, run, first=first)
 
     def runner(argv, **kw):
         if 'search' in argv:
             raise OSError('the search is unavailable')
         return run(argv, **kw)
-    [effect] = harvest.consolidate(core_profile, apply=True, runner=runner)
-    assert effect['performed'] and 'could not run' in effect['possible_duplicate_check']
-    assert len(harvest_rows(db)) == 1
+    effects = harvest.consolidate(core_profile, apply=True, runner=runner)
+    assert all('could not run' in e['possible_duplicate_check'] for e in effects)
+    assert [bool(e.get('performed')) for e in effects] == [not first] * 2
+    assert len(harvest_rows(db)) == (1 if first else 3)
+    # It stays pending: the next run that can check goes on.
+    assert len(harvest.consolidate(core_profile, apply=True, runner=run)) == (2 if first else 0)
 
 
 @pytest.mark.parametrize('field', ['context', 'corrects', 'why_durable'])

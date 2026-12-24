@@ -323,7 +323,7 @@ what memory already holds, to name in `already_in` the record an item adds to,
 and to say in `corrects` what an item corrects. `already_in` must be a record
 UID (never the nil UUID); a `dmk` item whose `already_in` is anything else becomes a `project` note,
 so the material is kept outside DMK. No item is dropped or held for being
-similar to a record. A correction is always a new record tagged
+similar to a record, with one exception, a session's first answer (below). A correction is always a new record tagged
 `correction`.
 
 For the owner's review, `consolidate --apply` adds a note to an item's output
@@ -333,7 +333,26 @@ words, then a content-word Jaccard of at least `POSSIBLE_DUPLICATE_JACCARD`
 (0.6) against the record's first paragraph (texts under
 `POSSIBLE_DUPLICATE_MIN_WORDS`, 5, content words must be equal). It is skipped
 for items that declare `corrects` or `already_in`, and a search that cannot run
-only says so in the line. The note never changes what is written.
+only says so in the line. The note never changes what is written, with one
+exception.
+
+**The exception: a session's first answer.** The first session of a moved
+Topic, and one that continues another, start with the end of what was said
+before, which may already be in memory. The question leaves it out, and a model
+can still answer with it. So in the answer to a session's first question, a
+possible duplicate is held before the write. The rest of the answer goes on.
+- The hold is kept in the answer (`duplicates`), and each sleep lists it in the
+  night report by `<request>#<item>` and the record's UID, never with its text.
+- Whoever runs `consolidate --apply` decides there, with
+  `--write '<request>#<item>'` or `--drop '<request>#<item>'` (both repeatable).
+  Naming anything that is not held stops the command before any effect (exit 2).
+- After `POSSIBLE_DUPLICATE_HOLD_DAYS` (7) without a decision, the next sleep
+  ends the hold. The item is not written, its text stays in the answer file, and
+  that sleep's report says it, once.
+- If the record it resembles is gone by the next run, the item is written.
+- If the check cannot run, the item stays pending, as after a failed write.
+
+The check compares words, so a memory told again in other words is not held.
 
 The thresholds are constants in `scripts/session_harvest.py`, with tests in
 `tests/test_dmk_scope.py`.
