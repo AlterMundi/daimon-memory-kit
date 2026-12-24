@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.24.0] — 2026-12-24
+
 - The sleep writes by itself what it collects, with `"consolidate_in_sleep": true` in `sueno.json`. It is
   the owner's own `consolidate --apply`, with STOP and the human's return checked before every item, and it
   writes each item once however often it is cut or run again. Without the key nothing changes.
