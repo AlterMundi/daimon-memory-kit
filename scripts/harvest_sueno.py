@@ -36,6 +36,8 @@ pending request, then its answer), and every step can run again without duplicat
 - the writing is session_harvest's own `consolidate`, the same the owner runs by hand with `--apply`
   (there it needs `--sueno-config`, for the same checks): its effects are create-only, keyed
   `<request>#<item>`, so a sleep cut in the middle and run again writes each item once;
+- one refused admission holds its own conversation and never the others. STOP is written only when the
+  engine-flag command could not say who owns any of them.
 
 The question is a routine `harvest` module original with an internal return address, written by
 the owner into the engine-flag journal; the answer is read later from the core's record.
@@ -149,22 +151,27 @@ def guard(cfg, effect):
 
 
 def admit(cfg, harvest, profile, rid, wake):
-    """Journal `harvest:<rid>` for its core. Idempotent (see the module docstring)."""
-    def refuse(reason):  # kept on the request too: STOP holds every sleep, so it has to be told
+    """Journal `harvest:<rid>` for its core. Idempotent (see the module docstring). Returns 'journaled';
+    'refused', which is about this conversation only; 'broken' when the engine-flag command did not say
+    who owns it; 'unknown' when the admission did not answer; or 'held' when nothing more may be done now."""
+    def refuse(reason, state='refused'):  # kept on the request: it is told, and tried again by a later sleep
         harvest.hold_pending(profile, None, rid, reason, sueno_watch.now(), refused_in=wake['id'])
-        return stop(cfg, reason)
+        return report(state, reason=reason, request_id=rid)
     try:
         # DMK names the item: conversation, dedup harvest:<rid> and the module harvest payload, after
         # revalidating the request against current core data.
         ingress = harvest.ingress_item(profile, rid, now=sueno_watch.now())
-    except ValueError as error:
+    except Exception as error:  # noqa: BLE001 - whatever its own records raise is about this request only
         return refuse(f'request {rid} was not admitted ({error}); it stays pending for review')
     key = ingress['conversation']
     try:
         code, owner, err = flag(cfg, 'owner', key)
-    except subprocess.TimeoutExpired as error:
-        code, owner, err = -1, None, f'timeout: {error}'
-    if code != 0 or not isinstance(owner, dict) or owner.get('engine') != 'new':
+    except (OSError, subprocess.SubprocessError) as error:
+        code, owner, err = -1, None, f'{type(error).__name__}: {error}'
+    if code != 0 or not isinstance(owner, dict) or 'engine' not in owner:
+        return refuse(f'the engine-flag command did not say who owns {key} ({owner or err}); nothing was '
+                      'journaled', 'broken')
+    if owner['engine'] != 'new':
         return refuse(f'conversation {key} is not owned by the new core ({owner or err}); nothing was journaled')
     held = guard(cfg, 'admission')
     if held:
@@ -174,7 +181,7 @@ def admit(cfg, harvest, profile, rid, wake):
                                    json.dumps(ingress['payload'], ensure_ascii=False))
     except subprocess.TimeoutExpired as error:  # unknown outcome: the next run admits again, harmlessly
         harvest.mark_admitted(profile, rid, sueno_watch.now())
-        return report('held', reason=f'the admission did not answer ({error}); it is retried', request_id=rid)
+        return report('unknown', reason=f'the admission did not answer ({error}); it is retried', request_id=rid)
     journaled = isinstance(admitted, dict) and admitted.get('admission') == 'journaled' \
         and admitted.get('owner') == 'new' and not admitted.get('handover')
     if code != 0 or not journaled:
@@ -428,14 +435,26 @@ def sleep(cfg, profile, harvest, run):
             run.not_asked = 'the account pool is below its minimum'
         mine = harvest.wake_requests(profile, wake['id'])
     pending = harvest.pending_requests(profile)
+    outcomes = {}
     for rid in sorted(mine):
         if rid in pending and states.get(rid, 'pending') == 'pending':
-            outcome = admit(cfg, harvest, profile, rid, wake)
-            if outcome != 'journaled':
-                return outcome
+            outcomes[rid] = admit(cfg, harvest, profile, rid, wake)
+            if outcomes[rid] == 'held':
+                return 'held'  # STOP or the human's return: nothing more for anybody
+            if outcomes[rid] != 'journaled':
+                log.append(f'request {rid[:8]}: not admitted ({outcomes[rid]}); it is tried again')
+    if outcomes and set(outcomes.values()) == {'broken'}:
+        # Not about a conversation: the command that says who owns them answered for none.
+        reason = 'the engine-flag command did not say who owns any conversation of this sleep'
+        for rid in outcomes:
+            harvest.hold_pending(profile, None, rid, reason, sueno_watch.now(), refused_in=wake['id'], stopped=True)
+        return stop(cfg, reason)
+    if 'unknown' in outcomes.values():
+        return report('held', reason='an admission did not answer; the sleep goes on with it')
     unowned = sorted(rid for rid, (_, record) in pending.items() if not record.get('wake'))
-    end_wake(cfg, 'done', f'{len(mine)} request(s) carried to their core; the next sleep collects',
-             requests=sorted(mine))
+    refused = sorted(rid for rid, outcome in outcomes.items() if outcome != 'journaled')
+    end_wake(cfg, 'done', f'{len(mine) - len(refused)} request(s) carried to their core; the next sleep collects',
+             requests=sorted(mine), **({'not_admitted': refused} if refused else {}))
     return report('done', wake=wake['id'], requests=sorted(mine),
                   **({'not_admitted_without_a_wake': unowned} if unowned else {}))
 

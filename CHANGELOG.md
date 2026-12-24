@@ -12,6 +12,8 @@
   answer waits since that question.
 - No turn leaves the lookback without a question or a notice. A Topic is told 7 days before, in the report
   and by an alert, and the edge moves only over what was told, also after a long time with no sleep.
+- A refused admission holds its own Topic and no longer writes STOP for all. STOP stays for an engine-flag
+  command that cannot say who owns any conversation of the sleep.
 - `consolidate --apply` and a sleep never write at the same time, and a memory writer that hangs is ended
   after 120 seconds as a failure of its one item.
 - Before going back to v3.23.0, set `max_sessions_per_night` to 1: it refuses any other value.

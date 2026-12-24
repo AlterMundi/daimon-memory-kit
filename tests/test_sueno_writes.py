@@ -15,7 +15,7 @@ import harvest_sueno
 import session_harvest as harvest
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
     NOW, ONE_PRACTICE, answering_turn, clear_turns, core_profile, core_store, harvest_original, lived, profile,
-    put_docs)
+    put_docs, set_owner, flag_path)
 from tests.test_sueno import HOUR, Crash, human_turn, nights  # noqa: F401 - fixture
 
 DAY = dt.timedelta(days=1)
@@ -335,3 +335,47 @@ def test_the_edge_notice_closes_when_the_profile_no_longer_names_the_topic(alone
     s.profile_path.write_text(json.dumps(value))
     s.night()
     assert s.told() == {}
+
+
+# 5: what is about one Topic holds that Topic.
+
+def test_a_topic_that_cannot_be_admitted_does_not_stop_the_others(alone, monkeypatch):
+    s = alone
+    lived(s.tmp, 'coreagy', 0.1)
+    flag = Path(json.loads(Path(s.cfg).read_text())['flag_cli'])
+    real = flag.read_text()
+    refusing = "elif cmd == 'admit' and rest[0] == '100:2':\n    print(json.dumps(dict(admission='direct', id=1)))\n"
+    flag.write_text(real.replace("elif cmd == 'admit':", refusing + "elif cmd == 'admit':"))
+    s.night()
+    pending = {record['destination']: rid for rid, (_, record) in s.pending().items()}
+    assert {entry['dedup'] for entry in s.journal()} == {f'harvest:{pending[c]}' for c in ('100:1', '100:3')}
+    assert not s.stop.exists() and s.current_wake()['not_admitted'] == [pending['100:2']]
+    [(summary, _)] = s.told()['waiting']
+    assert pending['100:2'][:8] in summary and 'its admission was refused.' in summary
+    for conversation, text in (('100:1', 'what Claude kept'), ('100:3', 'something else from Agy')):
+        s.says(pending[conversation], ONE_PRACTICE.format(text))
+    flag.write_text(real)
+    assert pending['100:2'] in s.night()  # it is tried again, and the others were written meanwhile
+    assert len(s.rows()) == 2 and f"harvest:{pending['100:2']}" in {e['dedup'] for e in s.journal()}
+    assert 'waiting' not in s.told()
+
+
+def test_a_topic_back_on_the_old_engine_after_the_plan_stops_nobody(alone, monkeypatch):
+    s = alone
+    real = harvest.plan
+
+    def plan(*args, **kw):
+        result = real(*args, **kw)
+        set_owner(flag_path(s.tmp), '100:2', 'old')
+        return result
+    monkeypatch.setattr(harvest, 'plan', plan)
+    s.night()
+    assert [e['conversation'] for e in s.journal()] == ['100:1'] and not s.stop.exists()
+
+
+def test_the_return_of_a_person_still_ends_the_sleep_before_the_next_admission(alone):
+    s = alone
+    s.control(on_owner='human')
+    s.night()
+    assert s.journal() == [] and len(s.calls('owner')) == 1 and len(s.pending()) == 2
+    assert s.current_wake()['state'] == 'interrupted'

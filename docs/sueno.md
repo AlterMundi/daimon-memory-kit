@@ -133,7 +133,7 @@ answer is held and told, and the range is asked again.
 At the end of each run, and of each `consolidate --apply`, the open notices are
 derived from the saved requests and answers. There is one incident for each:
 - a pending request that a later sleep found without a usable answer, or whose
-  admission was refused (a refusal writes STOP, which holds every sleep);
+  admission was refused (see [What stops one Topic and what stops all](#what-stops-one-topic-and-what-stops-all));
 - a Topic with turns nobody asked about that will soon leave its lookback;
 - a request that a sleep expired, until its conversation is asked again or
   answers, also in another session, or the profile no longer names it;
@@ -207,6 +207,23 @@ the effect.
 
 STOP also holds the watcher. While STOP is present it writes no wake, spends no
 canary and starts no pipeline.
+
+### What stops one Topic and what stops all
+
+Any refused admission used to write STOP, which holds every Topic until a person
+removes it. Now:
+
+| What was refused | What happens |
+|---|---|
+| The request does not check against its Topic's current records | That request waits; the others go on |
+| The engine flag says that the new core does not own the conversation | The same |
+| The admission was answered, and not with "journaled for the new core" | The same |
+| The engine-flag command did not say who owns a conversation, and did for another | The same |
+| The engine-flag command did not say it for any conversation of the sleep | STOP, as before |
+
+A refused request is told at once and tried again by the next sleep. It expires
+like any other after `expire_after_sleeps` refusals. The human's return and a STOP
+placed by a person are not part of this: either one still ends everything there.
 
 ### By hand
 

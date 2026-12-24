@@ -1312,7 +1312,7 @@ def mark_admitted(profile, request, now=None):
     state = load_cursors(cursor_path)
     pending = find_request(state, request)[2]
     pending.setdefault('admitted_at', (now or now_utc()).isoformat())
-    if pending.get('held', {}).get('stopped'):
+    if pending.get('held', {}).get('stopped') or pending.get('held', {}).get('refused'):
         pending.pop('held')  # that refusal is over
     checkpoint(cursor_path, state)
 
@@ -1388,7 +1388,10 @@ def open_notices(profile):
             waiting.add(pending.get('destination') or core_conversation_of(key))
             unanswered, held = pending.get('unanswered'), pending.get('held')
             if unanswered or held:
-                cause = unanswered['cause'] if unanswered else 'refused' if held.get('stopped') else 'held'
+                cause = unanswered['cause'] if unanswered else 'refused' if (
+                    held.get('stopped') or held.get('refused')) else 'held'
+                if cause == 'refused' and not (held or {}).get('stopped'):
+                    cause = 'not_admitted'
                 found.append(notice('waiting', pending['request_id'], asked(pending),
                                     len((unanswered or {}).get('wakes', [])), cause))
     for answer in answers:
@@ -1401,8 +1404,9 @@ def open_notices(profile):
         for old in olds if conversation in named else []:
             if old.get('blocks') or lost and old is latest:
                 unanswered = old.get('unanswered', {})
+                cause = old.get('blocks') or unanswered['cause']
                 found.append(notice('expired', old['request_id'], asked(old), len(unanswered.get('wakes', [])),
-                                    old.get('blocks') or unanswered['cause']))
+                                    'not_admitted' if cause == 'refused' else cause))
     for answer in answers:
         left = len(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
         if left:
@@ -1523,15 +1527,16 @@ def ineligibility(profile, key, destination, view=None):
     return view[name] if view and name in view else decide(specs[0], profile['being'])
 
 
-def hold_pending(profile, key, request, reason, now=None, *, refused_in=None):
+def hold_pending(profile, key, request, reason, now=None, *, refused_in=None, stopped=False):
     """Keep the request pending and record why it was not admitted or accepted (`refused_in`: the
-    sleep whose admission was refused, which also wrote STOP)."""
+    sleep whose admission was refused; `stopped`: it also wrote STOP)."""
     cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     found = find_request(state, request)
     if found is None:
         return
-    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(), **(dict(stopped=True) if refused_in else {}))
+    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(),
+                            **(dict(refused=True) if refused_in else {}), **(dict(stopped=True) if stopped else {}))
     if refused_in and refused_in not in found[2].setdefault('refused_in', []):
         found[2]['refused_in'].append(refused_in)
     checkpoint(cursor_path, state)
