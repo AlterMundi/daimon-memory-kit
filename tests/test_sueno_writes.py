@@ -312,6 +312,19 @@ def test_no_turn_leaves_untold_however_long_nobody_slept(alone):
     assert s.told() == {} and s.pending() == {}  # told, so it may leave
 
 
+def test_a_question_that_never_reached_its_core_asked_nobody_at_the_edge(alone):
+    s = alone
+    s.budget(initial_lookback_days=30)
+    quiet(s, 25, 24)
+    s.control(engine='old')
+    s.night()
+    assert set(s.told()) == {'waiting', 'edge'} and '2 turn(s)' in s.told()['edge'][0][0]
+    assert 'not asked: CoreAgy, 2 turn(s) never asked about' in last_sleep(s)
+    s.control()
+    s.night()
+    assert len(s.journal()) == 1 and s.told() == {}
+
+
 def test_what_could_not_be_told_does_not_leave(alone):
     s = alone
     s.budget(initial_lookback_days=30)

@@ -71,7 +71,8 @@ session that never answered is asked only about the last `initial_lookback_days`
 so its older turns drop out. For those:
 - `EDGE_NOTICE_DAYS` (7, or half of a shorter lookback) before its oldest unasked
   turn leaves, the Topic is named in the night report with its reason, and an
-  `edge` alert opens. It closes when the Topic is asked.
+  `edge` alert opens. It closes when a question about it reaches its core; one that
+  was planned and could not be admitted does not count.
 - The edge moves only over what was told. Each sleep keeps, for each Topic, the
   date up to which it has spoken (`edges` in `cursors.json`). If no sleep ran for a
   month, if the Topic was held, or if the alert could not be written, the turns

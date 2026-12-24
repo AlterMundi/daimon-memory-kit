@@ -792,12 +792,14 @@ def reach(profile, state, conversation, now):
     return min(start, parse_time(told)) if told else start
 
 
-def questions(cursors):
+def questions(cursors, *, given=False):
     """{conversation: (the last moment its questions covered, when its last question without an answer
-    was asked, or None)}, across its sessions."""
+    was asked, or None)}, across its sessions. `given`: only the questions that reached their core; one a
+    sleep planned and could not admit asked nobody anything."""
     covered, asked = {}, {}
     for key, entry in cursors.items():
-        records = [r for r in [entry.get('pending_request')] + entry.get('expired_requests', []) if r]
+        records = [r for r in [entry.get('pending_request')] + entry.get('expired_requests', [])
+                   if r and not (given and r.get('wake') and not r.get('admitted_at'))]
         conversation = core_conversation_of(key) or next(filter(None, (r.get('destination') for r in records)), None)
         for at in [entry.get('through_at')] + [r.get('through_at') for r in records]:
             if at:
@@ -810,13 +812,14 @@ def questions(cursors):
 
 def standing(profile, state, sessions, now):
     """{conversation: how it stands with what it has not been asked}, for every conversation read:
-    `unasked`, when each turn no question covered was finished, oldest first; `since`, since when it
-    waits; `fresh`, how many of them the session that would answer holds; `leaves`, when the oldest of them leaves the lookback (None when its open session has a
-    cursor: then nothing is left out); and why it cannot be asked, when that is its own.
+    `unasked`, when each turn that no question covered was finished, oldest first; `leaves`, when the
+    oldest of them leaves the lookback (None when its open session has a cursor: then nothing is left
+    out); and why it cannot be asked, when that is its own.
 
-    A turn waits since it was finished, or, when a question covered it and got no answer, since that
-    question. This one date is the order (`plan`)."""
-    cursors, asked = state['sessions'], questions(state['sessions'])
+    `since` and `fresh` are the order (`plan`): since when it waits, and how many unasked turns the
+    session that would answer holds. A turn waits since it was finished, or, when a question was planned
+    for it and got no answer, since that question, also when its core refused it."""
+    cursors, asked, given = state['sessions'], questions(state['sessions']), questions(state['sessions'], given=True)
     pending = outstanding(cursors, [])[0]
     minimum = int(profile['budget'].get('min_completed_turns', 2))
     found = {}
@@ -826,12 +829,12 @@ def standing(profile, state, sessions, now):
         cursor = cursors.get(answering['id'], {}) if answering else {}
         limited, start = 'through_turn' not in cursor, reach(profile, state, conversation, now)
         covered, last_question = asked.get(conversation, (None, None))
-        unasked = sorted(at for s in own for at in (parse_time(t[1]) for t in s['turns'])
-                         if (not limited or at >= start) and (covered is None or at > covered))
+        times = sorted(at for s in own for at in (parse_time(t[1]) for t in s['turns']) if not limited or at >= start)
+        unasked = [at for at in times if conversation not in given or at > given[conversation][0]]
         delta = [t for t in (answering or {}).get('turns', []) if t[0] > cursor.get('through_turn', 0)
                  and (not limited or parse_time(t[1]) >= start)]
         again = last_question and any(parse_time(at) <= covered for _, at in delta)
-        waits = unasked[:1] + ([last_question] if again else [])
+        waits = [at for at in times if covered is None or at > covered][:1] + ([last_question] if again else [])
         found[conversation] = dict(
             title=own[0]['title'], start=start, delta=delta, unasked=unasked, pending=conversation in pending,
             fresh=sum(covered is None or parse_time(at) > covered for _, at in delta),
@@ -1411,7 +1414,7 @@ def open_notices(profile):
         left = len(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
         if left:
             found.append(notice('unapplied', answer['request_id'], answer['answered_at'], left))
-    covered = questions(cursors['sessions'])
+    covered = questions(cursors['sessions'], given=True)
     for conversation, edge in cursors.get('edges', {}).items():
         leaving = edge.get('leaving')
         if leaving and conversation in named and not (
@@ -1936,8 +1939,9 @@ def possible_duplicate(effect, runner):
 def already_written(effect, runner):
     """The receipt of this item as this item wrote it, or None when the pool does not hold it: asked of the
     writer, which compares the source event and the first revision's content exactly as the write does
-    (memoryctl --once --check), and writes nothing. The identifier alone never stands for the content: a record that carries it with
-    something else raises DivergentRecord, and a pool that cannot be read raises too."""
+    (memoryctl --once --check), and writes nothing. The identifier alone never stands for the content: a
+    record that carries it with something else raises DivergentRecord, and a pool that cannot be read
+    raises too."""
     if not Path(absolute_path(effect['database'], 'state answer pool.database')).exists():
         return None  # the first write makes the pool
     receipt = json.loads(ask_writer(effect, runner, '--check').stdout)

@@ -314,7 +314,7 @@ def account(cfg, profile, harvest, run, now):
         return []
     for conversation, topic in sorted(topics.items(), key=lambda kv: (kv[1]['since'] is None, kv[1]['since'], kv[0])):
         if topic['near'] or topic['delta'] and not topic['pending'] and not topic['reason']:
-            why = 'its earlier question waits for an answer' if topic['pending'] else topic['reason'] or (
+            why = 'it has a question with no answer yet' if topic['pending'] else topic['reason'] or (
                 'its earlier question expired tonight, or its core still holds it' if conversation in run.excluded
                 else run.not_asked)
             what = f"{len(topic['unasked'])} turn(s) never asked about" if topic['unasked'] else \
