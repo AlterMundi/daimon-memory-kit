@@ -1234,6 +1234,56 @@ def test_a_store_that_cannot_be_read_does_not_pass_over_an_expired_question(nigh
     assert (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
 
 
+def unreadable_store(monkeypatch, store, times=None):
+    """The real reader over a store that does not open: the next `times` reads of it, or all."""
+    real, failed = harvest.open_core_readonly, []
+
+    def opened(path):
+        if Path(path).resolve() == Path(store).resolve() and (times is None or len(failed) < times):
+            failed.append(path)
+            raise sqlite3.OperationalError('database is locked')
+        return real(path)
+    monkeypatch.setattr(harvest, 'open_core_readonly', opened)
+    return failed, lambda: monkeypatch.setattr(harvest, 'open_core_readonly', real)
+
+
+def answer_others(s, rid):
+    for other in s.pending():
+        if other != rid:
+            harvest.ingest(s.profile, other, 'nothing new', now=s.at)
+
+
+def test_a_store_locked_for_one_read_does_not_ask_twice(nights, monkeypatch):
+    """The first read is the check of whether the conversation may be asked, and the plan reads it well."""
+    s = nights
+    rid = expired_first(s)
+    put_docs(core_store(s.profile), queued(rid, 'queued'))
+    answer_others(s, rid)
+    failed, _ = unreadable_store(monkeypatch, core_store(s.profile), times=1)
+    s.night()
+    assert len(failed) == 1 and f'request {rid[:8]}: expired, and its record could not be read' in s.report()
+    assert [e['dedup'] for e in s.journal() if e['conversation'] == '100:2'] == [f'harvest:{rid}']
+    assert 'could not be read' in s.told()['expired'][0][0]
+
+
+def test_a_store_that_stays_unreadable_is_told_for_as_long_as_it_lasts(nights, monkeypatch):
+    s = nights
+    [rid] = s.night()
+    put_docs(core_store(s.profile), queued(rid, 'interrupted'))
+    harvest.expire(s.profile, rid, now=s.at)  # by hand
+    _, mend = unreadable_store(monkeypatch, core_store(s.profile))
+    for _ in range(4):
+        answer_others(s, rid)
+        s.night()
+        assert [e['dedup'] for e in s.journal() if e['conversation'] == '100:2'] == [f'harvest:{rid}']
+        [(summary, _)] = s.told()['expired']
+        assert rid[:8] in summary and 'could not be read' in summary
+    mend()
+    answer_others(s, rid)
+    s.night()  # its core is done with it: asked again, and the notice closes
+    assert len([e for e in s.journal() if e['conversation'] == '100:2']) == 2 and 'expired' not in s.told()
+
+
 # The notice of an expiry belongs to the conversation, not to the session that was open then.
 
 def renew(s, number, old=1):

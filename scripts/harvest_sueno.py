@@ -218,7 +218,7 @@ def collect_late(cfg, profile, harvest, wake, log):
         elif core == 'holds':
             blocks[rid] = 'in_core'
             log.append(f'{name}: expired, but its core still holds it; its conversation is not asked again yet')
-        elif found['state'] == 'unreadable' or 'core' in found and core is None:
+        elif core is None:  # nobody could say, whatever the reason: never taken as done
             blocks[rid] = 'unreadable'
             log.append(f"{name}: expired, and its record could not be read ({found['reason']}); its conversation "
                        'is not asked again yet')
