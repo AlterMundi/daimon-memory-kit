@@ -7,6 +7,7 @@ Topic's own project record (`project`), never to DMK."""
 import datetime as dt
 import json
 import sqlite3
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -276,6 +277,89 @@ def test_a_write_cut_before_it_was_noted_is_acknowledged_with_its_duplicate_stil
     saved = json.loads(path.read_text())
     assert saved['duplicates']['0']['ended'] == 'write' and sorted(saved['consolidated']) == [0, 1]
     assert harvest.consolidate(core_profile, apply=True, runner=run) == [] == harvest.held_duplicates(core_profile, runner=run)
+
+
+def held_first(core_profile, run, db):
+    """An item held as a possible duplicate: its name, its --once arguments, its answer file and the record it resembles."""
+    _, request = twice(core_profile, run, first=True)
+    [(_, _, uid, _, _)] = harvest_rows(db)
+    argv = next(e['argv'] for e in harvest.consolidate(core_profile) if e.get('item') == 0)
+    harvest.consolidate(core_profile, apply=True, runner=run, now=NOW)
+    return f'{request}#1', argv, Path(core_profile['state_dir']) / 'answers' / f'{request}.json', uid
+
+
+def written(run, argv):
+    return json.loads(run(argv, check=True, capture_output=True, text=True).stdout)
+
+
+@pytest.mark.parametrize('differs', ['text', 'metadata', 'two records', 'corrected into it'])
+@pytest.mark.parametrize('resembled', ['there', 'gone'])
+@pytest.mark.parametrize('then', ['nothing', 'expiry', 'drop', 'write'])
+def test_a_record_with_its_source_event_and_other_content_is_not_its_write(core_profile, pool, differs, resembled, then):
+    """The identifier alone never says an item is written: the first revision must be this item."""
+    db, run = pool
+    name, argv, path, uid = held_first(core_profile, run, db)
+    raw = next(a for a in argv if a.startswith('--raw='))
+    meta = next(a for a in argv if a.startswith('--metadata-json='))
+    other = dict(json.loads(meta.partition('=')[2]), source_uri='session-harvest:another')
+    once = [a for a in argv if a != '--once']
+    if differs == 'metadata':
+        once[once.index(meta)] = '--metadata-json=' + json.dumps(other)
+    elif differs != 'two records':
+        once[once.index(raw)] = '--raw=Something else was written under this event.'
+    if differs == 'two records':
+        written(run, once + ['--create-only'])
+        once = [a if not a.startswith('--title=') else '--title=Another title' for a in once]
+    written(run, once + ['--create-only'])
+    if differs == 'corrected into it':  # its text now is the item's: its first revision was not
+        added = [row[2] for row in harvest_rows(db) if 'Something else' in row[3]]
+        run([*argv[:argv.index('add-text')], 'update', f'--record-uid={added[0]}', raw], check=True, capture_output=True, text=True)
+    if resembled == 'gone':
+        gone(db, uid)
+    rows, before = harvest_rows(db), path.read_text()
+    if then == 'expiry':
+        for day in (9, 30):
+            [said] = harvest.held_duplicates(core_profile, now=NOW + dt.timedelta(days=day), runner=run)
+            assert name in said and 'held, not written' in said and AGAIN not in said
+    else:
+        [effect] = harvest.consolidate(core_profile, apply=True, runner=run, now=NOW,
+                                       decisions={name: then} if then != 'nothing' else None)
+        said = effect['reason']
+        assert effect['action'] == 'hold' and 'performed' not in effect and 'possible_duplicate' not in effect
+    assert "a different record carries this item's source event" in said
+    assert path.read_text() == before and harvest_rows(db) == rows  # pending, and nothing written
+
+
+@pytest.mark.parametrize('then', ['nothing', 'expiry', 'drop'])
+def test_its_own_write_corrected_later_is_still_its_write(core_profile, pool, then):
+    db, run = pool
+    name, argv, path, _ = held_first(core_profile, run, db)
+    uid = written(run, argv)['record_uid']
+    run([*argv[:argv.index('add-text')], 'update', f'--record-uid={uid}', '--raw=The person corrected this later.',
+         '--title=Corrected'], check=True, capture_output=True, text=True)
+    rows = harvest_rows(db)
+    if then == 'expiry':
+        [line] = harvest.held_duplicates(core_profile, now=NOW + dt.timedelta(days=9), runner=run)
+        assert 'it was written' in line
+    else:
+        [effect] = harvest.consolidate(core_profile, apply=True, runner=run, now=NOW,
+                                       decisions={name: 'drop'} if then == 'drop' else None)
+        assert effect.get('performed') if then == 'nothing' else 'already written' in effect['reason']
+    assert json.loads(path.read_text())['duplicates']['0']['ended'] == 'write'
+    assert harvest_rows(db) == rows  # the correction stands
+
+
+def test_the_check_of_the_writer_writes_nothing(core_profile, pool):
+    db, run = pool
+    _, argv, _, _ = held_first(core_profile, run, db)
+    rows = harvest_rows(db)
+    assert written(run, argv + ['--check'])['written'] is False and harvest_rows(db) == rows
+    uid = written(run, argv)['record_uid']
+    said = written(run, argv + ['--check'])
+    assert said['written'] is True and said['record_uid'] == uid and len(harvest_rows(db)) == len(rows) + 1
+    with pytest.raises(subprocess.CalledProcessError):
+        written(run, [a for a in argv if a != '--once'] + ['--check'])
+    assert len(harvest_rows(db)) == len(rows) + 1
 
 
 def test_a_held_duplicate_whose_record_is_gone_is_written(core_profile, pool):

@@ -13,6 +13,8 @@
   `--write` or `--drop` and the item's `<request>#<item>`. The night report lists it; after 7 days with no
   decision it is not written, and that is told once, if a record in memory still resembles it: if none does
   it may be the only copy, and it stays for `consolidate --apply`. In every other answer the note still changes nothing.
+  An item is taken as already written only when the record of its source event holds that item in its first
+  revision; with other content it stays pending and is told. `add-text --once --check` asks that without writing.
   Before going back to v3.22.0, decide on the ones held: that release does not know the hold and writes them.
 
 ## [3.22.0] — 2026-12-24

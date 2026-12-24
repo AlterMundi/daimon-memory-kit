@@ -1812,21 +1812,14 @@ def possible_duplicate(effect, runner):
     return None
 
 
-def already_written(effect):
-    """Whether the pool holds this item's own source event, now or in a record's first revision (the
-    writer's own rule for --once). A write can be done and its checkpoint lost: that is asked before
-    whether something resembles the item. Read only; a pool that cannot be read raises."""
-    path = Path(absolute_path(effect['database'], 'state answer pool.database'))
-    if not path.exists():
+def already_written(effect, runner):
+    """Whether the pool holds this item as this item wrote it: asked of the writer, which compares the
+    source event and the first revision's content exactly as the write does (memoryctl --once --check),
+    and writes nothing. The identifier alone never stands for the content: a record that carries it with
+    something else raises DivergentRecord, and a pool that cannot be read raises too."""
+    if not Path(absolute_path(effect['database'], 'state answer pool.database')).exists():
         return False  # the first write makes the pool
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=10)) as con:
-        return con.execute(
-            "SELECT 1 FROM chapters c WHERE json_extract(CASE WHEN json_valid(c.source_metadata_json) "
-            "THEN c.source_metadata_json ELSE '{}' END, '$.source_event_id')=? OR c.record_uid IN ("
-            "SELECT record_uid FROM chapter_revisions WHERE revision=1 AND json_extract(CASE WHEN "
-            "json_valid(snapshot_json) AND json_valid(json_extract(snapshot_json, '$.source_metadata_json')) "
-            "THEN json_extract(snapshot_json, '$.source_metadata_json') ELSE '{}' END, "
-            "'$.source_event_id')=?) LIMIT 1", (effect['event_id'],) * 2).fetchone() is not None
+    return json.loads(ask_writer(effect, runner, '--check').stdout)['written'] is True
 
 
 def slug(text):
@@ -1908,8 +1901,11 @@ def held_duplicates(profile, *, now=None, runner=subprocess.run):
                 effect = route(profile, answer, answer['items'][index], index)
                 if effect['action'] != 'add-text':
                     raise ValueError(effect.get('reason') or effect['action'])
-                mine = already_written(effect)
+                mine = already_written(effect, runner)
                 like = None if mine else possible_duplicate(effect, runner)
+            except DivergentRecord as error:
+                lines.append(f'{name}: held, not written; its time is over, and it stays for the owner: {error}')
+                continue
             except Exception as error:  # noqa: BLE001 - what is not known never ends a hold
                 lines.append(f'{name}: held, not written; its time is over, and it stays because the memory could not '
                              f'be checked ({failure(error)})')
@@ -1995,8 +1991,11 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                 if effect['action'] == 'add-text' and not effect['declared'] and not decided:
                     try:
                         # Written before, and cut before it was noted: acknowledged below, never held.
-                        mine = answer.get('first') and already_written(effect)
+                        mine = answer.get('first') and already_written(effect, runner)
                         uid = None if mine else possible_duplicate(effect, runner)
+                    except DivergentRecord as error:  # the owner reviews it, as when the write finds it
+                        effects.append(dict(effect, action='hold', reason=str(error)))
+                        continue
                     except Exception as error:  # noqa: BLE001 - only a first answer needs it
                         effect['possible_duplicate_check'] = f'could not run: {error}'
                         if answer.get('first'):
@@ -2024,7 +2023,10 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                 if decided == 'drop':
                     # Nothing is told as dropped that is in memory: an earlier --write was cut after it.
                     try:
-                        mine = already_written(effect)
+                        mine = already_written(effect, runner)
+                    except DivergentRecord as error:
+                        effects.append(dict(effect, action='hold', reason=f'not dropped: {error}'))
+                        continue
                     except Exception as error:  # noqa: BLE001 - it stays held
                         effects.append(dict(effect, action='hold', reason='whether it was written before cannot be '
                                             f'checked ({failure(error)}); it stays pending'))
@@ -2098,16 +2100,23 @@ def pool_env(effect):
     return env
 
 
+def ask_writer(effect, runner, *extra):
+    """The writer's answer to this item's one write (memoryctl --once): it decides by the source event
+    and the content of the record's first revision, in its own transaction."""
+    try:
+        return runner(effect['argv'] + list(extra), check=True, capture_output=True, text=True,
+                      env=pool_env(effect))
+    except subprocess.CalledProcessError as e:
+        if 'native record conflict' in f'{e.stderr or ""}{e.stdout or ""}':
+            raise DivergentRecord('a different record carries this item\'s source event '
+                                  f"{effect['event_id']}; nothing was written or acknowledged") from e
+        raise
+
+
 def perform(effect, runner):
     action = effect['action']
     if action == 'add-text':
-        try:  # the writer decides by the source event, in its own transaction (memoryctl --once)
-            done = runner(effect['argv'], check=True, capture_output=True, text=True, env=pool_env(effect))
-        except subprocess.CalledProcessError as e:
-            if 'native record conflict' in f'{e.stderr or ""}{e.stdout or ""}':
-                raise DivergentRecord('a different record carries this item\'s source event '
-                                      f"{effect['event_id']}; nothing was written or acknowledged") from e
-            raise
+        done = ask_writer(effect, runner)
         try:  # the title really stored: this write's, or the acknowledged record's current one
             effect['title'] = json.loads(done.stdout)['title']
         except (AttributeError, TypeError, ValueError, KeyError):

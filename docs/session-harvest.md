@@ -356,8 +356,13 @@ possible duplicate is held before the write. The rest of the answer goes on.
   written.
 - If the check cannot run, the item stays pending, as after a failed write.
 - An item already written, whose note was lost to a cut, is recognized by its
-  source event before anything resembling it is looked for. It is acknowledged,
-  never held again nor told as dropped.
+  source event and the content of its first revision before anything resembling
+  it is looked for (`add-text --once --check`, the writer's own comparison,
+  without writing). It is acknowledged, never held again nor told as dropped,
+  also when the record was corrected later.
+- A record that carries that source event with other content is not its write.
+  The item stays pending and the report says it, also after the 7 days and
+  with `--drop`.
 
 The check compares words, so a memory told again in other words is not held.
 
