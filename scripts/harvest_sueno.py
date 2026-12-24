@@ -277,7 +277,9 @@ def tell_and_report(cfg, profile, harvest, wake, log):
         text = f'{text.rstrip()}\n\n{harvest.SLEEPS}\n'
     if heading not in text:  # the same sleep run again adds to its section
         text += heading
-    path.write_text(text + ''.join(f'- {line}\n' for line in log))
+    text += ''.join(f'- {line}\n' for line in log)
+    path.write_text(text)
+    harvest.duplicates_told(profile, text, now=sueno_watch.now())
 
 
 def coverage(cfg, profile, harvest):
@@ -313,6 +315,7 @@ def sleep(cfg, profile, harvest, log):
     for _ in harvest.saved_answers(profile, damaged):
         pass
     log.extend(f'answer file {path.name} cannot be read; it is left as it is' for path in damaged)
+    log.extend(harvest.held_duplicates(profile, now=sueno_watch.now()))
     not_yet, held = collect_late(cfg, profile, harvest, wake, log)
     if held:
         return report('held', reason=held)

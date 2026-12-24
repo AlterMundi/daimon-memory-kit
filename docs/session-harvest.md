@@ -149,9 +149,16 @@ wrote under its earlier title is that item's write and is acknowledged.
    least `min_completed_turns` completed turns after its harvest cursor.
    Failed and cancelled turns are not evidence. A session without a cursor is
    asked only about the last `initial_lookback_days` (default 7), never about
-   its whole history. Arbiter conversations and configured exclusions are
-   never asked. Candidates are ordered by new activity and capped by
-   `max_sessions_per_night`. An optional account-pool snapshot
+   its whole history. Its first question also starts no earlier than the
+   conversation's first turn in this core, nor than what an earlier session of
+   the same conversation already had harvested. So a Topic that moved to the
+   new core is asked only about what it lived there: what it lived before, part
+   of which its session may still hold, is not asked, and the question and the
+   night report say so. Arbiter conversations and configured exclusions are
+   never asked. The Topic asked longest ago goes first, whether it answered or
+   not, and one never asked goes before any other; between equals, the one with
+   most new activity. They are capped by `max_sessions_per_night`, so with one
+   question per sleep every Topic gets its turn. An optional account-pool snapshot
    (`quota.status_file`, `remaining_fraction`) defers the whole night when
    below `min_remaining_fraction`. The plan and a human-readable night report
    are written under `state_dir/nights/YYYY-MM-DD/`.
@@ -316,7 +323,7 @@ what memory already holds, to name in `already_in` the record an item adds to,
 and to say in `corrects` what an item corrects. `already_in` must be a record
 UID (never the nil UUID); a `dmk` item whose `already_in` is anything else becomes a `project` note,
 so the material is kept outside DMK. No item is dropped or held for being
-similar to a record. A correction is always a new record tagged
+similar to a record, with one exception, a session's first answer (below). A correction is always a new record tagged
 `correction`.
 
 For the owner's review, `consolidate --apply` adds a note to an item's output
@@ -326,7 +333,38 @@ words, then a content-word Jaccard of at least `POSSIBLE_DUPLICATE_JACCARD`
 (0.6) against the record's first paragraph (texts under
 `POSSIBLE_DUPLICATE_MIN_WORDS`, 5, content words must be equal). It is skipped
 for items that declare `corrects` or `already_in`, and a search that cannot run
-only says so in the line. The note never changes what is written.
+only says so in the line. The note never changes what is written, with one
+exception.
+
+**The exception: a session's first answer.** The first session of a moved
+Topic, and one that continues another, start with the end of what was said
+before, which may already be in memory. The question leaves it out, and a model
+can still answer with it. So in the answer to a session's first question, a
+possible duplicate is held before the write. The rest of the answer goes on.
+- The hold is kept in the answer (`duplicates`), and each sleep lists it in the
+  night report by `<request>#<item>` and the record's UID, never with its text.
+- Whoever runs `consolidate --apply` decides there, with
+  `--write '<request>#<item>'` or `--drop '<request>#<item>'` (both repeatable).
+  Naming anything that is not held stops the command before any effect (exit 2).
+- After `POSSIBLE_DUPLICATE_HOLD_DAYS` (7) without a decision, the next sleep
+  looks at the memory again. If a record still resembles the item, the hold
+  ends: the item is not written, its text stays in the answer file, and the
+  report says it, once (again if that report could not be written). If none
+  does, the item may be the only copy: it stays held, with no limit, until
+  someone applies it or drops it. If the memory cannot be checked, it stays too.
+- If the record it resembles is gone when `consolidate --apply` runs, the item is
+  written.
+- If the check cannot run, the item stays pending, as after a failed write.
+- An item already written, whose note was lost to a cut, is recognized by its
+  source event and the content of its first revision before anything resembling
+  it is looked for (`add-text --once --check`, the writer's own comparison,
+  without writing). It is acknowledged, never held again nor told as dropped,
+  also when the record was corrected later.
+- A record that carries that source event with other content is not its write.
+  The item stays pending and the report says it, also after the 7 days and
+  with `--drop`.
+
+The check compares words, so a memory told again in other words is not held.
 
 The thresholds are constants in `scripts/session_harvest.py`, with tests in
 `tests/test_dmk_scope.py`.

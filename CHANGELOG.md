@@ -1,5 +1,22 @@
 ## [Unreleased]
 
+- A Topic that moved to the new core is asked only about what it lived there. The first question of a
+  session started `initial_lookback_days` ago, which could be before the move or inside what an earlier
+  session had answered, and the same memory could be written twice. The question now says that nothing
+  from before its start is asked, and the night report says it for a first question.
+- The Topic asked longest ago goes first, and one never asked before any other; the date is the
+  question's, not its answer's. With one question per sleep, the busiest Topic was asked every time and a
+  quiet one could wait without end; after `initial_lookback_days` its first turns were left out with
+  nothing said.
+- A possible duplicate no longer only gets a note when it is in the answer to a session's first question:
+  it is held before the write, and the rest of the answer goes on. `consolidate --apply` decides with
+  `--write` or `--drop` and the item's `<request>#<item>`. The night report lists it; after 7 days with no
+  decision it is not written, and that is told once, if a record in memory still resembles it: if none does
+  it may be the only copy, and it stays for `consolidate --apply`. In every other answer the note still changes nothing.
+  An item is taken as already written only when the record of its source event holds that item in its first
+  revision; with other content it stays pending and is told. `add-text --once --check` asks that without writing.
+  Before going back to v3.22.0, decide on the ones held: that release does not know the hold and writes them.
+
 ## [3.22.0] — 2026-12-24
 
 - The sleep collects by itself, with the owner's own reader, what earlier sleeps asked. An answer

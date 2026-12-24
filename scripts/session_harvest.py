@@ -64,10 +64,12 @@ DMK_KINDS, KINDS, LEGACY_KINDS = dmk_scope.DMK_KINDS, dmk_scope.KINDS, dmk_scope
 DESTINATIONS = ('dmk', 'project', 'skill_change', 'new_skill', 'context', 'experiment')
 ENGRAM_TYPES = {'milestone': 'episodic', 'experience': 'episodic', 'first_idea': 'semantic', 'people': 'semantic',
                 'lesson': 'procedural'}
-# The report's "possible duplicate" note. A note only: it never changes what is written.
+# The "possible duplicate" of an item: a note, except in the answer to a session's first question,
+# where the item is held before its write (`consolidate`).
 POSSIBLE_DUPLICATE_JACCARD = 0.6   # a pool record sharing this share of content words is named
 POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
 POSSIBLE_DUPLICATE_SEARCH_LIMIT = 10
+POSSIBLE_DUPLICATE_HOLD_DAYS = 7    # a held one nobody decides on is then not written, and told once
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
 CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')  # removed when an answer is accepted
@@ -82,7 +84,8 @@ HOW_TO_NAME = ('name each harvested Topic as an entry + conversation pair in inv
 
 QUESTIONNAIRE = """[{being} sleep harvest, low priority; answer when convenient, it never needs to interrupt work]
 What from this conversation since {since} is worth keeping? Answer only from what actually happened
-here; say "nothing new" if that is the case.
+here; say "nothing new" if that is the case. Nothing said before that moment is asked, even if this
+session still holds it (a history it was handed): leave it out.
 {scope}
 Check memory with dmk_recall. In the block, a dmk item has destination "dmk"; a project item has kind
 "project" and destination "project", and this conversation keeps it in its own project record.
@@ -442,6 +445,10 @@ def core_entry_sessions(cfg, spec, name, notes):
         # Only completed work is evidence; refused, interrupted and uncertain turns are not.
         if state.get('state') == 'finished' and result.get('result') == 'completed':
             turns.setdefault(turn['session'], []).append((turn_ordinal(turn['id']), finish_time(state)))
+    # The conversation's first turn in this core, whatever its session or outcome.
+    moments = [at for t in docs.get('turn', []) for at in (t.get('started_at'), (t.get('state') or {}).get('at'))
+               if at is not None]
+    begun = finish_time(dict(at=min(moments))) if moments else None
     sessions = []
     for session in sorted(docs.get('session', []), key=lambda s: s['id']):
         state = (session.get('state') or {}).get('state')
@@ -456,7 +463,7 @@ def core_entry_sessions(cfg, spec, name, notes):
             id=f"core:{name}:{session['id']}", core_session=session['id'], source=name,
             title=spec.get('title') or (entry.get('conversation') or {}).get('name') or pair,
             conversation=pair, native_session=session.get('native_session'), harness=session.get('harness'),
-            transcript=transcript, busy=session['id'] in running, inactive_reason=inactive,
+            begun=begun, transcript=transcript, busy=session['id'] in running, inactive_reason=inactive,
             turns=sorted(turns.get(session['id'], []))))
     answering = [s for s in sessions if not s['inactive_reason']]
     if not answering:
@@ -751,6 +758,31 @@ def body_label(owner, harness):
 SLEEPS = '<!-- what each sleep of this day did -->'
 
 
+def first_since(session, cursors, lookback):
+    """Where a session's first question starts. Never before the conversation's first turn in this
+    core (a conversation that moved here was lived elsewhere before, and its session may hold the end
+    of that), nor before what an earlier session of the conversation already had harvested."""
+    limits = [lookback.replace(microsecond=0).isoformat(), session.get('begun')]
+    limits += [entry.get('through_at') for key, entry in cursors.items()
+               if core_conversation_of(key) == session['conversation']]
+    return max(filter(None, limits), key=parse_time)
+
+
+def last_asked(cursors):
+    """{conversation: when it was last asked}, answered or not, across its sessions. The question counts,
+    not its answer, which can come days later; only a state from before `last_asked_at` was kept has no
+    more than the answer's moment."""
+    found = {}
+    for key, entry in cursors.items():
+        records = entry.get('expired_requests', []) + [entry.get('pending_request') or {}]
+        times = [entry.get('last_asked_at') or entry.get('last_answered_at')]
+        times += [r.get('planned_at') or r.get('expired_at') for r in records]
+        for at in map(parse_time, filter(None, times)):
+            conversation = core_conversation_of(key)
+            found[conversation] = max(at, found.get(conversation, at))
+    return found
+
+
 def plan(profile, *, now=None, wake=None, coverage=None):
     """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
     plan made for a sleep records the wake that created each request (`wake`, `wakes`).
@@ -819,16 +851,22 @@ def plan(profile, *, now=None, wake=None, coverage=None):
             skipped.append(dict(record, reason=f"request {other['request_id'][:8]} of session {key} is still "
                                                'pending for this conversation; answer or expire it first'))
             continue
-        since = cursor.get('through_at') or lookback.replace(microsecond=0).isoformat()
+        first = 'through_turn' not in cursor
+        since = cursor.get('through_at') or first_since(session, cursors, lookback)
         through_turn, through_at = delta[-1]
         candidates.append(dict(
             record, destination=session['destination'], busy_now=session['busy'], new_turns=len(delta),
             harness=recorded_harness(session, delta),
             since_turn=since_turn, since=since, through_turn=through_turn, through_at=through_at,
+            **(dict(first=True) if first else {}),
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
-    # Most new activity first; the per-night cap bounds model use and quota.
-    candidates.sort(key=lambda c: (-c['new_turns'], isinstance(c['session_id'], str), c['session_id']))
+    # The one asked longest ago goes first, and one never asked before any other, so a busy Topic
+    # never keeps the place of a quiet one; between equals, most new activity first. The per-night
+    # cap bounds model use and quota.
+    asked = last_asked(cursors)
+    never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    candidates.sort(key=lambda c: (asked.get(c['destination'], never), -c['new_turns'], isinstance(c['session_id'], str), c['session_id']))
     selected = candidates[:max_sessions]
     for extra in candidates[max_sessions:]:
         skipped.append(dict(session_id=extra['session_id'], title=extra['title'], source=extra['source'],
@@ -860,6 +898,7 @@ def plan(profile, *, now=None, wake=None, coverage=None):
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
                                             through_at=item['through_at'], planned_at=now.isoformat(),
+                                            **(dict(first=True) if item.get('first') else {}),
                                             **(dict(wake=wake, wakes=[wake]) if wake else {}))
         checkpoint(cursor_path, state)
     return result
@@ -1028,6 +1067,10 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
                   source_instance=body_label(owner, harness),
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
                   consolidated=[])
+    if pending.get('planned_at'):
+        record['asked_at'] = pending['planned_at']
+    if pending.get('first'):
+        record['first'] = True
     if updates is not None:
         record['project_updates'] = updates
     if malformed:
@@ -1067,6 +1110,9 @@ def advance_cursor(entry, answer):
     if answer['through_turn'] > entry.get('through_turn', -1):
         entry.update(through_turn=answer['through_turn'], through_at=answer['through_at'])
     entry.update(last_request=request, last_answered_at=answer['answered_at'])
+    asked = [at for at in (entry.get('last_asked_at'), answer.get('asked_at')) if at]
+    if asked:
+        entry['last_asked_at'] = max(asked, key=parse_time)
     if entry.get('pending_request', {}).get('request_id') == request:
         entry.pop('pending_request')
     # The matching expired record is resolved too (older states could hold both under one ID).
@@ -1737,8 +1783,8 @@ def possible_duplicate(effect, runner):
     search by the item's key terms on its shelf, then a content-word Jaccard of at least
     POSSIBLE_DUPLICATE_JACCARD against the record's first paragraph (equality for texts under
     POSSIBLE_DUPLICATE_MIN_WORDS words). The item's own earlier write (same source_event_id) is
-    skipped. The answering Topic judges redundancy (`already_in`, `corrects`); this never
-    changes what is written."""
+    skipped. The answering Topic judges redundancy (`already_in`, `corrects`); this changes
+    nothing that is written, except in a session's first answer (`consolidate`)."""
     mine = content_words(effect['text'])
     terms = sorted(mine, key=lambda w: (-len(w), w))[:12]
     if not terms:
@@ -1764,6 +1810,16 @@ def possible_duplicate(effect, runner):
         if similar:
             return row.get('record_uid')
     return None
+
+
+def already_written(effect, runner):
+    """Whether the pool holds this item as this item wrote it: asked of the writer, which compares the
+    source event and the first revision's content exactly as the write does (memoryctl --once --check),
+    and writes nothing. The identifier alone never stands for the content: a record that carries it with
+    something else raises DivergentRecord, and a pool that cannot be read raises too."""
+    if not Path(absolute_path(effect['database'], 'state answer pool.database')).exists():
+        return False  # the first write makes the pool
+    return json.loads(ask_writer(effect, runner, '--check').stdout)['written'] is True
 
 
 def slug(text):
@@ -1805,13 +1861,107 @@ def apply_guard(sueno_config, stop_file=None, *, started):
     return before_effect
 
 
-def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None):
+def failure(error):
+    """What a command that failed said last, or what kind of failure it was."""
+    return ((getattr(error, 'stderr', None) or '').strip().splitlines()[-1:] or [type(error).__name__])[0][:200]
+
+
+class UnknownDuplicate(ValueError):
+    """A decision names something that is not a held possible duplicate."""
+
+
+def end_duplicate(answer, index, ended, now):
+    """A held possible duplicate is decided, or its time is over: its item is not pending any more."""
+    answer['duplicates'][str(index)].update(ended=ended, ended_at=now.isoformat())
+    if index not in answer.setdefault('consolidated', []):
+        answer['consolidated'].append(index)
+
+
+def held_duplicates(profile, *, now=None, runner=subprocess.run):
+    """One line for each possible duplicate held in a session's first answer. One that nobody decided
+    on for POSSIBLE_DUPLICATE_HOLD_DAYS ends here, after a new look at the memory: only while a record
+    still resembles it. If none does, it may be the only copy, and if that cannot be known, it may be
+    too: it stays held. One that ended is told until the report that says it is written
+    (`duplicates_told`)."""
+    now, lines = now or now_utc(), []
+    for path, answer in list(saved_answers(profile)):
+        for index, held in sorted(answer.get('duplicates', {}).items()):
+            index = int(index)
+            name = duplicate_name(answer, index, held)
+            if held.get('ended'):
+                if held['ended'] == 'expired' and not held.get('told_at'):
+                    lines.append(name + EXPIRED)
+                continue
+            until = parse_time(held['held_at']) + dt.timedelta(days=POSSIBLE_DUPLICATE_HOLD_DAYS)
+            if now < until:
+                lines.append(f"{name}: held, not written; `consolidate --apply` decides with --write or --drop, "
+                             f'until {until.date().isoformat()}')
+                continue
+            try:
+                effect = route(profile, answer, answer['items'][index], index)
+                if effect['action'] != 'add-text':
+                    raise ValueError(effect.get('reason') or effect['action'])
+                mine = already_written(effect, runner)
+                like = None if mine else possible_duplicate(effect, runner)
+            except DivergentRecord as error:
+                lines.append(f'{name}: held, not written; its time is over, and it stays for the owner: {error}')
+                continue
+            except Exception as error:  # noqa: BLE001 - what is not known never ends a hold
+                lines.append(f'{name}: held, not written; its time is over, and it stays because the memory could not '
+                             f'be checked ({failure(error)})')
+                continue
+            if mine:
+                end_duplicate(answer, index, 'write', now)
+                lines.append(f'{name}: it was written, and only its note was missing')
+            elif like:
+                held['record_uid'] = like
+                end_duplicate(answer, index, 'expired', now)
+                lines.append(duplicate_name(answer, index, held) + EXPIRED)
+            else:
+                lines.append(f'{name}: held, not written; that record does not resemble it any more or is gone, so this '
+                             'may be the only copy. It waits with no limit: `consolidate --apply` writes it, or --drop')
+                continue
+            checkpoint(path, answer)
+    return lines
+
+
+EXPIRED = (f': nobody decided in {POSSIBLE_DUPLICATE_HOLD_DAYS} days, so it is not written; its text stays in the '
+           'answer file')
+
+
+def duplicate_name(answer, index, held):
+    return f"possible duplicate {item_event_id(answer, index)} of {held['record_uid']}"
+
+
+def duplicates_told(profile, report, *, now=None):
+    """The report was written: the expired ones it names are not told again."""
+    for path, answer in list(saved_answers(profile)):
+        told = [held for index, held in answer.get('duplicates', {}).items()
+                if held.get('ended') == 'expired' and not held.get('told_at')
+                and duplicate_name(answer, int(index), held) + EXPIRED in report]
+        if told:
+            for held in told:
+                held['told_at'] = (now or now_utc()).isoformat()
+            checkpoint(path, answer)
+
+
+def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None, decisions=None, now=None):
     """Route every unconsolidated item; with apply (live), perform each and checkpoint it.
     `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
     run there: that effect and the rest are held (marked `halted`), and every effect already
-    performed stays checkpointed, so a later run resumes with exactly one write per item."""
+    performed stays checkpointed, so a later run resumes with exactly one write per item.
+
+    A possible duplicate in the answer to a session's first question is held before its write: the
+    session may hold what was already harvested before it. `decisions` ({'<request>#<item>': 'write'
+    or 'drop'}) says what to do with the ones held; every other item goes on."""
+    now, decisions = now or now_utc(), decisions or {}
     damaged = []
     files = list(saved_answers(profile, damaged))  # one list, validated and then processed
+    held = {item_event_id(answer, int(index)) for _, answer in files
+            for index, one in answer.get('duplicates', {}).items() if not one.get('ended')}
+    unknown = sorted(set(decisions) - held)
+    if unknown:
+        raise UnknownDuplicate(f"no possible duplicate is held as {', '.join(unknown)}; nothing was done")
     effects = [dict(destination=None, action='hold', request_id=path.stem, item=None,
                     reason='the answer file cannot be read; it is left as it is') for path in damaged]
     live = apply and profile['mode'] == 'live'
@@ -1837,20 +1987,59 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
-                if effect['action'] == 'add-text' and not effect['declared']:
-                    try:  # a note for the report; whatever it finds, the item is written as given
-                        uid = possible_duplicate(effect, runner)
-                    except Exception as error:  # noqa: BLE001 - the note is optional
+                decided = decisions.get(item_event_id(answer, index))
+                if effect['action'] == 'add-text' and not effect['declared'] and not decided:
+                    try:
+                        # Written before, and cut before it was noted: acknowledged below, never held.
+                        mine = answer.get('first') and already_written(effect, runner)
+                        uid = None if mine else possible_duplicate(effect, runner)
+                    except DivergentRecord as error:  # the owner reviews it, as when the write finds it
+                        effects.append(dict(effect, action='hold', reason=str(error)))
+                        continue
+                    except Exception as error:  # noqa: BLE001 - only a first answer needs it
                         effect['possible_duplicate_check'] = f'could not run: {error}'
+                        if answer.get('first'):
+                            effect.update(action='hold', reason='the possible duplicate check of a first answer '
+                                                                f'could not run ({failure(error)}); it stays pending')
+                            effects.append(effect)
+                            continue
                     else:
                         if uid:
                             effect.update(possible_duplicate=uid, note=f'possible duplicate of {uid}')
+                            if answer.get('first'):
+                                answer.setdefault('duplicates', {}).setdefault(
+                                    str(index), dict(held_at=now.isoformat()))['record_uid'] = uid
+                                checkpoint(path, answer)
+                                effect.update(action='hold', reason=f'possible duplicate of {uid} in a first answer: '
+                                              f'decide with --write or --drop {effect["event_id"]}')
+                                effects.append(effect)
+                                continue
                 # Last, after the search: STOP or the human's return holds the effect, never written.
                 halted = before_effect(effect) if before_effect else None
                 if halted:
                     effect.update(action='hold', reason=f'halted before the effect: {halted}', halted=True)
                     effects.append(effect)
                     return effects
+                if decided == 'drop':
+                    # Nothing is told as dropped that is in memory: an earlier --write was cut after it.
+                    try:
+                        mine = already_written(effect, runner)
+                    except DivergentRecord as error:
+                        effects.append(dict(effect, action='hold', reason=f'not dropped: {error}'))
+                        continue
+                    except Exception as error:  # noqa: BLE001 - it stays held
+                        effects.append(dict(effect, action='hold', reason='whether it was written before cannot be '
+                                            f'checked ({failure(error)}); it stays pending'))
+                        continue
+                    if mine:
+                        end_duplicate(answer, index, 'write', now)
+                        checkpoint(path, answer)
+                        effects.append(dict(effect, action='hold', reason='not dropped: it was already written'))
+                        continue
+                    end_duplicate(answer, index, 'drop', now)
+                    checkpoint(path, answer)
+                    effects.append(dict(effect, action='drop'))
+                    continue
                 try:
                     perform(effect, runner)
                 except DivergentRecord as e:
@@ -1861,11 +2050,13 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                 except (subprocess.SubprocessError, OSError, ValueError) as e:
                     # Any failure to start or run the writer for one item never stops the others:
                     # that item is reported, and it stays pending.
-                    detail = (getattr(e, 'stderr', None) or '').strip().splitlines()[-1:] or [type(e).__name__]
-                    effect.update(action='hold', reason=f'the write failed ({detail[0][:200]}); it stays pending')
+                    effect.update(action='hold', reason=f'the write failed ({failure(e)}); it stays pending')
                     effects.append(effect)
                     continue
-                answer.setdefault('consolidated', []).append(index)
+                if str(index) in answer.get('duplicates', {}):  # decided, or its duplicate is gone
+                    end_duplicate(answer, index, 'write', now)
+                else:
+                    answer.setdefault('consolidated', []).append(index)
                 checkpoint(path, answer)
                 effect['performed'] = True
             effects.append(effect)
@@ -1909,16 +2100,23 @@ def pool_env(effect):
     return env
 
 
+def ask_writer(effect, runner, *extra):
+    """The writer's answer to this item's one write (memoryctl --once): it decides by the source event
+    and the content of the record's first revision, in its own transaction."""
+    try:
+        return runner(effect['argv'] + list(extra), check=True, capture_output=True, text=True,
+                      env=pool_env(effect))
+    except subprocess.CalledProcessError as e:
+        if 'native record conflict' in f'{e.stderr or ""}{e.stdout or ""}':
+            raise DivergentRecord('a different record carries this item\'s source event '
+                                  f"{effect['event_id']}; nothing was written or acknowledged") from e
+        raise
+
+
 def perform(effect, runner):
     action = effect['action']
     if action == 'add-text':
-        try:  # the writer decides by the source event, in its own transaction (memoryctl --once)
-            done = runner(effect['argv'], check=True, capture_output=True, text=True, env=pool_env(effect))
-        except subprocess.CalledProcessError as e:
-            if 'native record conflict' in f'{e.stderr or ""}{e.stdout or ""}':
-                raise DivergentRecord('a different record carries this item\'s source event '
-                                      f"{effect['event_id']}; nothing was written or acknowledged") from e
-            raise
+        done = ask_writer(effect, runner)
         try:  # the title really stored: this write's, or the acknowledged record's current one
             effect['title'] = json.loads(done.stdout)['title']
         except (AttributeError, TypeError, ValueError, KeyError):
@@ -1978,7 +2176,9 @@ def night_report(result, profile):
             lines.append(f"| {item['title']} | {item['new_turns']} | {item['since'][:16].replace('T', ' ')} | "
                          f"{item['through_at'][:16].replace('T', ' ')} | "
                          f"{'yes (held until idle)' if item['busy_now'] else 'no'} | {item['request_id'][:8]} |")
-        lines.append('')
+        lines += [''] + [f"{item['title']}: the first question of its session. What was said before "
+                         f"{item['since'][:16].replace('T', ' ')} is not asked.\n"
+                         for item in result['requests'] if item.get('first')]
     if result['deferred_by_quota']:
         lines += ['## Deferred by quota', ''] + [f"- {i['title']}" for i in result['deferred_by_quota']] + ['']
     if result['skipped']:
@@ -2072,6 +2272,10 @@ def main(argv=None):
             p.add_argument('--apply', action='store_true')
             p.add_argument('--sueno-config', help="Sueño's sueno.json: its STOP file and the watcher's sources "
                                                   "for the human's return, checked before every effect")
+            p.add_argument('--write', action='append', default=[], metavar='REQUEST#ITEM',
+                           help='write this held possible duplicate (with --apply)')
+            p.add_argument('--drop', action='append', default=[], metavar='REQUEST#ITEM',
+                           help='do not write this held possible duplicate (with --apply)')
             p.add_argument('--stop-file', help="an additional STOP file, checked as well as sueno.json's")
     args = parser.parse_args(argv)
     args.started = started
@@ -2112,6 +2316,11 @@ def command(args, profile):
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))
     elif args.command == 'consolidate':
         before_effect = None
+        decisions = {**dict.fromkeys(args.write, 'write'), **dict.fromkeys(args.drop, 'drop')}
+        if set(args.write) & set(args.drop) or decisions and not (args.apply and profile['mode'] == 'live'):
+            print('session_harvest: --write and --drop need --apply on a live profile, and one item takes one '
+                  'of them', file=sys.stderr)
+            return 2
         if args.apply and profile['mode'] == 'live':
             if not args.sueno_config:
                 print("session_harvest: consolidate --apply on a live profile needs --sueno-config: STOP and "
@@ -2119,7 +2328,12 @@ def command(args, profile):
                 return 2
             before_effect = apply_guard(args.sueno_config, args.stop_file, started=args.started)
         halted = False
-        for effect in consolidate(profile, apply=args.apply, before_effect=before_effect):
+        try:
+            effects = consolidate(profile, apply=args.apply, before_effect=before_effect, decisions=decisions)
+        except UnknownDuplicate as error:
+            print(f'session_harvest: {error}', file=sys.stderr)
+            return 2
+        for effect in effects:
             effect.pop('body', None)
             halted = halted or bool(effect.get('halted'))
             print(json.dumps(effect, ensure_ascii=False))

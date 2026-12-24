@@ -365,11 +365,11 @@ def test_an_entry_of_the_wrong_json_shape_holds_only_its_own_pair(core_profile, 
     assert 'entry.json' in held(plan, 'array') and held(plan, 'dirless')
 
 
-def add_codex_turn(tmp_path, ordinal, at_ms):
-    with closing(sqlite3.connect(tmp_path / 'state' / 'daimon-corecodex' / 'core' / 'core.sqlite')) as con:
+def add_codex_turn(tmp_path, ordinal, at_ms, *, entry='corecodex', conversation='100:2', session='100:2~1'):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
         turn = f't-e{ordinal:010d}'
         con.execute("INSERT INTO docs VALUES ('turn', ?, ?)", (turn, json.dumps(dict(
-            id=turn, session='100:2~1', conversation='100:2', kind=dict(kind='originals'),
+            id=turn, session=session, conversation=conversation, kind=dict(kind='originals'),
             state=dict(state='finished', result=dict(result='completed', parts=[]), at=at_ms)))))
         con.commit()
 
@@ -386,6 +386,97 @@ def test_pending_request_survives_new_turns_until_answered(core_profile, tmp_pat
     follow_up = next(r for r in harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))['requests']
                      if r['title'] == 'CoreCodex')
     assert (follow_up['since_turn'], follow_up['through_turn']) == (8, 10)
+
+
+MOVED_AT = 1796382000000  # 2026-12-04T11:00:00Z, inside the lookback of NOW
+
+
+def started(tmp_path, entry, at_ms, *, session=None):
+    """The turns of an entry's store, started at `at_ms` (or those of one session)."""
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
+        for turn, body in con.execute("SELECT id, body FROM docs WHERE kind='turn'").fetchall():
+            body = json.loads(body)
+            if session in (None, body['session']):
+                con.execute("UPDATE docs SET body=? WHERE kind='turn' AND id=?",
+                            (json.dumps(dict(body, started_at=at_ms)), turn))
+        con.commit()
+
+
+def test_a_moved_topic_is_asked_only_from_its_first_turn_here(core_profile, tmp_path):
+    with closing(sqlite3.connect(tmp_path / 'state' / 'daimon-corecodex' / 'core' / 'core.sqlite')) as con:
+        con.execute("DELETE FROM docs WHERE kind='turn' AND json_extract(body, '$.state.at') < ?", (MOVED_AT,))
+        con.commit()
+    started(tmp_path, 'corecodex', MOVED_AT)
+    plan = harvest.plan(core_profile, now=NOW)
+    asked = next(r for r in plan['requests'] if r['title'] == 'CoreCodex')
+    assert asked['since'] == '2026-12-04T11:00:00+00:00' and asked['first'] is True
+    text = harvest.ingress_item(core_profile, asked['request_id'])['payload']['text']
+    assert 'since 2026-12-04T11:00:00+00:00 is worth' in text
+    assert 'Nothing said before that moment is asked' in text
+    report = (Path(core_profile['state_dir']) / 'nights' / '2026-12-05' / 'report.md').read_text()
+    assert 'CoreCodex: the first question of its session. What was said before 2026-12-04 11:00 is not asked.' in report
+    # Later questions go on from the cursor, and say nothing of a first one.
+    harvest.ingest(core_profile, asked['request_id'], 'nothing new', now=NOW)
+    add_codex_turn(tmp_path, 9, 1796396400000)
+    add_codex_turn(tmp_path, 10, 1796397000000)
+    later = next(r for r in harvest.plan(core_profile, now=NOW + dt.timedelta(days=1))['requests']
+                 if r['title'] == 'CoreCodex')
+    assert later['since'] == asked['through_at'] and 'first' not in later
+
+
+def test_a_busy_topic_never_keeps_the_place_of_a_quiet_one(core_profile, tmp_path):
+    """One question per sleep: never asked first, then the one asked longest ago, answered or not."""
+    core_profile['budget']['max_sessions_per_night'] = 1
+    turn, day, order = 9, NOW, []
+    for answered in (True, False, True, True):
+        [asked] = harvest.plan(core_profile, now=day)['requests']
+        order.append(asked['title'])
+        if answered:
+            harvest.ingest(core_profile, asked['request_id'], 'nothing new', now=day)
+        else:
+            harvest.expire(core_profile, asked['request_id'], now=day)
+        for _ in range(5):  # CoreCodex always has the most new activity
+            add_codex_turn(tmp_path, turn, int(day.timestamp() * 1000) + turn)
+            turn += 1
+        day += dt.timedelta(days=1)
+    # CoreClaude did not answer in time: it is asked again, and only after the other one.
+    assert order == ['CoreCodex', 'CoreClaude', 'CoreCodex', 'CoreClaude']
+
+
+def test_the_order_is_of_the_questions_not_of_their_answers(core_profile, tmp_path):
+    """A is asked on Monday and B on Tuesday; B answers that day and A on Wednesday: A goes next."""
+    core_profile['budget']['max_sessions_per_night'] = 1
+    days = [NOW + dt.timedelta(days=n) for n in range(4)]
+    [a] = harvest.plan(core_profile, now=days[0])['requests']
+    [b] = harvest.plan(core_profile, now=days[1])['requests']
+    assert (a['title'], b['title']) == ('CoreCodex', 'CoreClaude')
+    harvest.ingest(core_profile, b['request_id'], 'nothing new', now=days[1])
+    harvest.ingest(core_profile, a['request_id'], 'nothing new', now=days[2])
+    at = int(days[2].timestamp() * 1000)
+    for n in (21, 22):
+        add_codex_turn(tmp_path, n, at)
+    for n in range(21, 27):  # B has the most new activity
+        add_codex_turn(tmp_path, n, at, entry='coreclaude', conversation='100:1', session='100:1~2')
+    plan = harvest.plan(core_profile, now=days[3])
+    assert [r['title'] for r in plan['requests']] == ['CoreCodex']
+    assert [s['title'] for s in plan['skipped'] if 'budget' in s['reason']] == ['CoreClaude']
+
+
+def test_a_topic_long_in_the_core_keeps_the_lookback(core_profile, tmp_path):
+    started(tmp_path, 'corecodex', 1790000000000)
+    asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')
+    assert harvest.parse_time(asked['since']) == NOW - dt.timedelta(days=7)
+
+
+def test_a_new_session_does_not_ask_again_what_the_earlier_one_answered(core_profile, tmp_path):
+    """CoreClaude continues in session ~2; what ~1 had harvested bounds the first question of ~2."""
+    cursors = Path(core_profile['state_dir']) / 'cursors.json'
+    cursors.parent.mkdir(parents=True, exist_ok=True)
+    harvest.checkpoint(cursors, dict(schema=harvest.CURSOR_SCHEMA, sessions={
+        'core:coreclaude:100:1~1': dict(through_turn=5, through_at='2026-12-04T09:30:00+00:00'),
+        'core:corecodex:100:2~9': dict(through_turn=1, through_at='2026-12-01T09:30:00+00:00')}))
+    asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreClaude')
+    assert asked['session_id'] == 'core:coreclaude:100:1~2' and asked['since'] == '2026-12-04T09:30:00+00:00'
 
 
 def test_explicit_expiry_allows_a_new_request_and_keeps_the_late_answer(core_profile, tmp_path):
