@@ -101,6 +101,7 @@ def stopped_notice(stopped):
 # outbox already knows, so an older pinned observer still projects them; `harvest_notice` words them.
 HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': ('selection', 'timeout'),
                     'unapplied': ('consolidation', 'response_incomplete'),
+                    'edge': ('selection', 'dispatch_unresolved'),
                     'damaged': ('consolidation', 'response_incomplete')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
@@ -108,7 +109,8 @@ HARVEST_CAUSES = {
     'invalid': 'its answer has no valid harvest block',
     'unreadable': 'its record could not be read',
     'in_core': 'its core still holds the question',
-    'refused': 'its admission was refused, which writes STOP: no sleep runs until a being reviews it',
+    'not_admitted': 'its admission was refused',
+    'refused': 'its admission was refused or the engine-flag command failed, which writes STOP: no sleep runs until a being reviews it',
 }
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
@@ -128,8 +130,18 @@ def harvest_notice(harvest):
         return None
     if state == 'unapplied':
         return (f'Harvest answer {request[:8]} was collected ({since}) and is not applied: {count} item(s) left.',
-                'Nothing is written to memory by itself: review it with session_harvest.py consolidate, then run '
-                'it with --apply --sueno-config.')
+                'The night report names each item and why. If sueno.json sets consolidate_in_sleep, each sleep '
+                'tries again. To write or decide by hand: session_harvest.py consolidate, then with --apply '
+                '--sueno-config.')
+    if state == 'edge':
+        until = harvest.get('until')
+        if not SAFE_SINCE.fullmatch(until or ''):
+            return None
+        return (f'A Topic has {count} turn(s) the harvest never asked about, the first of {since}. From {until} '
+                'they leave its reach.',
+                'The night report names the Topic and says why it was not asked. Each sleep asks first the one '
+                'that has waited longest. If it cannot be asked (no open session, too few turns), keep by hand '
+                'what matters from it.')
     if state == 'damaged':
         return (f'The saved harvest answer {request[:8]} cannot be read (file of {since}).',
                 f'It is left as it is and the other answers go on: answers/{request}.json in the harvest state. '

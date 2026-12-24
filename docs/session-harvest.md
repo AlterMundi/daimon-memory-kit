@@ -155,10 +155,10 @@ wrote under its earlier title is that item's write and is acknowledged.
    new core is asked only about what it lived there: what it lived before, part
    of which its session may still hold, is not asked, and the question and the
    night report say so. Arbiter conversations and configured exclusions are
-   never asked. The Topic asked longest ago goes first, whether it answered or
-   not, and one never asked goes before any other; between equals, the one with
-   most new activity. They are capped by `max_sessions_per_night`, so with one
-   question per sleep every Topic gets its turn. An optional account-pool snapshot
+   never asked. The Topic whose oldest unasked turn has waited longest goes first, and between
+   those of the same day the one with most unasked turns
+   ([the one order](sueno.md#who-is-asked-first)). They are capped by
+   `max_sessions_per_night`. An optional account-pool snapshot
    (`quota.status_file`, `remaining_fraction`) defers the whole night when
    below `min_remaining_fraction`. The plan and a human-readable night report
    are written under `state_dir/nights/YYYY-MM-DD/`.
@@ -191,7 +191,8 @@ wrote under its earlier title is that item's write and is acknowledged.
    in `live` mode, it needs `--sueno-config <sueno.json>` (optionally
    `--stop-file`). It checks STOP and the human's return before every effect,
    as [sueno.md](sueno.md) describes; a halt exits 4 and leaves the item for
-   the next run. Each item is performed once:
+   the next run. A sleep with `consolidate_in_sleep` runs this same step by itself,
+   with no command. Each item is performed once:
 
 | Destination | Effect |
 |---|---|

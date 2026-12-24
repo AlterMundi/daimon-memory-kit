@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
+import functools
 import glob
 import hashlib
 import json
@@ -70,6 +72,9 @@ POSSIBLE_DUPLICATE_JACCARD = 0.6   # a pool record sharing this share of content
 POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
 POSSIBLE_DUPLICATE_SEARCH_LIMIT = 10
 POSSIBLE_DUPLICATE_HOLD_DAYS = 7    # a held one nobody decides on is then not written, and told once
+MAX_QUESTIONS_PER_SLEEP = 3         # what a sleep may ask at most, one per Topic
+EDGE_NOTICE_DAYS = 7                # a Topic is told this long before its unasked turns leave the lookback
+WRITER_SECONDS = 120                # a writer that hangs holds its one item, never the sleep
 MAX_ITEMS = 24
 MAX_ITEM_CHARS = 2000
 CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')  # removed when an answer is accepted
@@ -768,48 +773,189 @@ def first_since(session, cursors, lookback):
     return max(filter(None, limits), key=parse_time)
 
 
-def last_asked(cursors):
-    """{conversation: when it was last asked}, answered or not, across its sessions. The question counts,
-    not its answer, which can come days later; only a state from before `last_asked_at` was kept has no
-    more than the answer's moment."""
-    found = {}
+def lookback_days(profile):
+    return float(profile['budget'].get('initial_lookback_days', 7))
+
+
+def edge_notice(profile):
+    """How long before its turns leave the lookback a Topic is told (half the lookback, if that is less)."""
+    return dt.timedelta(days=min(EDGE_NOTICE_DAYS, lookback_days(profile) / 2))
+
+
+def reach(profile, state, conversation, now):
+    """The start of what a conversation can still be asked about in a session with no cursor:
+    `initial_lookback_days` ago, but never past what a sleep has told (`edges_told`). However long no
+    sleep ran, or the conversation was held, no turn leaves before it was told. A conversation no sleep
+    has looked at yet has the plain lookback: its older history is not asked."""
+    start = now - dt.timedelta(days=lookback_days(profile))
+    told = state.get('edges', {}).get(conversation, {}).get('told')
+    return min(start, parse_time(told)) if told else start
+
+
+def questions(cursors, *, given=False):
+    """{conversation: (the last moment its questions covered, when its last question without an answer
+    was asked, or None)}, across its sessions. `given`: only the questions that reached their core; one a
+    sleep planned and could not admit asked nobody anything."""
+    covered, asked = {}, {}
     for key, entry in cursors.items():
-        records = entry.get('expired_requests', []) + [entry.get('pending_request') or {}]
-        times = [entry.get('last_asked_at') or entry.get('last_answered_at')]
-        times += [r.get('planned_at') or r.get('expired_at') for r in records]
-        for at in map(parse_time, filter(None, times)):
-            conversation = core_conversation_of(key)
-            found[conversation] = max(at, found.get(conversation, at))
+        records = [r for r in [entry.get('pending_request')] + entry.get('expired_requests', [])
+                   if r and not (given and r.get('wake') and not r.get('admitted_at'))]
+        conversation = core_conversation_of(key) or next(filter(None, (r.get('destination') for r in records)), None)
+        for at in [entry.get('through_at')] + [r.get('through_at') for r in records]:
+            if at:
+                covered.setdefault(conversation, []).append(parse_time(at))
+        for at in [r.get('planned_at') or r.get('expired_at') for r in records]:
+            if at:
+                asked.setdefault(conversation, []).append(parse_time(at))
+    return {c: (max(times), max(asked.get(c, []), default=None)) for c, times in covered.items()}
+
+
+def standing(profile, state, sessions, now):
+    """{conversation: how it stands with what it has not been asked}, for every conversation read:
+    `unasked`, when each turn that no question covered was finished, oldest first; `leaves`, when the
+    oldest of them leaves the lookback (None when its open session has a cursor: then nothing is left
+    out); and why it cannot be asked, when that is its own.
+
+    `since` and `fresh` are the order (`plan`): since when it waits, and how many unasked turns the
+    session that would answer holds. A turn waits since it was finished, or, when a question was planned
+    for it and got no answer, since that question, also when its core refused it.
+
+    What goes wrong with one conversation is its own: it is left with a `fault` and the others go on."""
+    cursors, asked, given = state['sessions'], questions(state['sessions']), questions(state['sessions'], given=True)
+    pending = outstanding(cursors, [])[0]
+    minimum = int(profile['budget'].get('min_completed_turns', 2))
+    found = {}
+
+    def stand(conversation, own):
+        answering = next((s for s in own if not s['inactive_reason']), None)
+        cursor = cursors.get(answering['id'], {}) if answering else {}
+        limited, start = 'through_turn' not in cursor, reach(profile, state, conversation, now)
+        covered, last_question = asked.get(conversation, (None, None))
+        times = sorted(at for s in own for at in (parse_time(t[1]) for t in s['turns']) if not limited or at >= start)
+        unasked = [at for at in times if conversation not in given or at > given[conversation][0]]
+        delta = [t for t in (answering or {}).get('turns', []) if t[0] > cursor.get('through_turn', 0)
+                 and (not limited or parse_time(t[1]) >= start)]
+        again = last_question and any(parse_time(at) <= covered for _, at in delta)
+        waits = [at for at in times if covered is None or at > covered][:1] + ([last_question] if again else [])
+        # Turns whose question never reached its core still wait, also when no session holds them any more.
+        waits = waits or unasked[:1] or [parse_time(at) for _, at in delta[:1]]
+        return dict(
+            title=own[0]['title'], start=start, delta=delta, unasked=unasked, pending=conversation in pending,
+            fresh=sum(covered is None or parse_time(at) > covered for _, at in delta),
+            since=min(waits, default=None),
+            leaves=unasked[0] + dt.timedelta(days=lookback_days(profile)) if unasked and limited else None,
+            reason='no session can answer' if answering is None else
+                   f'only {len(delta)} new turn(s); it waits for more' if len(delta) < minimum else None)
+    for conversation in dict.fromkeys(s['conversation'] for s in sessions):
+        own = [s for s in sessions if s['conversation'] == conversation]
+        try:
+            found[conversation] = stand(conversation, own)
+        except Exception as error:  # noqa: BLE001 - told by `plan` and by the sleep's report
+            found[conversation] = dict(title=own[0]['title'], fault=f'{type(error).__name__}: {error}')
     return found
 
 
-def plan(profile, *, now=None, wake=None, coverage=None):
-    """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
-    plan made for a sleep records the wake that created each request (`wake`, `wakes`).
-    `coverage` is the caller's one line on which Topics have an automatic path; it is reported."""
-    now = now or now_utc()
-    if profile['mode'] == 'live':
-        settle_accepted(profile)  # an accepted answer is never waited for again
-    _, cursor_path, _, nights = state_paths(profile)
-    cursors = load_cursors(cursor_path)['sessions']
-    budget = profile['budget']
-    max_sessions = int(budget.get('max_sessions_per_night', 6))
-    min_turns = int(budget.get('min_completed_turns', 2))
-    # A session with no cursor yet is asked only about recent work, never its whole history.
-    lookback = now - dt.timedelta(days=float(budget.get('initial_lookback_days', 7)))
-    quota = quota_state(profile)
-    candidates, skipped = [], []
+def history(profile, state, sessions, conversation, start):
+    """(how many turns, before when) of a conversation were lived before anything the harvest asked about
+    or can ask: before its first question, or before its lookback when it has none. None when it had
+    questions and no record keeps where they started."""
+    asked = [r for key, entry in state['sessions'].items() if core_conversation_of(key) == conversation
+             for r in [entry.get('pending_request')] + entry.get('expired_requests', []) if r]
+    asked += [a for _, a in saved_answers(profile)
+              if (a.get('destination') or core_conversation_of(a.get('session_id'))) == conversation]
+    since = [parse_time(at) for at in (r.get('since') or (planned_range(profile, r['request_id']) or {}).get('since')
+                                       for r in asked) if at]
+    if asked and not since:
+        return None
+    before = min(since, default=start)
+    return sum(parse_time(at) < before for s in sessions if s['conversation'] == conversation
+               for _, at in s['turns']), before
+
+
+def mark_edges(profile, now):
+    """Look at every Topic again at the end of a sleep, and keep on each what will leave its lookback
+    within the notice (`open_notices` tells it). Returns `standing`, for the report, without the Topics
+    whose own records could not be read: nothing of those is taken as told. The first time, a Topic also
+    has its `history`, until `history_told`."""
+    sessions, _, _ = read_sessions(profile)
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    found = standing(profile, state, sessions, now)
+    for conversation, topic in found.items():
+        if topic.get('fault'):
+            continue
+        edge = state.setdefault('edges', {}).setdefault(conversation, {})
+        if not edge.get('history_told'):
+            try:
+                topic['history'] = history(profile, state, sessions, conversation, topic['start'])
+            except Exception as error:  # noqa: BLE001 - only this Topic is not said, and stays unsaid
+                topic['fault'] = f'{type(error).__name__}: {error}'
+        topic['near'] = topic['leaves'] is not None and topic['leaves'] < now + edge_notice(profile)
+        edge.pop('leaving', None)
+        if topic['near']:
+            topic['leaves'] = max(topic['leaves'], now)  # past it, when nobody slept: this word lets it go
+            edge['leaving'] = dict(since=topic['unasked'][0].isoformat(), until=topic['leaves'].isoformat(),
+                                   count=len(topic['unasked']))
+    checkpoint(cursor_path, state)
+    return found
+
+
+def history_told(profile, conversations, now):
+    """The report was written: what it says of the time before these conversations' first sleep is said once."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    for conversation in conversations:
+        state.setdefault('edges', {}).setdefault(conversation, {}).setdefault('history_told', now.isoformat())
+    checkpoint(cursor_path, state)
+
+
+def edges_told(profile, conversations, now):
+    """The report and the alerts of a sleep were written: what leaves the lookback of these
+    conversations before the next notice was told, so it may leave (`reach`)."""
+    cursor_path = state_paths(profile)[1]
+    state = load_cursors(cursor_path)
+    until = now + edge_notice(profile) - dt.timedelta(days=lookback_days(profile))
+    for conversation in conversations:
+        state.setdefault('edges', {}).setdefault(conversation, {})['told'] = until.isoformat()
+    checkpoint(cursor_path, state)
+
+
+def read_sessions(profile):
+    """(sessions, the pairs that are held, notes) of every pair the profile names."""
+    sessions, held, notes = [], [], []
     decisions = eligibility(profile)
-    sessions, notes = [], []
     for source, spec, name in named_entries(profile):
         if decisions[name]:
-            skipped.append(dict(session_id=None, title=entry_title(spec), source=name,
-                                reason=f'held: {decisions[name]}'))
+            held.append(dict(session_id=None, title=entry_title(spec), source=name,
+                             reason=f'held: {decisions[name]}'))
         else:
             try:
                 sessions += core_entry_sessions(source, spec, name, notes)
             except Exception as error:  # noqa: BLE001 - one entry's sessions never stop the night
                 notes.append(f'{name}: unreadable ({type(error).__name__}: {error}); skipped')
+    return sessions, held, notes
+
+
+def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
+    """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
+    plan made for a sleep records the wake that created each request (`wake`, `wakes`).
+    `coverage` is the caller's one line on which Topics have an automatic path; it is reported.
+    `limit` is how many places the caller has left, when that is less than the profile's budget."""
+    now = now or now_utc()
+    if profile['mode'] == 'live':
+        settle_accepted(profile)  # an accepted answer is never waited for again
+    _, cursor_path, _, nights = state_paths(profile)
+    before = load_cursors(cursor_path)
+    cursors = before['sessions']
+    budget = profile['budget']
+    max_sessions = int(budget.get('max_sessions_per_night', 6))
+    if limit is not None:
+        max_sessions = min(max_sessions, limit)
+    min_turns = int(budget.get('min_completed_turns', 2))
+    quota = quota_state(profile)
+    candidates = []
+    sessions, skipped, notes = read_sessions(profile)
+    topics = standing(profile, before, sessions, now)
     sources = {}
     for session in sessions:
         summary = sources.setdefault(session['source'], dict(sessions=0, completed_turns=0))
@@ -817,11 +963,18 @@ def plan(profile, *, now=None, wake=None, coverage=None):
         summary['completed_turns'] += len(session['turns'])
     waiting, unmapped = outstanding(cursors, notes)
     for session in sessions:
+        fault = topics[session['conversation']].get('fault')
+        if fault:
+            skipped.append(dict(session_id=session['id'], title=session['title'], source=session['source'],
+                                reason=f'what it has not been asked could not be read ({fault})'))
+            continue
         session['destination'] = session['conversation']
         session['blocked'] = session['inactive_reason']
         cursor = cursors.get(str(session['id']), {})
         since_turn = cursor.get('through_turn', 0)
         delta = [t for t in session['turns'] if t[0] > since_turn]
+        # A session with no cursor yet is asked only about recent work, never its whole history.
+        lookback = topics[session['conversation']]['start']
         if 'through_turn' not in cursor:
             delta = [t for t in delta if parse_time(t[1]) >= lookback]
         record = dict(session_id=session['id'], title=session['title'], source=session['source'])
@@ -861,12 +1014,14 @@ def plan(profile, *, now=None, wake=None, coverage=None):
             **(dict(first=True) if first else {}),
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
-    # The one asked longest ago goes first, and one never asked before any other, so a busy Topic
-    # never keeps the place of a quiet one; between equals, most new activity first. The per-night
-    # cap bounds model use and quota.
-    asked = last_asked(cursors)
-    never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
-    candidates.sort(key=lambda c: (asked.get(c['destination'], never), -c['new_turns'], isinstance(c['session_id'], str), c['session_id']))
+    # The one order: the Topic whose oldest unasked turn has waited longest, in whole days, which is the
+    # one nearest to the edge of its lookback; between those of one day, most unasked turns first. A turn
+    # already asked about waits since that question (`standing`), so neither a busy Topic nor one that
+    # never answers keeps the place of a quiet one. The cap bounds model use and quota.
+    def order(candidate):
+        topic = topics[candidate['destination']]
+        return -(now - topic['since']).days, -topic['fresh'], candidate['session_id']
+    candidates.sort(key=order)
     selected = candidates[:max_sessions]
     for extra in candidates[max_sessions:]:
         skipped.append(dict(session_id=extra['session_id'], title=extra['title'], source=extra['source'],
@@ -1067,8 +1222,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
                   source_instance=body_label(owner, harness),
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
                   consolidated=[])
-    if pending.get('planned_at'):
-        record['asked_at'] = pending['planned_at']
+    if pending.get('since'):  # with `through_at`, the days the answer is about
+        record['since'] = pending['since']
     if pending.get('first'):
         record['first'] = True
     if updates is not None:
@@ -1110,9 +1265,6 @@ def advance_cursor(entry, answer):
     if answer['through_turn'] > entry.get('through_turn', -1):
         entry.update(through_turn=answer['through_turn'], through_at=answer['through_at'])
     entry.update(last_request=request, last_answered_at=answer['answered_at'])
-    asked = [at for at in (entry.get('last_asked_at'), answer.get('asked_at')) if at]
-    if asked:
-        entry['last_asked_at'] = max(asked, key=parse_time)
     if entry.get('pending_request', {}).get('request_id') == request:
         entry.pop('pending_request')
     # The matching expired record is resolved too (older states could hold both under one ID).
@@ -1212,7 +1364,7 @@ def mark_admitted(profile, request, now=None):
     state = load_cursors(cursor_path)
     pending = find_request(state, request)[2]
     pending.setdefault('admitted_at', (now or now_utc()).isoformat())
-    if pending.get('held', {}).get('stopped'):
+    if pending.get('held', {}).get('stopped') or pending.get('held', {}).get('refused'):
         pending.pop('held')  # that refusal is over
     checkpoint(cursor_path, state)
 
@@ -1257,11 +1409,16 @@ def open_notices(profile):
       again or answers, in whichever session, or the profile no longer names it; and any expired
       request, whoever expired it, for as long as it keeps its conversation from being asked;
     - unapplied: an accepted answer with items `consolidate --apply` has not written;
+    - edge: a conversation with turns nobody asked about that will soon leave its lookback, as the last
+      sleep found it (`mark_edges`), until a question covers them or the profile no longer names it;
     - damaged: an answer file that cannot be read (one not named by a request ID is only in the
       sleep's report: its name is not repeated)."""
+    def stamp(at):
+        return parse_time(at).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
     def notice(state, request, since, count, cause=None):
         return dict(state=state, request=request, count=count, **({'cause': cause} if cause else {}),
-                    since=parse_time(since).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+                    since=stamp(since))
 
     def asked(record):  # the oldest records kept no planning time
         return record.get('planned_at') or record['through_at']
@@ -1272,7 +1429,8 @@ def open_notices(profile):
 
     def latest_answer(conversation, at):
         answered[conversation] = max(parse_time(at), answered.get(conversation, parse_time(at)))
-    for key, entry in load_cursors(state_paths(profile)[1])['sessions'].items():
+    cursors = load_cursors(state_paths(profile)[1])
+    for key, entry in cursors['sessions'].items():
         if entry.get('last_answered_at'):
             latest_answer(core_conversation_of(key), entry['last_answered_at'])
         for old in entry.get('expired_requests', []):
@@ -1282,7 +1440,10 @@ def open_notices(profile):
             waiting.add(pending.get('destination') or core_conversation_of(key))
             unanswered, held = pending.get('unanswered'), pending.get('held')
             if unanswered or held:
-                cause = unanswered['cause'] if unanswered else 'refused' if held.get('stopped') else 'held'
+                cause = unanswered['cause'] if unanswered else 'refused' if (
+                    held.get('stopped') or held.get('refused')) else 'held'
+                if cause == 'refused' and not (held or {}).get('stopped'):
+                    cause = 'not_admitted'
                 found.append(notice('waiting', pending['request_id'], asked(pending),
                                     len((unanswered or {}).get('wakes', [])), cause))
     for answer in answers:
@@ -1295,17 +1456,28 @@ def open_notices(profile):
         for old in olds if conversation in named else []:
             if old.get('blocks') or lost and old is latest:
                 unanswered = old.get('unanswered', {})
+                cause = old.get('blocks') or unanswered['cause']
                 found.append(notice('expired', old['request_id'], asked(old), len(unanswered.get('wakes', [])),
-                                    old.get('blocks') or unanswered['cause']))
+                                    'not_admitted' if cause == 'refused' else cause))
     for answer in answers:
         left = len(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
         if left:
             found.append(notice('unapplied', answer['request_id'], answer['answered_at'], left))
+    covered = questions(cursors['sessions'], given=True)
+    for conversation, edge in cursors.get('edges', {}).items():
+        leaving = edge.get('leaving')
+        if leaving and conversation in named and not (
+                conversation in covered and covered[conversation][0] >= parse_time(leaving['since'])):
+            about = str(uuid.uuid5(NAMESPACE, f"edge:{profile['being']}:{conversation}"))  # it has no request yet
+            found.append(dict(notice('edge', about, leaving['since'], leaving['count']), until=stamp(leaving['until'])))
     for path in damaged:
         if REQUEST_ID.fullmatch(path.stem):
             changed = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
             found.append(notice('damaged', path.stem, changed, 0))
     return found
+
+
+NOT_TOLD = 'could not be told'
 
 
 def tell(profile, worker_profile):
@@ -1326,7 +1498,7 @@ def tell(profile, worker_profile):
         tell_harvest(Alerts(Inbox(inbox, binding)), str(Path(profile['state_dir']).resolve()), notices)
         return f'{len(notices)} open'
     except Exception as error:  # noqa: BLE001 - said, and the work it speaks of goes on
-        return f'could not be told ({type(error).__name__}: {error})'
+        return f'{NOT_TOLD} ({type(error).__name__}: {error})'
 
 
 def expire(profile, request, *, now=None, by=None):
@@ -1407,15 +1579,16 @@ def ineligibility(profile, key, destination, view=None):
     return view[name] if view and name in view else decide(specs[0], profile['being'])
 
 
-def hold_pending(profile, key, request, reason, now=None, *, refused_in=None):
+def hold_pending(profile, key, request, reason, now=None, *, refused_in=None, stopped=False):
     """Keep the request pending and record why it was not admitted or accepted (`refused_in`: the
-    sleep whose admission was refused, which also wrote STOP)."""
+    sleep whose admission was refused; `stopped`: it also wrote STOP)."""
     cursor_path = state_paths(profile)[1]
     state = load_cursors(cursor_path)
     found = find_request(state, request)
     if found is None:
         return
-    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(), **(dict(stopped=True) if refused_in else {}))
+    found[2]['held'] = dict(reason=reason, at=(now or now_utc()).isoformat(),
+                            **(dict(refused=True) if refused_in else {}), **(dict(stopped=True) if stopped else {}))
     if refused_in and refused_in not in found[2].setdefault('refused_in', []):
         found[2]['refused_in'].append(refused_in)
     checkpoint(cursor_path, state)
@@ -1791,7 +1964,7 @@ def possible_duplicate(effect, runner):
         return None
     done = runner(effect['command'] + ['search', f"--query={' '.join(terms)}", f"--shelf={effect['shelf']}",
                                        f'--limit={POSSIBLE_DUPLICATE_SEARCH_LIMIT}'],
-                  check=True, capture_output=True, text=True, env=pool_env(effect))
+                  check=True, capture_output=True, text=True, env=pool_env(effect), timeout=WRITER_SECONDS)
     rows = json.loads(done.stdout)
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
@@ -1813,13 +1986,15 @@ def possible_duplicate(effect, runner):
 
 
 def already_written(effect, runner):
-    """Whether the pool holds this item as this item wrote it: asked of the writer, which compares the
-    source event and the first revision's content exactly as the write does (memoryctl --once --check),
-    and writes nothing. The identifier alone never stands for the content: a record that carries it with
-    something else raises DivergentRecord, and a pool that cannot be read raises too."""
+    """The receipt of this item as this item wrote it, or None when the pool does not hold it: asked of the
+    writer, which compares the source event and the first revision's content exactly as the write does
+    (memoryctl --once --check), and writes nothing. The identifier alone never stands for the content: a
+    record that carries it with something else raises DivergentRecord, and a pool that cannot be read
+    raises too."""
     if not Path(absolute_path(effect['database'], 'state answer pool.database')).exists():
-        return False  # the first write makes the pool
-    return json.loads(ask_writer(effect, runner, '--check').stdout)['written'] is True
+        return None  # the first write makes the pool
+    receipt = json.loads(ask_writer(effect, runner, '--check').stdout)
+    return receipt if receipt['written'] is True else None
 
 
 def slug(text):
@@ -1866,8 +2041,31 @@ def failure(error):
     return ((getattr(error, 'stderr', None) or '').strip().splitlines()[-1:] or [type(error).__name__])[0][:200]
 
 
+def one_at_a_time(step):
+    """A step that writes answer files runs alone on its harvest state: a sleep and a person's
+    `consolidate --apply` wait for each other, and the second one starts from what the first left. A
+    process that dies frees it."""
+    @functools.wraps(step)
+    def alone(profile, *args, **kw):
+        with open(state_paths(profile)[0] / 'answers.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return step(profile, *args, **kw)
+    return alone
+
+
 class UnknownDuplicate(ValueError):
     """A decision names something that is not a held possible duplicate."""
+
+
+def note_applied(answer, index, effect, now, receipt=None):
+    """What was done with an item, kept on its answer: the night report says it from here, whoever
+    applied it, also when the process that did was cut before its report (`learned`)."""
+    uid = (receipt or effect).get('record_uid')
+    title = (receipt or effect).get('title') or answer['items'][index].get('title')
+    answer.setdefault('applied', {})[str(index)] = dict(
+        at=now.isoformat(), action=effect['action'], title=title,
+        **(dict(record_uid=uid) if uid else {}),
+        **(dict(held_from_dmk=effect['held_from_dmk']) if effect.get('held_from_dmk') else {}))
 
 
 def end_duplicate(answer, index, ended, now):
@@ -1877,6 +2075,7 @@ def end_duplicate(answer, index, ended, now):
         answer['consolidated'].append(index)
 
 
+@one_at_a_time
 def held_duplicates(profile, *, now=None, runner=subprocess.run):
     """One line for each possible duplicate held in a session's first answer. One that nobody decided
     on for POSSIBLE_DUPLICATE_HOLD_DAYS ends here, after a new look at the memory: only while a record
@@ -1911,6 +2110,7 @@ def held_duplicates(profile, *, now=None, runner=subprocess.run):
                              f'be checked ({failure(error)})')
                 continue
             if mine:
+                note_applied(answer, index, effect, now, mine)
                 end_duplicate(answer, index, 'write', now)
                 lines.append(f'{name}: it was written, and only its note was missing')
             elif like:
@@ -1933,6 +2133,7 @@ def duplicate_name(answer, index, held):
     return f"possible duplicate {item_event_id(answer, index)} of {held['record_uid']}"
 
 
+@one_at_a_time
 def duplicates_told(profile, report, *, now=None):
     """The report was written: the expired ones it names are not told again."""
     for path, answer in list(saved_answers(profile)):
@@ -1945,7 +2146,85 @@ def duplicates_told(profile, report, *, now=None):
             checkpoint(path, answer)
 
 
-def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None, decisions=None, now=None):
+def topic_names(profile):
+    return {spec['conversation']: entry_title(spec) for _, spec, _ in named_entries(profile)}
+
+
+def about(profile, answer, names):
+    """The Topic of an answer and the days it is about, for the report."""
+    conversation = answer.get('destination') or core_conversation_of(answer.get('session_id'))
+    since = answer.get('since') or (planned_range(profile, answer['request_id']) or {}).get('since')
+    start, end = (at[:16].replace('T', ' ') + ' UTC' if at else 'an unknown moment'
+                  for at in (since, answer.get('through_at')))
+    return f"{names.get(conversation, conversation)}, between {start} and {end}"
+
+
+def learned(profile):
+    """What was applied and no report has said yet: [(what it is about, the item's line)], by answer."""
+    names, found = topic_names(profile), []
+    for _, answer in saved_answers(profile):
+        untold = sorted((int(i), done) for i, done in answer.get('applied', {}).items() if not done.get('told_at'))
+        if untold:
+            body = answer.get('source_instance') or 'a body its answer does not name'
+            try:
+                found.append((f'learned in {about(profile, answer, names)}, by {body}:',
+                              [learned_line(answer, index, done) for index, done in untold]))
+            except Exception as error:  # noqa: BLE001 - said, and the other answers go on
+                found.append((f"learned from request {answer['request_id']}, and it cannot be said what "
+                              f'({type(error).__name__}: {error})', []))
+    return found
+
+
+APPLIED = {'project-note': "kept in the Topic's project notes, not in memory",
+           'append-log': 'added to its experiment log',
+           'skill-proposal': 'a skill proposal, for review', 'context-proposal': 'a context proposal, for review'}
+
+
+def learned_line(answer, index, done):
+    where = f"record {done.get('record_uid') or 'unknown'}" if done['action'] == 'add-text' else (
+        APPLIED.get(done['action'], done['action']) + (f" ({done['held_from_dmk']})" if done.get('held_from_dmk') else ''))
+    return f"\"{one_line(done.get('title') or 'untitled')}\": {where} [{item_event_id(answer, index)}]"
+
+
+@one_at_a_time
+def learned_told(profile, report, *, now=None):
+    """The report was written: what it says was learned is not said again."""
+    for path, answer in list(saved_answers(profile)):
+        try:
+            told = [done for index, done in answer.get('applied', {}).items()
+                    if not done.get('told_at') and learned_line(answer, int(index), done) in report]
+        except Exception:  # noqa: BLE001 - `learned` could not say it either, and named it
+            continue
+        if told:
+            for done in told:
+                done['told_at'] = (now or now_utc()).isoformat()
+            checkpoint(path, answer)
+
+
+def not_applied(profile, reasons, otherwise):
+    """[(item, line)] for each item that is still not applied, with why: `reasons` ({'<request>#<item>': why})
+    of the run that tried, or `otherwise`."""
+    names, lines = topic_names(profile), []
+    for _, answer in saved_answers(profile):
+        for index in sorted(set(range(len(answer['items']))) - set(answer.get('consolidated', []))):
+            event = item_event_id(answer, index)
+            why = reasons.get(event, otherwise)
+            try:
+                title = one_line(answer['items'][index].get('title') or 'untitled')
+                line = f'not applied: "{title}" [{event}], from {about(profile, answer, names)}: {why}'
+            except Exception as error:  # noqa: BLE001 - named by its key, and the others go on
+                line = f'not applied: [{event}], which cannot be read ({type(error).__name__}: {error}): {why}'
+            lines.append((event, line))
+    return lines
+
+
+def consolidate(profile, *, apply=False, **how):
+    """`route_answers`; one that applies runs alone on its harvest state."""
+    return (one_at_a_time(route_answers) if apply else route_answers)(profile, apply=apply, **how)
+
+
+def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=None, decisions=None, now=None,
+                  in_sleep=False):
     """Route every unconsolidated item; with apply (live), perform each and checkpoint it.
     `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
     run there: that effect and the rest are held (marked `halted`), and every effect already
@@ -1953,7 +2232,10 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
 
     A possible duplicate in the answer to a session's first question is held before its write: the
     session may hold what was already harvested before it. `decisions` ({'<request>#<item>': 'write'
-    or 'drop'}) says what to do with the ones held; every other item goes on."""
+    or 'drop'}) says what to do with the ones held; every other item goes on.
+
+    `in_sleep`: nobody is there to correct a kept pool that is not absolute, which stops the command, so
+    only the items of that answer are held (`route`) and the other Topics' go on."""
     now, decisions = now or now_utc(), decisions or {}
     damaged = []
     files = list(saved_answers(profile, damaged))  # one list, validated and then processed
@@ -1968,7 +2250,7 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
     view = None
     for _, answer in files:  # before any effect, one file at a time: a kept pool that is not absolute stops the run
         pool = answer.get('pool') or {}
-        if pool.get('database') is not None:
+        if pool.get('database') is not None and not in_sleep:
             absolute_path(pool['database'], 'state answer pool.database')
     for path, answer in files:
         done = set(answer.get('consolidated', []))
@@ -2032,6 +2314,7 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                                             f'checked ({failure(error)}); it stays pending'))
                         continue
                     if mine:
+                        note_applied(answer, index, effect, now, mine)
                         end_duplicate(answer, index, 'write', now)
                         checkpoint(path, answer)
                         effects.append(dict(effect, action='hold', reason='not dropped: it was already written'))
@@ -2053,6 +2336,7 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                     effect.update(action='hold', reason=f'the write failed ({failure(e)}); it stays pending')
                     effects.append(effect)
                     continue
+                note_applied(answer, index, effect, now)
                 if str(index) in answer.get('duplicates', {}):  # decided, or its duplicate is gone
                     end_duplicate(answer, index, 'write', now)
                 else:
@@ -2105,7 +2389,7 @@ def ask_writer(effect, runner, *extra):
     and the content of the record's first revision, in its own transaction."""
     try:
         return runner(effect['argv'] + list(extra), check=True, capture_output=True, text=True,
-                      env=pool_env(effect))
+                      env=pool_env(effect), timeout=WRITER_SECONDS)
     except subprocess.CalledProcessError as e:
         if 'native record conflict' in f'{e.stderr or ""}{e.stdout or ""}':
             raise DivergentRecord('a different record carries this item\'s source event '
@@ -2117,8 +2401,10 @@ def perform(effect, runner):
     action = effect['action']
     if action == 'add-text':
         done = ask_writer(effect, runner)
-        try:  # the title really stored: this write's, or the acknowledged record's current one
-            effect['title'] = json.loads(done.stdout)['title']
+        try:  # the record and the title really stored: this write's, or the acknowledged record's current one
+            receipt = json.loads(done.stdout)
+            effect['title'] = receipt['title']
+            effect['record_uid'] = receipt['record_uid']
         except (AttributeError, TypeError, ValueError, KeyError):
             pass
     elif action in {'skill-proposal', 'context-proposal'}:

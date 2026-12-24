@@ -995,13 +995,26 @@ def test_running_the_night_twice_counts_one_sleep(nights):
     assert s.report().count(f"## Sleep {wake['id']}") == 1
 
 
-def test_a_refused_admission_tells_that_stop_holds_every_sleep(nights):
+def test_a_refused_admission_holds_its_topic_and_stops_nobody(nights):
     s = nights
     s.control(engine='old')
     s.night()
-    assert s.stop.exists()
+    assert not s.stop.exists() and s.current_wake()['state'] == 'done' and s.journal() == []
     [(summary, _)] = s.told()['waiting']
-    assert 'admission was refused' in summary and 'STOP' in summary
+    assert 'its admission was refused.' in summary and 'STOP' not in summary
+
+
+def test_an_engine_flag_that_answers_for_nobody_still_writes_stop(nights):
+    """Not about a Topic: the command that says who owns them does not work."""
+    s = nights
+    flag = Path(json.loads(Path(s.cfg).read_text())['flag_cli'])
+    for broken in (lambda: flag.write_text('#!/bin/sh\nexit 1\n'), flag.unlink):
+        broken()
+        s.night()
+        assert s.stop.exists() and s.current_wake()['state'] == 'stopped'
+        [(summary, _)] = s.told()['waiting']
+        assert 'admission was refused' in summary and 'STOP' in summary
+        s.stop.unlink()
 
 
 @pytest.mark.parametrize('arrives', ['stop', 'human'])
@@ -1070,11 +1083,12 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
                 count=10 ** 6, cause='held')
     for state in HARVEST_PROBLEMS:
         for cause in HARVEST_CAUSES if state in ('waiting', 'expired') else [None]:
-            summary, action = harvest_notice(dict(good, state=state, cause=cause))
+            summary, action = harvest_notice(dict(good, state=state, cause=cause, until='2026-12-27T00:00:00Z'))
             assert len(summary) <= 280 and len(action) <= 500, (state, cause, len(summary))
     assert {code for _, code in HARVEST_PROBLEMS.values()} <= ALERTS_PROBLEM_CODES
     for bad in (dict(state='other'), dict(request='a title'), dict(since='yesterday'), dict(count='3'),
-                dict(cause='any text'), dict(request=None)):
+                dict(cause='any text'), dict(request=None), dict(state='edge', cause=None),
+                dict(state='edge', cause=None, until='a title')):
         assert harvest_notice(dict(good, **bad)) is None
 
 
@@ -1386,7 +1400,6 @@ def test_a_question_whose_admission_was_refused_gets_its_full_wait_once_it_reach
     s.control(engine='old')
     s.night()
     [rid] = s.pending()
-    s.stop.unlink()
     s.control()
     assert s.night() == {rid} and len(s.journal()) == 1
     assert 'unanswered' not in s.pending()[rid][1] and s.told() == {}  # asked tonight, for the first time
@@ -1403,10 +1416,8 @@ def test_an_admission_refused_every_time_still_leaves_its_place(nights):
     s.control(engine='old')
     s.night()
     [rid] = s.pending()
-    s.stop.unlink()
     s.night()
-    assert rid in s.pending() and s.stop.exists()
-    s.stop.unlink()
+    assert rid in s.pending()
     s.control()
     [other] = s.night()
     assert rid not in s.pending() and s.destination(other) != s.destination(rid)

@@ -7,6 +7,7 @@
  "outbox": "/home/USER/.local/state/dmk-sueno/outbox",
  "carry_hours": 6,
  "max_requests_per_sleep": 1,
+ "consolidate_in_sleep": false,
  "flag_timeout_seconds": 30,
  "expire_after_sleeps": 2,
  "alerts_worker_profile": "/home/USER/.config/daimon-memory-kit/capture-worker.json",
