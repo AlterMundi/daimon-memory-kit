@@ -769,11 +769,14 @@ def first_since(session, cursors, lookback):
 
 
 def last_asked(cursors):
-    """{conversation: when it was last asked}, answered or not, across its sessions."""
+    """{conversation: when it was last asked}, answered or not, across its sessions. The question counts,
+    not its answer, which can come days later; only a state from before `last_asked_at` was kept has no
+    more than the answer's moment."""
     found = {}
     for key, entry in cursors.items():
         records = entry.get('expired_requests', []) + [entry.get('pending_request') or {}]
-        times = [entry.get('last_answered_at')] + [r.get('planned_at') or r.get('expired_at') for r in records]
+        times = [entry.get('last_asked_at') or entry.get('last_answered_at')]
+        times += [r.get('planned_at') or r.get('expired_at') for r in records]
         for at in map(parse_time, filter(None, times)):
             conversation = core_conversation_of(key)
             found[conversation] = max(at, found.get(conversation, at))
@@ -1064,6 +1067,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
                   source_instance=body_label(owner, harness),
                   answer_sha256=hashlib.sha256(raw_answer.encode()).hexdigest(),
                   consolidated=[])
+    if pending.get('planned_at'):
+        record['asked_at'] = pending['planned_at']
     if pending.get('first'):
         record['first'] = True
     if updates is not None:
@@ -1105,6 +1110,9 @@ def advance_cursor(entry, answer):
     if answer['through_turn'] > entry.get('through_turn', -1):
         entry.update(through_turn=answer['through_turn'], through_at=answer['through_at'])
     entry.update(last_request=request, last_answered_at=answer['answered_at'])
+    asked = [at for at in (entry.get('last_asked_at'), answer.get('asked_at')) if at]
+    if asked:
+        entry['last_asked_at'] = max(asked, key=parse_time)
     if entry.get('pending_request', {}).get('request_id') == request:
         entry.pop('pending_request')
     # The matching expired record is resolved too (older states could hold both under one ID).
@@ -1804,6 +1812,23 @@ def possible_duplicate(effect, runner):
     return None
 
 
+def already_written(effect):
+    """Whether the pool holds this item's own source event, now or in a record's first revision (the
+    writer's own rule for --once). A write can be done and its checkpoint lost: that is asked before
+    whether something resembles the item. Read only; a pool that cannot be read raises."""
+    path = Path(absolute_path(effect['database'], 'state answer pool.database'))
+    if not path.exists():
+        return False  # the first write makes the pool
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=10)) as con:
+        return con.execute(
+            "SELECT 1 FROM chapters c WHERE json_extract(CASE WHEN json_valid(c.source_metadata_json) "
+            "THEN c.source_metadata_json ELSE '{}' END, '$.source_event_id')=? OR c.record_uid IN ("
+            "SELECT record_uid FROM chapter_revisions WHERE revision=1 AND json_extract(CASE WHEN "
+            "json_valid(snapshot_json) AND json_valid(json_extract(snapshot_json, '$.source_metadata_json')) "
+            "THEN json_extract(snapshot_json, '$.source_metadata_json') ELSE '{}' END, "
+            "'$.source_event_id')=?) LIMIT 1", (effect['event_id'],) * 2).fetchone() is not None
+
+
 def slug(text):
     return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')[:40] or 'item'
 
@@ -1855,30 +1880,73 @@ class UnknownDuplicate(ValueError):
 def end_duplicate(answer, index, ended, now):
     """A held possible duplicate is decided, or its time is over: its item is not pending any more."""
     answer['duplicates'][str(index)].update(ended=ended, ended_at=now.isoformat())
-    if ended != 'write':  # a write is acknowledged by its own effect
-        answer.setdefault('consolidated', []).append(index)
+    if index not in answer.setdefault('consolidated', []):
+        answer['consolidated'].append(index)
 
 
-def held_duplicates(profile, *, now=None):
+def held_duplicates(profile, *, now=None, runner=subprocess.run):
     """One line for each possible duplicate held in a session's first answer. One that nobody decided
-    on for POSSIBLE_DUPLICATE_HOLD_DAYS ends here: it is not written, its text stays in the answer
-    file, and only this once is it told."""
+    on for POSSIBLE_DUPLICATE_HOLD_DAYS ends here, after a new look at the memory: only while a record
+    still resembles it. If none does, it may be the only copy, and if that cannot be known, it may be
+    too: it stays held. One that ended is told until the report that says it is written
+    (`duplicates_told`)."""
     now, lines = now or now_utc(), []
     for path, answer in list(saved_answers(profile)):
         for index, held in sorted(answer.get('duplicates', {}).items()):
+            index = int(index)
+            name = duplicate_name(answer, index, held)
             if held.get('ended'):
+                if held['ended'] == 'expired' and not held.get('told_at'):
+                    lines.append(name + EXPIRED)
                 continue
             until = parse_time(held['held_at']) + dt.timedelta(days=POSSIBLE_DUPLICATE_HOLD_DAYS)
-            name = f"possible duplicate {item_event_id(answer, int(index))} of {held['record_uid']}"
-            if now >= until:
-                end_duplicate(answer, int(index), 'expired', now)
-                checkpoint(path, answer)
-                lines.append(f'{name}: nobody decided in {POSSIBLE_DUPLICATE_HOLD_DAYS} days, so it is not '
-                             'written; its text stays in the answer file')
-            else:
+            if now < until:
                 lines.append(f"{name}: held, not written; `consolidate --apply` decides with --write or --drop, "
                              f'until {until.date().isoformat()}')
+                continue
+            try:
+                effect = route(profile, answer, answer['items'][index], index)
+                if effect['action'] != 'add-text':
+                    raise ValueError(effect.get('reason') or effect['action'])
+                mine = already_written(effect)
+                like = None if mine else possible_duplicate(effect, runner)
+            except Exception as error:  # noqa: BLE001 - what is not known never ends a hold
+                lines.append(f'{name}: held, not written; its time is over, and it stays because the memory could not '
+                             f'be checked ({failure(error)})')
+                continue
+            if mine:
+                end_duplicate(answer, index, 'write', now)
+                lines.append(f'{name}: it was written, and only its note was missing')
+            elif like:
+                held['record_uid'] = like
+                end_duplicate(answer, index, 'expired', now)
+                lines.append(duplicate_name(answer, index, held) + EXPIRED)
+            else:
+                lines.append(f'{name}: held, not written; that record does not resemble it any more or is gone, so this '
+                             'may be the only copy. It waits with no limit: `consolidate --apply` writes it, or --drop')
+                continue
+            checkpoint(path, answer)
     return lines
+
+
+EXPIRED = (f': nobody decided in {POSSIBLE_DUPLICATE_HOLD_DAYS} days, so it is not written; its text stays in the '
+           'answer file')
+
+
+def duplicate_name(answer, index, held):
+    return f"possible duplicate {item_event_id(answer, index)} of {held['record_uid']}"
+
+
+def duplicates_told(profile, report, *, now=None):
+    """The report was written: the expired ones it names are not told again."""
+    for path, answer in list(saved_answers(profile)):
+        told = [held for index, held in answer.get('duplicates', {}).items()
+                if held.get('ended') == 'expired' and not held.get('told_at')
+                and duplicate_name(answer, int(index), held) + EXPIRED in report]
+        if told:
+            for held in told:
+                held['told_at'] = (now or now_utc()).isoformat()
+            checkpoint(path, answer)
 
 
 def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=None, decisions=None, now=None):
@@ -1926,7 +1994,9 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                 decided = decisions.get(item_event_id(answer, index))
                 if effect['action'] == 'add-text' and not effect['declared'] and not decided:
                     try:
-                        uid = possible_duplicate(effect, runner)
+                        # Written before, and cut before it was noted: acknowledged below, never held.
+                        mine = answer.get('first') and already_written(effect)
+                        uid = None if mine else possible_duplicate(effect, runner)
                     except Exception as error:  # noqa: BLE001 - only a first answer needs it
                         effect['possible_duplicate_check'] = f'could not run: {error}'
                         if answer.get('first'):
@@ -1952,6 +2022,18 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                     effects.append(effect)
                     return effects
                 if decided == 'drop':
+                    # Nothing is told as dropped that is in memory: an earlier --write was cut after it.
+                    try:
+                        mine = already_written(effect)
+                    except Exception as error:  # noqa: BLE001 - it stays held
+                        effects.append(dict(effect, action='hold', reason='whether it was written before cannot be '
+                                            f'checked ({failure(error)}); it stays pending'))
+                        continue
+                    if mine:
+                        end_duplicate(answer, index, 'write', now)
+                        checkpoint(path, answer)
+                        effects.append(dict(effect, action='hold', reason='not dropped: it was already written'))
+                        continue
                     end_duplicate(answer, index, 'drop', now)
                     checkpoint(path, answer)
                     effects.append(dict(effect, action='drop'))
@@ -1971,7 +2053,8 @@ def consolidate(profile, *, apply=False, runner=subprocess.run, before_effect=No
                     continue
                 if str(index) in answer.get('duplicates', {}):  # decided, or its duplicate is gone
                     end_duplicate(answer, index, 'write', now)
-                answer.setdefault('consolidated', []).append(index)
+                else:
+                    answer.setdefault('consolidated', []).append(index)
                 checkpoint(path, answer)
                 effect['performed'] = True
             effects.append(effect)

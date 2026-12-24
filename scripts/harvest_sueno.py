@@ -277,7 +277,9 @@ def tell_and_report(cfg, profile, harvest, wake, log):
         text = f'{text.rstrip()}\n\n{harvest.SLEEPS}\n'
     if heading not in text:  # the same sleep run again adds to its section
         text += heading
-    path.write_text(text + ''.join(f'- {line}\n' for line in log))
+    text += ''.join(f'- {line}\n' for line in log)
+    path.write_text(text)
+    harvest.duplicates_told(profile, text, now=sueno_watch.now())
 
 
 def coverage(cfg, profile, harvest):

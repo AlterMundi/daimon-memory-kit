@@ -365,11 +365,11 @@ def test_an_entry_of_the_wrong_json_shape_holds_only_its_own_pair(core_profile, 
     assert 'entry.json' in held(plan, 'array') and held(plan, 'dirless')
 
 
-def add_codex_turn(tmp_path, ordinal, at_ms):
-    with closing(sqlite3.connect(tmp_path / 'state' / 'daimon-corecodex' / 'core' / 'core.sqlite')) as con:
+def add_codex_turn(tmp_path, ordinal, at_ms, *, entry='corecodex', conversation='100:2', session='100:2~1'):
+    with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
         turn = f't-e{ordinal:010d}'
         con.execute("INSERT INTO docs VALUES ('turn', ?, ?)", (turn, json.dumps(dict(
-            id=turn, session='100:2~1', conversation='100:2', kind=dict(kind='originals'),
+            id=turn, session=session, conversation=conversation, kind=dict(kind='originals'),
             state=dict(state='finished', result=dict(result='completed', parts=[]), at=at_ms)))))
         con.commit()
 
@@ -441,6 +441,25 @@ def test_a_busy_topic_never_keeps_the_place_of_a_quiet_one(core_profile, tmp_pat
         day += dt.timedelta(days=1)
     # CoreClaude did not answer in time: it is asked again, and only after the other one.
     assert order == ['CoreCodex', 'CoreClaude', 'CoreCodex', 'CoreClaude']
+
+
+def test_the_order_is_of_the_questions_not_of_their_answers(core_profile, tmp_path):
+    """A is asked on Monday and B on Tuesday; B answers that day and A on Wednesday: A goes next."""
+    core_profile['budget']['max_sessions_per_night'] = 1
+    days = [NOW + dt.timedelta(days=n) for n in range(4)]
+    [a] = harvest.plan(core_profile, now=days[0])['requests']
+    [b] = harvest.plan(core_profile, now=days[1])['requests']
+    assert (a['title'], b['title']) == ('CoreCodex', 'CoreClaude')
+    harvest.ingest(core_profile, b['request_id'], 'nothing new', now=days[1])
+    harvest.ingest(core_profile, a['request_id'], 'nothing new', now=days[2])
+    at = int(days[2].timestamp() * 1000)
+    for n in (21, 22):
+        add_codex_turn(tmp_path, n, at)
+    for n in range(21, 27):  # B has the most new activity
+        add_codex_turn(tmp_path, n, at, entry='coreclaude', conversation='100:1', session='100:1~2')
+    plan = harvest.plan(core_profile, now=days[3])
+    assert [r['title'] for r in plan['requests']] == ['CoreCodex']
+    assert [s['title'] for s in plan['skipped'] if 'budget' in s['reason']] == ['CoreClaude']
 
 
 def test_a_topic_long_in_the_core_keeps_the_lookback(core_profile, tmp_path):

@@ -347,10 +347,17 @@ possible duplicate is held before the write. The rest of the answer goes on.
   `--write '<request>#<item>'` or `--drop '<request>#<item>'` (both repeatable).
   Naming anything that is not held stops the command before any effect (exit 2).
 - After `POSSIBLE_DUPLICATE_HOLD_DAYS` (7) without a decision, the next sleep
-  ends the hold. The item is not written, its text stays in the answer file, and
-  that sleep's report says it, once.
-- If the record it resembles is gone by the next run, the item is written.
+  looks at the memory again. If a record still resembles the item, the hold
+  ends: the item is not written, its text stays in the answer file, and the
+  report says it, once (again if that report could not be written). If none
+  does, the item may be the only copy: it stays held, with no limit, until
+  someone applies it or drops it. If the memory cannot be checked, it stays too.
+- If the record it resembles is gone when `consolidate --apply` runs, the item is
+  written.
 - If the check cannot run, the item stays pending, as after a failed write.
+- An item already written, whose note was lost to a cut, is recognized by its
+  source event before anything resembling it is looked for. It is acknowledged,
+  never held again nor told as dropped.
 
 The check compares words, so a memory told again in other words is not held.
 
