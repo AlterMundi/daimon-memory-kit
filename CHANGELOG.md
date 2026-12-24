@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.22.0] — 2026-12-24
+
 - The sleep collects by itself, with the owner's own reader, what earlier sleeps asked. An answer
   that reader refuses is not collected and moves no cursor (`collect` answers `invalid`, exit 4).
   Writing to the memory stays by hand.
@@ -20,6 +22,11 @@
 - The night report's coverage counts the Topics from which an accepted answer arrived, with its
   date, instead of those the profile names. Every sleep writes its section, also one that only
   resumes a request.
+- Upgrading from v3.21.0: add `alerts_worker_profile` to `sueno.json` in the same step. Without it
+  the sleep works and its report says that nothing was told. Going back to v3.21.0: list first what
+  was collected and not applied (`consolidate` without `--apply`), because v3.21.0 never tells it,
+  and close the harvest's open notices. v3.21.0 ignores the new fields; it does not read expired
+  requests, so a late answer is then collected only by hand.
 
 ## [3.21.0] — 2026-12-23
 
