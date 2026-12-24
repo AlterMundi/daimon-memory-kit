@@ -4,6 +4,9 @@
   session started `initial_lookback_days` ago, which could be before the move or inside what an earlier
   session had answered, and the same memory could be written twice. The question now says that nothing
   from before its start is asked, and the night report says it for a first question.
+- The Topic asked longest ago goes first, and one never asked before any other. With one question per
+  sleep, the busiest Topic was asked every time and a quiet one could wait without end; after
+  `initial_lookback_days` its first turns were left out with nothing said.
 
 ## [3.22.0] — 2026-12-24
 

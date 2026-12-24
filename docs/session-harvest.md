@@ -155,8 +155,10 @@ wrote under its earlier title is that item's write and is acknowledged.
    new core is asked only about what it lived there: what it lived before, part
    of which its session may still hold, is not asked, and the question and the
    night report say so. Arbiter conversations and configured exclusions are
-   never asked. Candidates are ordered by new activity and capped by
-   `max_sessions_per_night`. An optional account-pool snapshot
+   never asked. The Topic asked longest ago goes first, whether it answered or
+   not, and one never asked goes before any other; between equals, the one with
+   most new activity. They are capped by `max_sessions_per_night`, so with one
+   question per sleep every Topic gets its turn. An optional account-pool snapshot
    (`quota.status_file`, `remaining_fraction`) defers the whole night when
    below `min_remaining_fraction`. The plan and a human-readable night report
    are written under `state_dir/nights/YYYY-MM-DD/`.

@@ -424,6 +424,25 @@ def test_a_moved_topic_is_asked_only_from_its_first_turn_here(core_profile, tmp_
     assert later['since'] == asked['through_at'] and 'first' not in later
 
 
+def test_a_busy_topic_never_keeps_the_place_of_a_quiet_one(core_profile, tmp_path):
+    """One question per sleep: never asked first, then the one asked longest ago, answered or not."""
+    core_profile['budget']['max_sessions_per_night'] = 1
+    turn, day, order = 9, NOW, []
+    for answered in (True, False, True, True):
+        [asked] = harvest.plan(core_profile, now=day)['requests']
+        order.append(asked['title'])
+        if answered:
+            harvest.ingest(core_profile, asked['request_id'], 'nothing new', now=day)
+        else:
+            harvest.expire(core_profile, asked['request_id'], now=day)
+        for _ in range(5):  # CoreCodex always has the most new activity
+            add_codex_turn(tmp_path, turn, int(day.timestamp() * 1000) + turn)
+            turn += 1
+        day += dt.timedelta(days=1)
+    # CoreClaude did not answer in time: it is asked again, and only after the other one.
+    assert order == ['CoreCodex', 'CoreClaude', 'CoreCodex', 'CoreClaude']
+
+
 def test_a_topic_long_in_the_core_keeps_the_lookback(core_profile, tmp_path):
     started(tmp_path, 'corecodex', 1790000000000)
     asked = next(r for r in harvest.plan(core_profile, now=NOW)['requests'] if r['title'] == 'CoreCodex')

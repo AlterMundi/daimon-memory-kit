@@ -766,6 +766,18 @@ def first_since(session, cursors, lookback):
     return max(filter(None, limits), key=parse_time)
 
 
+def last_asked(cursors):
+    """{conversation: when it was last asked}, answered or not, across its sessions."""
+    found = {}
+    for key, entry in cursors.items():
+        records = entry.get('expired_requests', []) + [entry.get('pending_request') or {}]
+        times = [entry.get('last_answered_at')] + [r.get('planned_at') or r.get('expired_at') for r in records]
+        for at in map(parse_time, filter(None, times)):
+            conversation = core_conversation_of(key)
+            found[conversation] = max(at, found.get(conversation, at))
+    return found
+
+
 def plan(profile, *, now=None, wake=None, coverage=None):
     """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
     plan made for a sleep records the wake that created each request (`wake`, `wakes`).
@@ -844,8 +856,12 @@ def plan(profile, *, now=None, wake=None, coverage=None):
             **(dict(first=True) if first else {}),
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
-    # Most new activity first; the per-night cap bounds model use and quota.
-    candidates.sort(key=lambda c: (-c['new_turns'], isinstance(c['session_id'], str), c['session_id']))
+    # The one asked longest ago goes first, and one never asked before any other, so a busy Topic
+    # never keeps the place of a quiet one; between equals, most new activity first. The per-night
+    # cap bounds model use and quota.
+    asked = last_asked(cursors)
+    never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    candidates.sort(key=lambda c: (asked.get(c['destination'], never), -c['new_turns'], isinstance(c['session_id'], str), c['session_id']))
     selected = candidates[:max_sessions]
     for extra in candidates[max_sessions:]:
         skipped.append(dict(session_id=extra['session_id'], title=extra['title'], source=extra['source'],
