@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+- A Topic that moved to the new core is asked only about what it lived there. The first question of a
+  session started `initial_lookback_days` ago, which could be before the move or inside what an earlier
+  session had answered, and the same memory could be written twice. The question now says that nothing
+  from before its start is asked, and the night report says it for a first question.
+
 ## [3.22.0] — 2026-12-24
 
 - The sleep collects by itself, with the owner's own reader, what earlier sleeps asked. An answer

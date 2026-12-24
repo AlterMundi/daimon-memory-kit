@@ -82,7 +82,8 @@ HOW_TO_NAME = ('name each harvested Topic as an entry + conversation pair in inv
 
 QUESTIONNAIRE = """[{being} sleep harvest, low priority; answer when convenient, it never needs to interrupt work]
 What from this conversation since {since} is worth keeping? Answer only from what actually happened
-here; say "nothing new" if that is the case.
+here; say "nothing new" if that is the case. Nothing said before that moment is asked, even if this
+session still holds it (a history it was handed): leave it out.
 {scope}
 Check memory with dmk_recall. In the block, a dmk item has destination "dmk"; a project item has kind
 "project" and destination "project", and this conversation keeps it in its own project record.
@@ -442,6 +443,10 @@ def core_entry_sessions(cfg, spec, name, notes):
         # Only completed work is evidence; refused, interrupted and uncertain turns are not.
         if state.get('state') == 'finished' and result.get('result') == 'completed':
             turns.setdefault(turn['session'], []).append((turn_ordinal(turn['id']), finish_time(state)))
+    # The conversation's first turn in this core, whatever its session or outcome.
+    moments = [at for t in docs.get('turn', []) for at in (t.get('started_at'), (t.get('state') or {}).get('at'))
+               if at is not None]
+    begun = finish_time(dict(at=min(moments))) if moments else None
     sessions = []
     for session in sorted(docs.get('session', []), key=lambda s: s['id']):
         state = (session.get('state') or {}).get('state')
@@ -456,7 +461,7 @@ def core_entry_sessions(cfg, spec, name, notes):
             id=f"core:{name}:{session['id']}", core_session=session['id'], source=name,
             title=spec.get('title') or (entry.get('conversation') or {}).get('name') or pair,
             conversation=pair, native_session=session.get('native_session'), harness=session.get('harness'),
-            transcript=transcript, busy=session['id'] in running, inactive_reason=inactive,
+            begun=begun, transcript=transcript, busy=session['id'] in running, inactive_reason=inactive,
             turns=sorted(turns.get(session['id'], []))))
     answering = [s for s in sessions if not s['inactive_reason']]
     if not answering:
@@ -751,6 +756,16 @@ def body_label(owner, harness):
 SLEEPS = '<!-- what each sleep of this day did -->'
 
 
+def first_since(session, cursors, lookback):
+    """Where a session's first question starts. Never before the conversation's first turn in this
+    core (a conversation that moved here was lived elsewhere before, and its session may hold the end
+    of that), nor before what an earlier session of the conversation already had harvested."""
+    limits = [lookback.replace(microsecond=0).isoformat(), session.get('begun')]
+    limits += [entry.get('through_at') for key, entry in cursors.items()
+               if core_conversation_of(key) == session['conversation']]
+    return max(filter(None, limits), key=parse_time)
+
+
 def plan(profile, *, now=None, wake=None, coverage=None):
     """Tonight's plan and report: new-core Topics only, addressed from core data alone. A live
     plan made for a sleep records the wake that created each request (`wake`, `wakes`).
@@ -819,12 +834,14 @@ def plan(profile, *, now=None, wake=None, coverage=None):
             skipped.append(dict(record, reason=f"request {other['request_id'][:8]} of session {key} is still "
                                                'pending for this conversation; answer or expire it first'))
             continue
-        since = cursor.get('through_at') or lookback.replace(microsecond=0).isoformat()
+        first = 'through_turn' not in cursor
+        since = cursor.get('through_at') or first_since(session, cursors, lookback)
         through_turn, through_at = delta[-1]
         candidates.append(dict(
             record, destination=session['destination'], busy_now=session['busy'], new_turns=len(delta),
             harness=recorded_harness(session, delta),
             since_turn=since_turn, since=since, through_turn=through_turn, through_at=through_at,
+            **(dict(first=True) if first else {}),
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
     # Most new activity first; the per-night cap bounds model use and quota.
@@ -1978,7 +1995,9 @@ def night_report(result, profile):
             lines.append(f"| {item['title']} | {item['new_turns']} | {item['since'][:16].replace('T', ' ')} | "
                          f"{item['through_at'][:16].replace('T', ' ')} | "
                          f"{'yes (held until idle)' if item['busy_now'] else 'no'} | {item['request_id'][:8]} |")
-        lines.append('')
+        lines += [''] + [f"{item['title']}: the first question of its session. What was said before "
+                         f"{item['since'][:16].replace('T', ' ')} is not asked.\n"
+                         for item in result['requests'] if item.get('first')]
     if result['deferred_by_quota']:
         lines += ['## Deferred by quota', ''] + [f"- {i['title']}" for i in result['deferred_by_quota']] + ['']
     if result['skipped']:

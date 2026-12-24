@@ -149,7 +149,12 @@ wrote under its earlier title is that item's write and is acknowledged.
    least `min_completed_turns` completed turns after its harvest cursor.
    Failed and cancelled turns are not evidence. A session without a cursor is
    asked only about the last `initial_lookback_days` (default 7), never about
-   its whole history. Arbiter conversations and configured exclusions are
+   its whole history. Its first question also starts no earlier than the
+   conversation's first turn in this core, nor than what an earlier session of
+   the same conversation already had harvested. So a Topic that moved to the
+   new core is asked only about what it lived there: what it lived before, part
+   of which its session may still hold, is not asked, and the question and the
+   night report say so. Arbiter conversations and configured exclusions are
    never asked. Candidates are ordered by new activity and capped by
    `max_sessions_per_night`. An optional account-pool snapshot
    (`quota.status_file`, `remaining_fraction`) defers the whole night when
