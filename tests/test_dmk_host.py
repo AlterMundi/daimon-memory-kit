@@ -215,6 +215,61 @@ def test_nothing_selected_is_not_healthy(tmp_path):
     assert report["versions"] == ["runtime/current (not selected)"]
 
 
+def test_a_pin_that_the_document_states_is_rendered_and_healthy_and_no_other_is(tmp_path):
+    root, units, path = body(tmp_path)
+    reader = tmp_path / "observer.json"
+    old = f"{root}/runtime/v1.2.3"
+    reader.write_text(json.dumps({"a": f"{old}/scripts", "b": f"{old}/scripts/x.py"}))
+    pins = {name: {"tag": "v1.2.3", "why": "reads the old inbox"}
+            for name in ("unit:dmk-memory-worker", "file:observer")}
+
+    def census(pinned):
+        host = dmk_host.load(document(
+            root, units, path, files={"observer": str(reader)}, pinned=pinned))
+        return host, dmk_host.census(host)
+
+    host, _ = census(pins)
+    dmk_host.write(host, units)
+    service = (units / "dmk-memory-worker.service").read_text()
+    assert service.count(old) == 2 and "runtime/current" not in service
+    report = census(pins)[1]
+    assert report["healthy"], report["reasons"]
+    assert report["pinned"] == pins and report["selected"] == "v1.2.4"
+
+    # Nobody has to remember: without the statement both are reported.
+    reasons = census({})[1]["reasons"]
+    assert "unit:dmk-memory-worker: pins runtime/v1.2.3" in reasons
+    assert "unit:dmk-memory-worker: installed unit differs from the rendered one" in reasons
+    assert "file:observer: pins runtime/v1.2.3" in reasons
+
+    # The pin holds for its tag only, whole, and also when `current` is that tag today.
+    for text in (f"{root}/runtime/v1.2.4/x", f"{old}/x {root}/runtime/v1.2.4/x",
+                 f"{old}/x {root}/runtime/current/x", f"{root}/runtime/current/x", "none"):
+        reader.write_text(text)
+        assert not census(pins)[1]["healthy"], text
+    os.remove(root / "runtime/current")
+    os.symlink("v1.2.3", root / "runtime/current")
+    reader.write_text(f"{root}/runtime/current/x")
+    assert not census(pins)[1]["healthy"]
+    reader.write_text(f"{old}/x")
+    (root / "runtime/v1.2.3").rename(root / "runtime/gone")
+    assert "file:observer: is pinned to runtime/v1.2.3, which is not installed" in census(pins)[1]["reasons"]
+
+
+@pytest.mark.parametrize("pinned", [
+    [], {"dmk-memory-worker": {"tag": "v1.2.3", "why": "x"}},
+    {"unit:other": {"tag": "v1.2.3", "why": "x"}}, {"file:other": {"tag": "v1.2.3", "why": "x"}},
+    {"unit:dmk-memory-worker": {"tag": "v1.2.3"}}, {"unit:dmk-memory-worker": {"tag": "v1.2.3", "why": " "}},
+    {"unit:dmk-memory-worker": {"tag": "current", "why": "x"}},
+    {"unit:dmk-memory-worker": {"tag": "../v1", "why": "x"}},
+    {"unit:dmk-memory-worker": {"tag": "v1.2.3", "why": "x", "until": "later"}},
+])
+def test_a_pin_without_a_consumer_a_tag_or_a_reason_is_refused(tmp_path, pinned):
+    root, units, path = body(tmp_path)
+    with pytest.raises(dmk_host.HostError):
+        dmk_host.load(document(root, units, path, pinned=pinned))
+
+
 def test_render_writes_only_what_changed_and_the_cli_reports_health(tmp_path, capsys):
     root, units, path = body(tmp_path)
     document(root, units, path)
