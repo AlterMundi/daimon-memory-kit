@@ -750,7 +750,7 @@ reflection. Keep the same account's purpose rather than creating more events.'''
                                      reflection=reflected))
     save(out / 'trace.json', trace)
     return dict(variant=name, selected_count=len(selected), questions=len(answers),
-                llm_calls=len(trace), schema='hmk-synthetic-model-pilot/v2',
+                llm_calls=len(trace), schema='dmk-synthetic-model-pilot/v2',
                 source_loss=True, retrieval_clock=captured_at + round(10*365.25*86400),
                 embedding_config=memory.embeddings_runtime_config(),
                 rejected_narratives=sum(a['answer'].get('operational_status') == 'rejected' for a in answers),
@@ -847,7 +847,7 @@ def main():
     conditions['consolidate'] = args.consolidate
     conditions['embedding_config'] = configuration.embeddings_runtime_config()
     conditions['rerank_provider'] = configuration.rerank_provider_default()
-    conditions['retrieval_profile'] = configuration.read_env_key('HMK_RETRIEVAL_PROFILE') or 'general'
+    conditions['retrieval_profile'] = configuration.read_env_key('DMK_RETRIEVAL_PROFILE') or 'general'
     conditions['retrieval_sha256'] = hashlib.sha256(Path(configuration.__file__).read_bytes()).hexdigest()
     conditions['backend_dependencies'] = {name:hashlib.sha256((repo/'scripts'/name).read_bytes()).hexdigest()
         for name in ('support_currency.py','native_records.py','capturectl.py','consolidationctl.py')}

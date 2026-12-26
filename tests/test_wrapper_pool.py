@@ -19,11 +19,11 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 POOL_NAMES = (
-    "HMK_DB_PATH", "HERMES_DB_PATH", "HMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE",
-    "HMK_BASE_DIR", "HERMES_AGENT_MEMORY_BASE", "HMK_VAULT_DIR", "HMK_ENV_FILE",
-    "HMK_WORKSPACE_ROOT", "HMK_HERMES_HOME", "HERMES_HOME",
+    "DMK_DB_PATH", "HERMES_DB_PATH", "DMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE",
+    "DMK_BASE_DIR", "HERMES_AGENT_MEMORY_BASE", "DMK_VAULT_DIR", "DMK_ENV_FILE",
+    "DMK_WORKSPACE_ROOT", "DMK_HERMES_HOME", "HERMES_HOME",
 )
-LAUNCHERS = ("dmk", "hmk")
+LAUNCHERS = ("dmk", "dmk")
 
 
 def clean_env(**extra: str) -> dict[str, str]:
@@ -34,7 +34,7 @@ def clean_env(**extra: str) -> dict[str, str]:
 
 
 def pool_env(pool: Path) -> dict[str, str]:
-    return {"HMK_AGENT_MEMORY_BASE": str(pool), "HMK_DB_PATH": str(pool / "library.db")}
+    return {"DMK_AGENT_MEMORY_BASE": str(pool), "DMK_DB_PATH": str(pool / "library.db")}
 
 
 def make_pool(pool: Path, label: str = "m") -> Path:
@@ -108,9 +108,9 @@ def two(tmp_path: Path) -> tuple[Path, Path, Path]:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / ".env").write_text(
-        f"HMK_DB_PATH={b}/library.db\nHERMES_DB_PATH={b}/library.db\n"
-        f"HMK_AGENT_MEMORY_BASE={b}\nAGENT_MEMORY_BASE={b}\nHMK_BASE_DIR={b}\n"
-        f"HERMES_AGENT_MEMORY_BASE={b}\nHMK_VAULT_DIR={b}/vault\n"
+        f"DMK_DB_PATH={b}/library.db\nHERMES_DB_PATH={b}/library.db\n"
+        f"DMK_AGENT_MEMORY_BASE={b}\nAGENT_MEMORY_BASE={b}\nDMK_BASE_DIR={b}\n"
+        f"HERMES_AGENT_MEMORY_BASE={b}\nDMK_VAULT_DIR={b}/vault\n"
         "HERMES_EMBED_PROVIDER=local\n")
     return a, b, workspace
 
@@ -120,10 +120,10 @@ def two(tmp_path: Path) -> tuple[Path, Path, Path]:
 def test_the_callers_pool_is_the_only_one_written_verified_and_cleared(two, launcher, named):
     a, b, workspace = two
     chosen = {"base and database": pool_env(a),
-              "base alone": {"HMK_AGENT_MEMORY_BASE": f"{a}/"},
-              "legacy base alone": {"HMK_BASE_DIR": str(a)}}[named]
+              "base alone": {"DMK_AGENT_MEMORY_BASE": f"{a}/"},
+              "legacy base alone": {"DMK_BASE_DIR": str(a)}}[named]
     seen = journey(SCRIPTS / launcher,
-                   clean_env(HMK_WORKSPACE_ROOT=str(workspace), **chosen), "chosen")
+                   clean_env(DMK_WORKSPACE_ROOT=str(workspace), **chosen), "chosen")
     assert "label-a" in seen and "label-b" not in seen
     assert titles(a) == ["chosen"] and titles(b) == []
     assert (embeddings(a), embeddings(b)) == (0, 1)
@@ -132,7 +132,7 @@ def test_the_callers_pool_is_the_only_one_written_verified_and_cleared(two, laun
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 def test_with_no_pool_named_the_workspace_env_names_it(two, launcher):
     a, b, workspace = two
-    seen = journey(SCRIPTS / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace)),
+    seen = journey(SCRIPTS / launcher, clean_env(DMK_WORKSPACE_ROOT=str(workspace)),
                    "workspace")
     assert "label-b" in seen and "label-a" not in seen
     assert titles(a) == [] and titles(b) == ["workspace"]
@@ -142,25 +142,25 @@ def test_with_no_pool_named_the_workspace_env_names_it(two, launcher):
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 @pytest.mark.parametrize("change", [
     # Workspace: relative, or a literal tilde that no shell expanded.
-    {"HMK_WORKSPACE_ROOT": "workspace"},
-    {"HMK_WORKSPACE_ROOT": "./workspace"},
-    {"HMK_WORKSPACE_ROOT": "~/workspace"},
-    {"HMK_WORKSPACE_ROOT": "~"},
-    {"HMK_WORKSPACE_ROOT": "/nowhere/at/all"},
+    {"DMK_WORKSPACE_ROOT": "workspace"},
+    {"DMK_WORKSPACE_ROOT": "./workspace"},
+    {"DMK_WORKSPACE_ROOT": "~/workspace"},
+    {"DMK_WORKSPACE_ROOT": "~"},
+    {"DMK_WORKSPACE_ROOT": "/nowhere/at/all"},
     # Pool: relative or tilde values under any of its names.
-    {"HMK_AGENT_MEMORY_BASE": "A"},
-    {"HMK_AGENT_MEMORY_BASE": "./A"},
-    {"HMK_AGENT_MEMORY_BASE": "~/A"},
+    {"DMK_AGENT_MEMORY_BASE": "A"},
+    {"DMK_AGENT_MEMORY_BASE": "./A"},
+    {"DMK_AGENT_MEMORY_BASE": "~/A"},
     {"AGENT_MEMORY_BASE": "A"},
-    {"HMK_BASE_DIR": "~"},
-    {"HMK_AGENT_MEMORY_BASE": "{A}", "HMK_DB_PATH": "A/library.db"},
-    {"HMK_AGENT_MEMORY_BASE": "{A}", "HERMES_DB_PATH": "~/A/library.db"},
-    {"HMK_AGENT_MEMORY_BASE": "{A}", "HMK_VAULT_DIR": "vault"},
+    {"DMK_BASE_DIR": "~"},
+    {"DMK_AGENT_MEMORY_BASE": "{A}", "DMK_DB_PATH": "A/library.db"},
+    {"DMK_AGENT_MEMORY_BASE": "{A}", "HERMES_DB_PATH": "~/A/library.db"},
+    {"DMK_AGENT_MEMORY_BASE": "{A}", "DMK_VAULT_DIR": "vault"},
     # Not one pool: part of one, or two of them.
-    {"HMK_DB_PATH": "{A}/library.db"},
-    {"HMK_VAULT_DIR": "{A}/vault"},
-    {"HMK_AGENT_MEMORY_BASE": "{A}", "HMK_BASE_DIR": "{B}"},
-    {"HMK_AGENT_MEMORY_BASE": "{A}", "HMK_DB_PATH": "{A}/library.db",
+    {"DMK_DB_PATH": "{A}/library.db"},
+    {"DMK_VAULT_DIR": "{A}/vault"},
+    {"DMK_AGENT_MEMORY_BASE": "{A}", "DMK_BASE_DIR": "{B}"},
+    {"DMK_AGENT_MEMORY_BASE": "{A}", "DMK_DB_PATH": "{A}/library.db",
      "HERMES_DB_PATH": "{B}/library.db"},
 ])
 def test_what_is_not_an_absolute_single_pool_is_refused_and_nothing_changes(
@@ -174,7 +174,7 @@ def test_what_is_not_an_absolute_single_pool_is_refused_and_nothing_changes(
             shutil.copytree(a, tmp_path / decoy)
     before = {p: (titles(p), embeddings(p)) for p in tmp_path.rglob("library.db")
               for p in [p.parent]}
-    env = clean_env(HMK_WORKSPACE_ROOT=str(workspace), HOME=str(tmp_path / "home"))
+    env = clean_env(DMK_WORKSPACE_ROOT=str(workspace), HOME=str(tmp_path / "home"))
     env.update({k: v.replace("{A}", str(a)).replace("{B}", str(b))
                 for k, v in change.items()})
     for words in (["memoryctl.py", "add-text", "--shelf", "episodes", "--title", "lost",
@@ -190,31 +190,31 @@ def test_what_is_not_an_absolute_single_pool_is_refused_and_nothing_changes(
 
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 @pytest.mark.parametrize("line", [
-    "HMK_AGENT_MEMORY_BASE=agent-memory",
-    "HMK_AGENT_MEMORY_BASE=./agent-memory",
-    "HMK_AGENT_MEMORY_BASE='~/agent-memory'",
-    "HMK_BASE_DIR=agent-memory",
-    "HMK_AGENT_MEMORY_BASE={{WORKSPACE_ROOT}}/agent-memory",
-    "HMK_AGENT_MEMORY_BASE=~/agent-memory",
-    'HMK_AGENT_MEMORY_BASE="{WS}/agent-memory"',
-    "HMK_AGENT_MEMORY_BASE=$PWD/agent-memory",
-    "HMK_AGENT_MEMORY_BASE=${HMK_WORKSPACE_ROOT:-$HOME}/agent-memory",
-    "HMK_AGENT_MEMORY_BASE=$(pwd)/agent-memory",
-    "HMK_AGENT_MEMORY_BASE=`pwd`/agent-memory",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_DB_PATH=$HMK_AGENT_MEMORY_BASE/library.db",
-    "HMK_AGENT_MEMORY_BASE={WS}/{{WORKSPACE_ROOT}}/agent-memory",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_HERMES_HOME=$PWD/hh",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_SESSIONS_DIR=~/sessions",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_ENV_FILE={{WORKSPACE_ROOT}}/.env",
+    "DMK_AGENT_MEMORY_BASE=agent-memory",
+    "DMK_AGENT_MEMORY_BASE=./agent-memory",
+    "DMK_AGENT_MEMORY_BASE='~/agent-memory'",
+    "DMK_BASE_DIR=agent-memory",
+    "DMK_AGENT_MEMORY_BASE={{WORKSPACE_ROOT}}/agent-memory",
+    "DMK_AGENT_MEMORY_BASE=~/agent-memory",
+    'DMK_AGENT_MEMORY_BASE="{WS}/agent-memory"',
+    "DMK_AGENT_MEMORY_BASE=$PWD/agent-memory",
+    "DMK_AGENT_MEMORY_BASE=${DMK_WORKSPACE_ROOT:-$HOME}/agent-memory",
+    "DMK_AGENT_MEMORY_BASE=$(pwd)/agent-memory",
+    "DMK_AGENT_MEMORY_BASE=`pwd`/agent-memory",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\nDMK_DB_PATH=$DMK_AGENT_MEMORY_BASE/library.db",
+    "DMK_AGENT_MEMORY_BASE={WS}/{{WORKSPACE_ROOT}}/agent-memory",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\nDMK_HERMES_HOME=$PWD/hh",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\nDMK_SESSIONS_DIR=~/sessions",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\nDMK_ENV_FILE={{WORKSPACE_ROOT}}/.env",
     # A trailing comment or a path with a blank? Not guessed.
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory # primary",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\t# primary",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory#primary",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory extra",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_DB_PATH={WS}/agent-memory/library.db # primary",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nHMK_HERMES_HOME=hermes-home # here",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\nthis is not an assignment",
-    "HMK_AGENT_MEMORY_BASE={WS}/agent-memory\ncd /tmp",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory # primary",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\t# primary",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory#primary",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory extra",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\nDMK_DB_PATH={WS}/agent-memory/library.db # primary",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\nDMK_HERMES_HOME=hermes-home # here",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\nthis is not an assignment",
+    "DMK_AGENT_MEMORY_BASE={WS}/agent-memory\ncd /tmp",
 ])
 def test_a_workspace_env_with_a_pool_that_is_not_absolute_is_refused(
         tmp_path, launcher, line):
@@ -228,7 +228,7 @@ def test_a_workspace_env_with_a_pool_that_is_not_absolute_is_refused(
                        "--raw", "x", "--create-only"],
                       ["embed_clear.py", "--provider", "fixture", "--model", "label-a",
                        "--confirm"]):
-            done = run(SCRIPTS / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace)),
+            done = run(SCRIPTS / launcher, clean_env(DMK_WORKSPACE_ROOT=str(workspace)),
                        *words, cwd=cwd)
             assert done.returncode == 2 and done.stderr.startswith("dmk: "), done.stderr
     assert titles(pool) == [] and embeddings(pool) == 1
@@ -238,8 +238,8 @@ def test_a_workspace_env_with_a_pool_that_is_not_absolute_is_refused(
     # A file that is not data at all, or a side path the launcher would have
     # to interpret, is still refused.
     done = write(SCRIPTS / launcher,
-                 clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(pool)), "named")
-    if "\n" in line and "HMK_DB_PATH" not in line:
+                 clean_env(DMK_WORKSPACE_ROOT=str(workspace), **pool_env(pool)), "named")
+    if "\n" in line and "DMK_DB_PATH" not in line:
         assert done.returncode == 2 and titles(pool) == []
     else:
         assert done.returncode == 0, done.stderr
@@ -254,10 +254,10 @@ def test_the_env_file_never_moves_the_workspace_or_a_named_pool(tmp_path, launch
     kit = tmp_path / "kit"
     shutil.copytree(SCRIPTS, kit, ignore=shutil.ignore_patterns("__pycache__"))
     (kit / "where.py").write_text(
-        "import os\nprint(os.environ['HMK_WORKSPACE_ROOT'])\nprint(os.getcwd())\n")
+        "import os\nprint(os.environ['DMK_WORKSPACE_ROOT'])\nprint(os.getcwd())\n")
     template = (SCRIPTS.parent / ".env.template").read_text().replace(
         "{{AGENT_NAME}}", "fixture")
-    env = clean_env(HMK_WORKSPACE_ROOT=str(tmp_path / "A"), **pool_env(a))
+    env = clean_env(DMK_WORKSPACE_ROOT=str(tmp_path / "A"), **pool_env(a))
     for elsewhere in (tmp_path / "B", tmp_path / "retired"):
         (tmp_path / "A" / ".env").write_text(
             template.replace("{{WORKSPACE_ROOT}}", str(elsewhere)))
@@ -273,7 +273,7 @@ def test_the_env_file_never_moves_the_workspace_or_a_named_pool(tmp_path, launch
 @pytest.mark.parametrize("name", ["../scripts/memoryctl.py", "/bin/true", ".hidden.py", ""])
 def test_a_script_is_named_not_given_as_a_path(two, name):
     a, _b, workspace = two
-    done = run(SCRIPTS / "dmk", clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)),
+    done = run(SCRIPTS / "dmk", clean_env(DMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)),
                name, "init")
     assert done.returncode == 2 and done.stderr.startswith("dmk: ")
 
@@ -287,7 +287,7 @@ def test_each_launcher_runs_the_scripts_beside_it_from_any_directory(tmp_path):
     marker = "import sys\nprint({!r})\n"
     (kit / "scripts" / "which.py").write_text(marker.format("launch kit"))
     (workspace / "scripts" / "which.py").write_text(marker.format("workspace kit"))
-    env = clean_env(HMK_WORKSPACE_ROOT=str(workspace))
+    env = clean_env(DMK_WORKSPACE_ROOT=str(workspace))
     for launcher in LAUNCHERS:
         for spelling in (f"./scripts/{launcher}", f"scripts/{launcher}",
                          str(kit / "scripts" / launcher)):
@@ -311,11 +311,11 @@ def test_a_bound_wrapper_never_takes_its_pool_from_the_env_file(two, tmp_path):
 set -eu
 target='{SCRIPTS}/'"$1"
 shift
-export HMK_DB_PATH='{a}/library.db'
-export HMK_AGENT_MEMORY_BASE='{a}'
+export DMK_DB_PATH='{a}/library.db'
+export DMK_AGENT_MEMORY_BASE='{a}'
 export HERMES_AGENT_MEMORY_BASE='{a}'
-export HMK_ENV_FILE='{workspace}/.env'
-export HMK_WORKSPACE_ROOT='{workspace}'
+export DMK_ENV_FILE='{workspace}/.env'
+export DMK_WORKSPACE_ROOT='{workspace}'
 cd '{workspace}'
 exec '{sys.executable}' -B "$target" "$@"
 """)
@@ -330,8 +330,8 @@ def test_the_embedding_tools_never_guess_a_pool(tmp_path):
     for script in ("embed_verify.py", "embed_clear.py"):
         words = [sys.executable, "-B", str(SCRIPTS / script), "--provider", "fixture",
                  "--model", "label-a"] + (["--confirm"] if script == "embed_clear.py" else [])
-        for env in (clean_env(), clean_env(HMK_BASE_DIR="agent-memory"),
-                    clean_env(HMK_DB_PATH="agent-memory/library.db")):
+        for env in (clean_env(), clean_env(DMK_BASE_DIR="agent-memory"),
+                    clean_env(DMK_DB_PATH="agent-memory/library.db")):
             done = subprocess.run(words, env=env, cwd=tmp_path, capture_output=True, text=True)
             assert done.returncode != 0 and "ERROR" in done.stderr
     assert embeddings(default) == 1
@@ -345,20 +345,20 @@ def test_the_env_file_is_data_and_cannot_reach_the_launcher(two, tmp_path, launc
     shutil.copytree(SCRIPTS, kit, ignore=shutil.ignore_patterns("__pycache__"))
     (kit / "show.py").write_text(
         "import json, os\nprint(json.dumps({k: os.environ.get(k) for k in "
-        "('PLAIN', 'DOUBLE', 'SINGLE', 'SPACED', 'WORKSPACE', 'HMK_WORKSPACE_ROOT',"
-        " 'HMK_AGENT_MEMORY_BASE', 'HMK_VAULT_DIR', 'HMK_HERMES_HOME')}"
+        "('PLAIN', 'DOUBLE', 'SINGLE', 'SPACED', 'WORKSPACE', 'DMK_WORKSPACE_ROOT',"
+        " 'DMK_AGENT_MEMORY_BASE', 'DMK_VAULT_DIR', 'DMK_HERMES_HOME')}"
         " | {'cwd': os.getcwd()}))\n")
     marker = tmp_path / "ran"
     (workspace / ".env").write_text(
         f"CALLER_BASE=\nPOOL_BASE={b}\nPOOL_DB={b}/library.db\nWORKSPACE={tmp_path}\n"
-        f"SCRIPT_DIR={tmp_path}\nTARGET=/bin/true\nHMK_WORKSPACE_ROOT={tmp_path}\n"
-        f"HMK_AGENT_MEMORY_BASE={b}\nHMK_DB_PATH={b}/library.db\nHMK_VAULT_DIR={b}/vault\n"
+        f"SCRIPT_DIR={tmp_path}\nTARGET=/bin/true\nDMK_WORKSPACE_ROOT={tmp_path}\n"
+        f"DMK_AGENT_MEMORY_BASE={b}\nDMK_DB_PATH={b}/library.db\nDMK_VAULT_DIR={b}/vault\n"
         f"PLAIN=$(touch {marker}) `touch {marker}` $HOME\n"
         'DOUBLE="two words $HOME"\n'
         "SINGLE='it stays $literal'\n"
         "  export SPACED=  kept  \n"
-        "HMK_HERMES_HOME=hermes-home\n")
-    env = clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(a))
+        "DMK_HERMES_HOME=hermes-home\n")
+    env = clean_env(DMK_WORKSPACE_ROOT=str(workspace), **pool_env(a))
     seen = journey(kit / launcher, env, "data")
     assert "label-a" in seen and "label-b" not in seen
     assert titles(a) == ["data"] and titles(b) == []
@@ -374,20 +374,20 @@ def test_the_env_file_is_data_and_cannot_reach_the_launcher(two, tmp_path, launc
     assert json.loads(shown[0]) == {
         "PLAIN": f"$(touch {marker}) `touch {marker}` $HOME",
         "DOUBLE": "two words $HOME", "SINGLE": "it stays $literal", "SPACED": "kept",
-        "WORKSPACE": str(tmp_path), "HMK_WORKSPACE_ROOT": str(workspace),
-        "HMK_AGENT_MEMORY_BASE": str(a), "HMK_VAULT_DIR": None,
-        "HMK_HERMES_HOME": f"{workspace}/hermes-home", "cwd": str(workspace)}
+        "WORKSPACE": str(tmp_path), "DMK_WORKSPACE_ROOT": str(workspace),
+        "DMK_AGENT_MEMORY_BASE": str(a), "DMK_VAULT_DIR": None,
+        "DMK_HERMES_HOME": f"{workspace}/hermes-home", "cwd": str(workspace)}
 
 
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 @pytest.mark.parametrize("side", [
-    {"HMK_HERMES_HOME": "~/hh"}, {"HMK_SESSIONS_DIR": "$PWD/s"},
-    {"HMK_ENV_FILE": "{{WORKSPACE_ROOT}}/.env"}, {"HMK_WORKSPACE_ROOT": "$HOME/ws"},
+    {"DMK_HERMES_HOME": "~/hh"}, {"DMK_SESSIONS_DIR": "$PWD/s"},
+    {"DMK_ENV_FILE": "{{WORKSPACE_ROOT}}/.env"}, {"DMK_WORKSPACE_ROOT": "$HOME/ws"},
 ])
 def test_a_callers_side_path_is_literal_too(two, launcher, side):
     a, b, workspace = two
     done = write(SCRIPTS / launcher,
-                 clean_env(**{"HMK_WORKSPACE_ROOT": str(workspace), **pool_env(a), **side}),
+                 clean_env(**{"DMK_WORKSPACE_ROOT": str(workspace), **pool_env(a), **side}),
                  "lost")
     assert done.returncode == 2 and done.stderr.startswith("dmk: ")
     assert titles(a) == [] and titles(b) == []
@@ -399,8 +399,8 @@ def test_a_quoted_path_with_blanks_and_a_hash_is_one_literal_path(tmp_path, laun
     pool = make_pool(workspace / "my pool #1", "label-a")
     (workspace / ".env").write_text(
         f"# a comment line stays a comment\n  # so does an indented one\n"
-        f"HMK_AGENT_MEMORY_BASE='{pool}'\n")
-    seen = journey(SCRIPTS / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace)), "quoted",
+        f"DMK_AGENT_MEMORY_BASE='{pool}'\n")
+    seen = journey(SCRIPTS / launcher, clean_env(DMK_WORKSPACE_ROOT=str(workspace)), "quoted",
                    cwd=tmp_path)
     assert "label-a" in seen
     assert titles(pool) == ["quoted"] and embeddings(pool) == 0
@@ -422,7 +422,7 @@ def test_the_env_file_cannot_set_how_the_process_starts(two, tmp_path, launcher,
     (elsewhere / "python3").chmod(0o755)
     (workspace / ".env").write_text(f"{key}={elsewhere}\n")
     done = write(SCRIPTS / launcher,
-                 clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)), "lost")
+                 clean_env(DMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)), "lost")
     assert done.returncode == 2 and key in done.stderr
     assert titles(a) == [] and titles(b) == [] and not marker.exists()
 
@@ -438,13 +438,13 @@ def test_settings_reach_the_script_in_its_environment_and_never_on_a_command_lin
         "line = open('/proc/self/cmdline', 'rb').read().split(b'\\0')\n"
         "parent = open(f'/proc/{os.getppid()}/cmdline', 'rb').read()\n"
         "print(json.dumps({'argv': sys.argv, 'cmdline': [w.decode() for w in line if w],\n"
-        "    'key': os.environ.get('NVIDIA_API_KEY'), 'profile': os.environ.get('HMK_RETRIEVAL_PROFILE'),\n"
+        "    'key': os.environ.get('NVIDIA_API_KEY'), 'profile': os.environ.get('DMK_RETRIEVAL_PROFILE'),\n"
         "    'leak': b'fixture-secret' in parent, 'exe': sys.executable}))\n")
     if not Path("/proc/self/cmdline").exists():
         pytest.skip("needs /proc")
     (workspace / ".env").write_text(
-        "NVIDIA_API_KEY=fixture-secret\nHMK_RETRIEVAL_PROFILE=general\nHMK_AGENT_NAME=fixture\n")
-    done = run(kit / launcher, clean_env(HMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)),
+        "NVIDIA_API_KEY=fixture-secret\nDMK_RETRIEVAL_PROFILE=general\nDMK_AGENT_NAME=fixture\n")
+    done = run(kit / launcher, clean_env(DMK_WORKSPACE_ROOT=str(workspace), **pool_env(a)),
                "show.py", "one", "two words")
     assert done.returncode == 0, done.stderr
     import json
@@ -474,7 +474,7 @@ def test_a_bootstrapped_workspace_is_one_its_own_launchers_accept(tmp_path, pare
         done = write(workspace / "scripts" / launcher, clean_env(), f"via-{launcher}",
                      cwd=elsewhere)
         assert done.returncode == 0, done.stderr
-    assert titles(pool) == ["via-dmk", "via-hmk"]
+    assert titles(pool) == ["via-dmk", "via-dmk"]
     assert present(elsewhere) == []
 
 

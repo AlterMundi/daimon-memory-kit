@@ -72,8 +72,8 @@ def convert_pdf_via_ocr(path: Path) -> str:
             "pdf conversion produced empty markdown and OCR fallback is unavailable "
             "(install ocrmypdf + tesseract)"
         )
-    languages = os.environ.get("HMK_OCR_LANGS", "eng")
-    with tempfile.TemporaryDirectory(prefix="hmk-ocr-") as tmpdir:
+    languages = os.environ.get("DMK_OCR_LANGS", "eng")
+    with tempfile.TemporaryDirectory(prefix="dmk-ocr-") as tmpdir:
         ocr_pdf = Path(tmpdir) / "ocr-output.pdf"
         cmd = [
             "ocrmypdf",

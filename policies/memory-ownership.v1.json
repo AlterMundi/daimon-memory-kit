@@ -15,7 +15,7 @@
       },
       "replicas": [
         {
-          "store": "hmk",
+          "store": "dmk",
           "role": "retrieval-index",
           "shelf": "evidence",
           "rebuildable": true
@@ -40,7 +40,7 @@
       },
       "replicas": [
         {
-          "store": "hmk",
+          "store": "dmk",
           "role": "retrieval-index",
           "shelf": "library",
           "rebuildable": true
@@ -48,13 +48,13 @@
       ]
     },
     {
-      "id": "hmk-native-memory",
+      "id": "dmk-native-memory",
       "selector": {
-        "kind": "hmk-record",
+        "kind": "dmk-record",
         "origin": "native"
       },
       "authority": {
-        "store": "hmk",
+        "store": "dmk",
         "role": "source"
       },
       "replicas": []

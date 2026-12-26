@@ -20,14 +20,14 @@ def _require(name: str, value):
     if value is None:
         _sys.stderr.write(
             f"ERROR: continuityctl needs {name} resolvable from env.\n"
-            "       Load your agent's .env before running. The 'hmk' wrapper\n"
+            "       Load your agent's .env before running. The 'dmk' wrapper\n"
             "       does this automatically. See hermes-memory-kit v3.0 docs.\n"
         )
         _sys.exit(2)
     return value
 
 
-AGENT_MEMORY_BASE = _resolve(["HMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "HMK_BASE_DIR"])
+AGENT_MEMORY_BASE = _resolve(["DMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "DMK_BASE_DIR"])
 
 # The module-level constants below are lazy-built from the cascade roots.
 # If roots are None, downstream functions will hit _require() and hard-fail.
@@ -191,7 +191,7 @@ def main():
 
     args = parser.parse_args()
     if args.command != "rehydrate":
-        _require("HMK_AGENT_MEMORY_BASE", AGENT_MEMORY_BASE)
+        _require("DMK_AGENT_MEMORY_BASE", AGENT_MEMORY_BASE)
 
     if args.command == "show":
         if args.json:

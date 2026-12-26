@@ -279,7 +279,7 @@ def advance(job, job_path, work, proposer, *, database, steps=4, retrieval='hybr
     if type(steps) is not int or not 1 <= steps <= 32:
         raise ValueError('navigation invocation requires a finite step budget')
     if 'navigation' not in job:
-        job['navigation'] = dict(schema='hmk.selection-navigation/v1',canon=[],partial={},steps=[])
+        job['navigation'] = dict(schema='dmk.selection-navigation/v1',canon=[],partial={},steps=[])
         checkpoint(job_path,job)
     state = job['navigation']
     binding = job['inputs']['context']

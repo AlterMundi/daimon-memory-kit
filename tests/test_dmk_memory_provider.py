@@ -1,4 +1,4 @@
-"""Unit tests for the hmk-memory MemoryProvider plugin."""
+"""Unit tests for the dmk-memory MemoryProvider plugin."""
 from __future__ import annotations
 
 import os
@@ -10,8 +10,8 @@ import pytest
 # ---- name property + smoke -------------------------------------------------
 
 def test_name(provider_module):
-    p = provider_module.HMKMemoryProvider()
-    assert p.name == "hmk-memory"
+    p = provider_module.DMKMemoryProvider()
+    assert p.name == "dmk-memory"
 
 
 def test_register_invokes_ctx(provider_module):
@@ -23,12 +23,12 @@ def test_register_invokes_ctx(provider_module):
 
     provider_module.register(Ctx())
     assert len(captured) == 1
-    assert captured[0].name == "hmk-memory"
+    assert captured[0].name == "dmk-memory"
 
 
 def test_status_dispatch_accepts_argparse_namespace(cli_module, env_isolation, capsys):
     """The common dispatcher always passes args, including for status."""
-    result = cli_module.hmk_memory_command(Namespace(hmk_memory_command="status"))
+    result = cli_module.dmk_memory_command(Namespace(dmk_memory_command="status"))
     assert result == 2
     assert "DB_PATH" in capsys.readouterr().out
 
@@ -36,18 +36,18 @@ def test_status_dispatch_accepts_argparse_namespace(cli_module, env_isolation, c
 # ---- is_available variants -------------------------------------------------
 
 def test_is_available_no_db(provider_module, env_isolation):
-    p = provider_module.HMKMemoryProvider()
+    p = provider_module.DMKMemoryProvider()
     assert p.is_available() is False
 
 
 def test_is_available_only_db_path_set(
     provider_module, env_isolation, monkeypatch, tmp_db_factory
 ):
-    """HMK_DB_PATH alone is NOT enough — BASE_DIR must also resolve."""
+    """DMK_DB_PATH alone is NOT enough — BASE_DIR must also resolve."""
     base = tmp_db_factory(with_engram=True)
-    monkeypatch.setenv("HMK_DB_PATH", str(base / "library.db"))
-    # Note: HMK_AGENT_MEMORY_BASE intentionally NOT set.
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_DB_PATH", str(base / "library.db"))
+    # Note: DMK_AGENT_MEMORY_BASE intentionally NOT set.
+    p = provider_module.DMKMemoryProvider()
     assert p.is_available() is False
 
 
@@ -55,8 +55,8 @@ def test_is_available_engram_db(
     provider_module, env_isolation, monkeypatch, tmp_db_factory
 ):
     base = tmp_db_factory(with_engram=True)
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    p = provider_module.DMKMemoryProvider()
     assert p.is_available() is True
 
 
@@ -64,8 +64,8 @@ def test_is_available_legacy_db_no_engram(
     provider_module, env_isolation, monkeypatch, tmp_db_factory
 ):
     base = tmp_db_factory(with_engram=False)
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    p = provider_module.DMKMemoryProvider()
     # Provider stays available even without ENGRAM — falls back to hybrid_pack.
     assert p.is_available() is True
 
@@ -76,8 +76,8 @@ def test_is_available_corrupt_db(
     base = tmp_path / "agent-memory"
     base.mkdir()
     (base / "library.db").write_bytes(b"not a sqlite file at all")
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    p = provider_module.DMKMemoryProvider()
     assert p.is_available() is False
 
 
@@ -87,8 +87,8 @@ def test_initialize_stores_session_and_hermes_home(
     provider_module, env_isolation, monkeypatch, tmp_db_factory, tmp_path
 ):
     base = tmp_db_factory(with_engram=True)
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    p = provider_module.DMKMemoryProvider()
     hh = str(tmp_path / "hermes-home")
     p.initialize(session_id="sess-1", hermes_home=hh)
     assert p._session_id == "sess-1"
@@ -99,8 +99,8 @@ def test_initialize_uses_engram_pack_when_columns_present(
     provider_module, env_isolation, monkeypatch, tmp_db_factory
 ):
     base = tmp_db_factory(with_engram=True)
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    p = provider_module.DMKMemoryProvider()
     p.initialize(session_id="s", hermes_home="/x")
     assert p._engram_available is True
     assert p._retriever == "engram_pack"
@@ -110,8 +110,8 @@ def test_initialize_falls_back_to_hybrid_pack_without_engram(
     provider_module, env_isolation, monkeypatch, tmp_db_factory
 ):
     base = tmp_db_factory(with_engram=False)
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    p = provider_module.DMKMemoryProvider()
     p.initialize(session_id="s", hermes_home="/x")
     assert p._engram_available is False
     assert p._retriever == "hybrid_pack"
@@ -121,13 +121,13 @@ def test_initialize_reads_env_overrides(
     provider_module, env_isolation, monkeypatch, tmp_db_factory
 ):
     base = tmp_db_factory(with_engram=True)
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    monkeypatch.setenv("HMK_PROVIDER_LIMIT", "12")
-    monkeypatch.setenv("HMK_PROVIDER_THRESHOLD", "0.5")
-    monkeypatch.setenv("HMK_PROVIDER_BUDGET_TOKENS", "800")
-    monkeypatch.setenv("HMK_PROVIDER_QUOTA_EPISODIC", "1")
-    monkeypatch.setenv("HMK_PROVIDER_SHELVES", "library, evidence ,plans")
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    monkeypatch.setenv("DMK_PROVIDER_LIMIT", "12")
+    monkeypatch.setenv("DMK_PROVIDER_THRESHOLD", "0.5")
+    monkeypatch.setenv("DMK_PROVIDER_BUDGET_TOKENS", "800")
+    monkeypatch.setenv("DMK_PROVIDER_QUOTA_EPISODIC", "1")
+    monkeypatch.setenv("DMK_PROVIDER_SHELVES", "library, evidence ,plans")
+    p = provider_module.DMKMemoryProvider()
     p.initialize(session_id="s", hermes_home="/x")
     assert p._limit == 12
     assert p._threshold == 0.5
@@ -162,8 +162,8 @@ class _FakeMC:
 
 def _initialized(provider_module, monkeypatch, tmp_db_factory, *, with_engram=True):
     base = tmp_db_factory(with_engram=with_engram)
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    p = provider_module.HMKMemoryProvider()
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    p = provider_module.DMKMemoryProvider()
     p.initialize(session_id="s", hermes_home="/x")
     return p
 
@@ -277,7 +277,7 @@ def test_system_prompt_block_hybrid_mode(
 # ---- required no-op methods ------------------------------------------------
 
 def test_get_tool_schemas_exposes_librarian(provider_module):
-    schemas = provider_module.HMKMemoryProvider().get_tool_schemas()
+    schemas = provider_module.DMKMemoryProvider().get_tool_schemas()
     assert len(schemas) == 1
     schema = schemas[0]
     assert schema["name"] == "librarian"
@@ -287,21 +287,21 @@ def test_get_tool_schemas_exposes_librarian(provider_module):
 
 
 def test_handle_tool_call_raises_not_implemented(provider_module):
-    p = provider_module.HMKMemoryProvider()
+    p = provider_module.DMKMemoryProvider()
     with pytest.raises(NotImplementedError):
         p.handle_tool_call("anything", {})
 
 
 def test_get_config_schema_empty_for_env_var_only(provider_module):
-    assert provider_module.HMKMemoryProvider().get_config_schema() == []
+    assert provider_module.DMKMemoryProvider().get_config_schema() == []
 
 
 def test_save_config_noop(provider_module, tmp_path):
-    p = provider_module.HMKMemoryProvider()
+    p = provider_module.DMKMemoryProvider()
     # Should not raise, should not write anything.
     p.save_config({"foo": "bar"}, str(tmp_path))
     assert list(tmp_path.iterdir()) == []
 
 
 def test_shutdown_noop(provider_module):
-    provider_module.HMKMemoryProvider().shutdown()
+    provider_module.DMKMemoryProvider().shutdown()

@@ -40,7 +40,7 @@ compression:
   protect_last_n: 20
 
 memory:
-  provider: hmk-memory
+  provider: dmk-memory
   memory_enabled: false
   user_profile_enabled: false
   memory_char_limit: 3000
@@ -71,4 +71,4 @@ plugins:
   disabled:
     - dialogue-handoff
   enabled:
-    - hmk-memory
+    - dmk-memory

@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def cli(pool, command, *args):
     return subprocess.check_output(
         [str(ROOT/'scripts'/command), 'memoryctl.py', *args],
-        env={**os.environ, 'HMK_WORKSPACE_ROOT': str(pool),
-             'HMK_AGENT_MEMORY_BASE': str(pool), 'HMK_DB_PATH': str(pool/'library.db')},
+        env={**os.environ, 'DMK_WORKSPACE_ROOT': str(pool),
+             'DMK_AGENT_MEMORY_BASE': str(pool), 'DMK_DB_PATH': str(pool/'library.db')},
         text=True, timeout=15,
     )
 
@@ -33,7 +33,7 @@ def run(matrix_root):
         cli(source, 'dmk', 'add-text', '--shelf', 'episodes', '--title', 'Workshop encounter',
             '--raw', 'An initial report placed the workshop at the north studio.',
             '--metadata-json', json.dumps({'mode': 'reported', 'source_event_id': 'fixture:first'}))
-        cli(source, 'hmk', 'add-text', '--shelf', 'library', '--title', 'Workshop tools',
+        cli(source, 'dmk', 'add-text', '--shelf', 'library', '--title', 'Workshop tools',
             '--raw', 'Mara brought the prototype clamps to the workshop.')
         with closing(sqlite3.connect(source/'library.db')) as db:
             first, other = [row[0] for row in db.execute('SELECT id FROM chapters ORDER BY id')]
@@ -45,7 +45,7 @@ def run(matrix_root):
 
         roots = [('memory', source)]
         selection = {'schema': preserve_memory.SELECTION,
-                     'hmk': [{'source_id': 'memory-001', 'path': 'library.db'}]}
+                     'dmk': [{'source_id': 'memory-001', 'path': 'library.db'}]}
         profile = case/'profile'
         preserve_memory.build(archive.discover('Fictional being', roots), selection, profile,
                               writers_stopped=True)
@@ -61,11 +61,11 @@ def run(matrix_root):
         assert report['complete_available_content']
         pool = stage/'payload/memory-001'
         assert preserve_memory.database_state(pool/'library.db') == fingerprint
-        for entry in ('dmk', 'hmk'):
+        for entry in ('dmk', 'dmk'):
             assert 'south studio' in cli(pool, entry, 'expand', '--id', str(first))
             assert 'north studio' in cli(pool, entry, 'history', '--id', str(first))
         print(json.dumps({'archive_bytes': packet.stat().st_size, 'schema': archive.ARCHIVE_SCHEMA,
-                          'database_history_and_links': 'verified', 'entry_points': ['dmk', 'hmk'],
+                          'database_history_and_links': 'verified', 'entry_points': ['dmk', 'dmk'],
                           'cloud_calls': 0}))
 
 

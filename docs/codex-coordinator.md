@@ -16,11 +16,11 @@ An illustrative fictional request, after observing a genuinely new native note:
 
 ```json
 {
-  "schema": "hmk.codex-coordinator.request/v1",
+  "schema": "dmk.codex-coordinator.request/v1",
   "database": "/authorized-fictional-canon/library.db",
   "codex_home": "/isolated-fictional-receiver/codex-home",
   "selection": {
-    "schema": "hmk.codex-projection.selection/v1",
+    "schema": "dmk.codex-projection.selection/v1",
     "being_ref": "fixture:being:ilex",
     "body_ref": "fixture:body:voice",
     "records": []
@@ -116,7 +116,7 @@ foreground procedure.
 
 The [stage-six receiving report](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-11-persistent-codex-coordinator.md)
 qualifies the explicit coordinator with OpenAI Codex Sol6.1 low on the labelled
-`0.160.0-hmk.1` fork. Actual process restart, new note capture, post-commit fault
+`0.160.0-dmk.1` fork. Actual process restart, new note capture, post-commit fault
 and replay, source correction, real expiry, fresh-thread action, clean restoration
 and configuration rollback pass. Production remains manual.
 

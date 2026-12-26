@@ -19,7 +19,7 @@ def api(monkeypatch):
 
 
 def request(api,root,model='deepseek-flash',phase='narrative_generation'):
-    value=dict(format='hmk-fictional-receiving-request/v1',model=model,phase=phase,
+    value=dict(format='dmk-fictional-receiving-request/v1',model=model,phase=phase,
         reasoning_effort='low',fresh_context=True,tools_allowed=False,native_memory_allowed=False,
         messages=[dict(role='system',content='Fictional JSON.'),dict(role='user',content='Evidence only.')],
         response_schema={'type':'object'})
@@ -90,7 +90,7 @@ def test_output_override_is_explicit_and_cannot_change_receiving_profile(api,tmp
     value['output_token_limit']=32768
     with pytest.raises(ValueError,match='fictional operation'):
         api.parameters(value,'deepseek')
-    value.update(format='hmk-fictional-memory-operation/v1',fictional=True,
+    value.update(format='dmk-fictional-memory-operation/v1',fictional=True,
                  phase='consolidation_review')
     assert api.parameters(value,'deepseek')['max_tokens']==32768
     for invalid in [True,0,32769,'32768']:

@@ -16,7 +16,7 @@ For each agent, everything it needs lives inside its own workspace:
 │   └── .env             ← canonical real file (Hermes upstream writes here with os.replace)
 ├── agent-memory/        durable memory (library.db, state, episodes, plans, index)
 ├── wiki/                optional generated DMK projection (never the LLM Wiki)
-├── scripts/             tooling (hmk, memoryctl, continuityctl, ...)
+├── scripts/             tooling (dmk, memoryctl, continuityctl, ...)
 ├── app/                 hermes-agent upstream clone (user installs)
 └── venv/                Python venv for app/ (user creates)
 
@@ -74,15 +74,15 @@ Every script in the kit checks the cascade and hard-fails if the agent's `.env` 
 
 | Resource | Canonical env | Legacy fallbacks | If unset |
 | --- | --- | --- | --- |
-| Agent memory root | `HMK_AGENT_MEMORY_BASE` | `AGENT_MEMORY_BASE`, `HMK_BASE_DIR` | hard fail |
-| Library DB | `HMK_DB_PATH` (optional override) | derived from root | hard fail |
-| Hermes home | `HMK_HERMES_HOME` | `HERMES_HOME` | hard fail for handoff plugin |
-| Sessions dir | `HMK_SESSIONS_DIR` | derived from `HMK_HERMES_HOME` | hard fail |
-| Handoff file | `HMK_DIALOGUE_HANDOFF_PATH` | derived from `HMK_AGENT_MEMORY_BASE` | hard fail for plugin |
-| Always-context | `HMK_ALWAYS_CONTEXT_PATH` | derived from `HMK_AGENT_MEMORY_BASE` | hard fail for plugin |
-| Vault (wiki) | `HMK_VAULT_DIR` | — | derived from workspace root |
+| Agent memory root | `DMK_AGENT_MEMORY_BASE` | `AGENT_MEMORY_BASE`, `DMK_BASE_DIR` | hard fail |
+| Library DB | `DMK_DB_PATH` (optional override) | derived from root | hard fail |
+| Hermes home | `DMK_HERMES_HOME` | `HERMES_HOME` | hard fail for handoff plugin |
+| Sessions dir | `DMK_SESSIONS_DIR` | derived from `DMK_HERMES_HOME` | hard fail |
+| Handoff file | `DMK_DIALOGUE_HANDOFF_PATH` | derived from `DMK_AGENT_MEMORY_BASE` | hard fail for plugin |
+| Always-context | `DMK_ALWAYS_CONTEXT_PATH` | derived from `DMK_AGENT_MEMORY_BASE` | hard fail for plugin |
+| Vault (wiki) | `DMK_VAULT_DIR` | — | derived from workspace root |
 
-The `dmk` wrapper loads each agent's `.env` and absolutizes relative paths against `HMK_WORKSPACE_ROOT`. You never run kit commands without the wrapper unless you source the `.env` yourself.
+The `dmk` wrapper loads each agent's `.env` and absolutizes relative paths against `DMK_WORKSPACE_ROOT`. You never run kit commands without the wrapper unless you source the `.env` yourself.
 
 ## Running two agents on one host
 
@@ -110,8 +110,8 @@ You see an explicit error, never a silent write to another agent's tree:
 
 ```
 $ python3 scripts/memoryctl.py stats
-ERROR: memoryctl needs HMK_AGENT_MEMORY_BASE (canonical) or
-       AGENT_MEMORY_BASE / HMK_BASE_DIR / HMK_DB_PATH in the
+ERROR: memoryctl needs DMK_AGENT_MEMORY_BASE (canonical) or
+       AGENT_MEMORY_BASE / DMK_BASE_DIR / DMK_DB_PATH in the
        environment for initializing the library DB.
 ```
 

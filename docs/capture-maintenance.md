@@ -282,7 +282,7 @@ evidence or add links. It keeps the earlier decision and review receipts.
 
 ## Capture one explicitly selected native conversation
 
-A new scoped `hmk.codex-hook-binding/v2` may set `selected_session_id` to the
+A new scoped `dmk.codex-hook-binding/v2` may set `selected_session_id` to the
 exact native session UUID from the receiving Conversation binding. Both its
 session and workspace must match the native source. Other sessions in the same
 workspace are excluded before opening their rollouts. Forward activation

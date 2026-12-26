@@ -68,7 +68,7 @@ leaves the phase pending with a safe error class, not its message or source text
 
 ## Observation
 
-`worker-status.json` implements `hmk.worker-status/v1`, with an opaque owner ID,
+`worker-status.json` implements `dmk.worker-status/v1`, with an opaque owner ID,
 start/update timestamps, current phase, completed step count, last phase states
 and explicit remaining work. It contains no source text or private paths. It is
 written before phase invocation and after each returned result. A killed process
@@ -79,7 +79,7 @@ that did not move (batch, since, cycles, safe reason, operation) and `set_aside`
 being set aside; see [when capture stops](capture-maintenance.md#when-capture-stops).
 
 ```text
-hmk memory_worker.py status --state-dir /selected/private/producer
+dmk memory_worker.py status --state-dir /selected/private/producer
 ```
 
 This read performs no source capture, provider lookup, model request or resume.
@@ -115,11 +115,11 @@ results remain unchanged. The full capture binding (including source roots and
 capture settings) stays separate from model context; subject and source instance
 must agree, and the inbox still validates the complete immutable binding.
 
-Create a private `hmk.worker-profile/v1` JSON file with absolute paths:
+Create a private `dmk.worker-profile/v1` JSON file with absolute paths:
 
 ```json
 {
-  "schema": "hmk.worker-profile/v1",
+  "schema": "dmk.worker-profile/v1",
   "database": "/selected/memory/library.db",
   "memory_base": "/selected/memory",
   "inbox": "/selected/capture.sqlite",
@@ -173,8 +173,8 @@ their original journal. A new generation selection cannot use a missing old
 receipt as permission to dispatch Sol or repeat the original call.
 
 ```sh
-hmk memory_runtime.py run --profile /selected/worker.json
-hmk memory_runtime.py status --profile /selected/worker.json
+dmk memory_runtime.py run --profile /selected/worker.json
+dmk memory_runtime.py status --profile /selected/worker.json
 ```
 
 The wrapper must first contain this delivery. `run` exits 0 when its owned phases
@@ -214,10 +214,10 @@ fix it and invoke `run` again. A retained failed, incomplete or uncertain paid
 attempt requires explicit reconciliation before a transport retry:
 
 ```sh
-hmk memory_runtime.py retry --profile /selected/worker.json \
+dmk memory_runtime.py retry --profile /selected/worker.json \
   --request /selected/producer/OPERATION/requests/HASH.json \
   --reason 'Credit restored; retained failed attempt inspected.'
-hmk memory_runtime.py run --profile /selected/worker.json
+dmk memory_runtime.py run --profile /selected/worker.json
 ```
 
 `retry` takes the same inbox worker lock, validates the established destination,
@@ -377,7 +377,7 @@ invocation and is not appropriate. An active timer alone does not prove worker
 health. Integration is tracked in
 [Telecodex #82](https://github.com/AlterMundi/telecodex/issues/82#issuecomment-6144870671).
 
-For newly selected sessions, `hmk.codex-hook-binding/v2` retains all v1 fields and
+For newly selected sessions, `dmk.codex-hook-binding/v2` retains all v1 fields and
 requires a timezone-aware `sessions_started_at_or_after`. Admission checks the
 transcript's session creation timestamp and original working directory, as well
 as the hook working directory and exact session ID. A late event does not make

@@ -1,8 +1,8 @@
-"""hmk-memory — long-term memory provider backed by hermes-memory-kit's library.db.
+"""dmk-memory — long-term memory provider backed by hermes-memory-kit's library.db.
 
 This plugin implements the Hermes Agent ``MemoryProvider`` ABC. On every API
 call the active provider receives the user's message via ``prefetch(query)``
-and may inject recalled context into the conversation. ``hmk-memory`` answers
+and may inject recalled context into the conversation. ``dmk-memory`` answers
 that call by running ``memoryctl.engram_pack`` (RRF over episodic / semantic /
 procedural buckets) or, as a fallback when the DB does not yet have the
 ENGRAM schema applied, ``memoryctl.hybrid_pack`` — and returns the result as
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 #   - root layout: hermes_home IS the workspace, scripts/ is a child of it.
 #     Example: ~/.hermes/  →  ~/.hermes/scripts/memoryctl.py
 # Lookup priority:
-#   1. HMK_MEMORYCTL_PATH    — explicit override for non-standard deploys
+#   1. DMK_MEMORYCTL_PATH    — explicit override for non-standard deploys
 #   2. <hermes_home>/../scripts/memoryctl.py  (workspace layout)
 #   3. <hermes_home>/scripts/memoryctl.py     (root layout)
 #   4. importlib.import_module("memoryctl") — PYTHONPATH lookup (rare)
@@ -47,14 +47,14 @@ logger = logging.getLogger(__name__)
 # would be host-specific and break profile isolation.
 # ---------------------------------------------------------------------------
 def _import_memoryctl(hermes_home: Optional[str] = None):
-    candidates: List[Optional[str]] = [os.environ.get("HMK_MEMORYCTL_PATH")]
+    candidates: List[Optional[str]] = [os.environ.get("DMK_MEMORYCTL_PATH")]
     if hermes_home:
         hh = Path(hermes_home)
         candidates.append(str(hh.parent / "scripts" / "memoryctl.py"))
         candidates.append(str(hh / "scripts" / "memoryctl.py"))
     for c in candidates:
         if c and Path(c).is_file():
-            spec = iu.spec_from_file_location("hmk_memoryctl", c)
+            spec = iu.spec_from_file_location("dmk_memoryctl", c)
             mod = iu.module_from_spec(spec)
             assert spec.loader is not None
             spec.loader.exec_module(mod)
@@ -65,11 +65,11 @@ def _import_memoryctl(hermes_home: Optional[str] = None):
 # ---------------------------------------------------------------------------
 # Env-var resolution mirroring memoryctl.py exactly.
 # memoryctl.connect() requires BOTH BASE_DIR and DB_PATH non-None and
-# sys.exit(2) otherwise. BASE_DIR comes from HMK_AGENT_MEMORY_BASE /
-# AGENT_MEMORY_BASE / HMK_BASE_DIR — HMK_DB_PATH does NOT contribute to it.
+# sys.exit(2) otherwise. BASE_DIR comes from DMK_AGENT_MEMORY_BASE /
+# AGENT_MEMORY_BASE / DMK_BASE_DIR — DMK_DB_PATH does NOT contribute to it.
 # ---------------------------------------------------------------------------
 def _resolve_base_dir() -> Optional[str]:
-    for k in ("HMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "HMK_BASE_DIR"):
+    for k in ("DMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "DMK_BASE_DIR"):
         v = os.environ.get(k)
         if v:
             return v
@@ -77,7 +77,7 @@ def _resolve_base_dir() -> Optional[str]:
 
 
 def _resolve_db_path() -> Optional[str]:
-    direct = os.environ.get("HMK_DB_PATH")
+    direct = os.environ.get("DMK_DB_PATH")
     if direct:
         return direct
     base = _resolve_base_dir()
@@ -113,9 +113,9 @@ def _parse_csv(value: Any) -> Optional[List[str]]:
 LIBRARIAN_SCHEMA = {
     "name": "librarian",
     "description": (
-        "Read, write, and inspect durable knowledge in the local HMK library "
+        "Read, write, and inspect durable knowledge in the local DMK library "
         "(~/.hermes/agent-memory/library.db). It is authoritative for records "
-        "authored natively in HMK. Chapters ingested from an authoritative LLM "
+        "authored natively in DMK. Chapters ingested from an authoritative LLM "
         "Wiki are retrieval indexes of those files, not replacement sources. "
         "Anything saved here survives across sessions and can be retrieved by "
         "query or exact chapter id.\n\n"
@@ -173,7 +173,7 @@ LIBRARIAN_SCHEMA = {
 }
 
 
-class HMKMemoryProvider(MemoryProvider):
+class DMKMemoryProvider(MemoryProvider):
     """Long-term memory provider for Hermes Agent backed by library.db."""
 
     DEFAULT_QUOTAS = {"episodic": 2, "semantic": 4, "procedural": 2}
@@ -186,12 +186,12 @@ class HMKMemoryProvider(MemoryProvider):
 
     @property
     def name(self) -> str:
-        return "hmk-memory"
+        return "dmk-memory"
 
     def is_available(self) -> bool:
         # Both BASE_DIR and DB_PATH must resolve. memoryctl.connect() does
         # _require_config() and sys.exit(2) if either is missing — setting
-        # only HMK_DB_PATH would leave BASE_DIR=None and break the gateway
+        # only DMK_DB_PATH would leave BASE_DIR=None and break the gateway
         # at the first prefetch.
         if _resolve_base_dir() is None:
             return False
@@ -213,40 +213,40 @@ class HMKMemoryProvider(MemoryProvider):
         self._hermes_home = (
             kwargs.get("hermes_home")
             or os.environ.get("HERMES_HOME")
-            or os.environ.get("HMK_HERMES_HOME")
+            or os.environ.get("DMK_HERMES_HOME")
         )
         self._memoryctl = None  # lazy; first prefetch loads it
 
         self._engram_available = self._check_engram_columns()
-        self._retriever = os.environ.get("HMK_PROVIDER_RETRIEVER", self.DEFAULT_RETRIEVER)
+        self._retriever = os.environ.get("DMK_PROVIDER_RETRIEVER", self.DEFAULT_RETRIEVER)
         if self._retriever == "engram_pack" and not self._engram_available:
             logger.info(
-                "hmk-memory: ENGRAM columns not present, falling back to hybrid_pack"
+                "dmk-memory: ENGRAM columns not present, falling back to hybrid_pack"
             )
             self._retriever = "hybrid_pack"
 
         self._quotas = {
             "episodic": int(os.environ.get(
-                "HMK_PROVIDER_QUOTA_EPISODIC", self.DEFAULT_QUOTAS["episodic"])),
+                "DMK_PROVIDER_QUOTA_EPISODIC", self.DEFAULT_QUOTAS["episodic"])),
             "semantic": int(os.environ.get(
-                "HMK_PROVIDER_QUOTA_SEMANTIC", self.DEFAULT_QUOTAS["semantic"])),
+                "DMK_PROVIDER_QUOTA_SEMANTIC", self.DEFAULT_QUOTAS["semantic"])),
             "procedural": int(os.environ.get(
-                "HMK_PROVIDER_QUOTA_PROCEDURAL", self.DEFAULT_QUOTAS["procedural"])),
+                "DMK_PROVIDER_QUOTA_PROCEDURAL", self.DEFAULT_QUOTAS["procedural"])),
         }
-        self._limit = int(os.environ.get("HMK_PROVIDER_LIMIT", self.DEFAULT_LIMIT))
+        self._limit = int(os.environ.get("DMK_PROVIDER_LIMIT", self.DEFAULT_LIMIT))
         self._threshold = float(
-            os.environ.get("HMK_PROVIDER_THRESHOLD", self.DEFAULT_THRESHOLD)
+            os.environ.get("DMK_PROVIDER_THRESHOLD", self.DEFAULT_THRESHOLD)
         )
         self._budget = int(
-            os.environ.get("HMK_PROVIDER_BUDGET_TOKENS", self.DEFAULT_BUDGET_TOKENS)
+            os.environ.get("DMK_PROVIDER_BUDGET_TOKENS", self.DEFAULT_BUDGET_TOKENS)
         )
-        shelves = os.environ.get("HMK_PROVIDER_SHELVES", "").strip()
+        shelves = os.environ.get("DMK_PROVIDER_SHELVES", "").strip()
         self._shelves = (
             [s.strip() for s in shelves.split(",") if s.strip()] or None
         )
 
         logger.info(
-            "hmk-memory initialized: retriever=%s engram=%s limit=%d threshold=%.2f budget=%d shelves=%s",
+            "dmk-memory initialized: retriever=%s engram=%s limit=%d threshold=%.2f budget=%d shelves=%s",
             self._retriever,
             self._engram_available,
             self._limit,
@@ -260,7 +260,7 @@ class HMKMemoryProvider(MemoryProvider):
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
         if tool_name != "librarian":
-            raise NotImplementedError(f"hmk-memory: tool '{tool_name}' not implemented")
+            raise NotImplementedError(f"dmk-memory: tool '{tool_name}' not implemented")
 
         try:
             mc = self._get_memoryctl()
@@ -461,7 +461,7 @@ class HMKMemoryProvider(MemoryProvider):
         else:
             mode = "lexical+semantic hybrid retrieval"
         return (
-            "Long-term memory is available via hmk-memory: each turn you receive "
+            "Long-term memory is available via dmk-memory: each turn you receive "
             f"a 'Memoria relevante' block under the user message, derived from {mode}. "
             "Cite items as [mem:N] when you use them. "
             "Use the `librarian` tool to query, add, update, delete, expand, or inspect the durable library."
@@ -500,10 +500,10 @@ class HMKMemoryProvider(MemoryProvider):
                 rendered += '\nRetrieval degraded: some search backends were unavailable. These are the available attributed candidates.'
             return rendered
         except Exception as e:  # pragma: no cover - defensive
-            logger.warning("hmk-memory prefetch failed: %s", e)
+            logger.warning("dmk-memory prefetch failed: %s", e)
             return ""
         except SystemExit as e:  # pragma: no cover - defensive
-            logger.warning("hmk-memory prefetch failed: %s", e)
+            logger.warning("dmk-memory prefetch failed: %s", e)
             return ""
 
     def _render_items(self, items: List[Dict[str, Any]]) -> str:
@@ -549,4 +549,4 @@ class HMKMemoryProvider(MemoryProvider):
 
 def register(ctx) -> None:
     """Discovery entry point — Hermes calls this when scanning the plugin."""
-    ctx.register_memory_provider(HMKMemoryProvider())
+    ctx.register_memory_provider(DMKMemoryProvider())

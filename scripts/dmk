@@ -5,7 +5,7 @@
 #
 # Three things are fixed on entry and never reinterpreted:
 #   runtime    the scripts beside this launcher, wherever it was started from;
-#   workspace  HMK_WORKSPACE_ROOT, or the launcher's parent directory;
+#   workspace  DMK_WORKSPACE_ROOT, or the launcher's parent directory;
 #   pool       the caller's, or else the workspace .env's.
 # The workspace .env is read as data, one literal KEY=value per line. It is
 # never executed: nothing in it is expanded, it cannot reach this launcher's
@@ -24,11 +24,11 @@ refuse() {
     exit 2
 }
 
-DB_VARS="HMK_DB_PATH HERMES_DB_PATH"
-BASE_VARS="HMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE HMK_BASE_DIR HERMES_AGENT_MEMORY_BASE"
-POOL_VARS="$DB_VARS $BASE_VARS HMK_VAULT_DIR"
+DB_VARS="DMK_DB_PATH HERMES_DB_PATH"
+BASE_VARS="DMK_AGENT_MEMORY_BASE AGENT_MEMORY_BASE DMK_BASE_DIR HERMES_AGENT_MEMORY_BASE"
+POOL_VARS="$DB_VARS $BASE_VARS DMK_VAULT_DIR"
 # Other workspace paths; these may be written relative to the workspace.
-SIDE_VARS="HMK_ENV_FILE HMK_HERMES_HOME HMK_SESSIONS_DIR HMK_DIALOGUE_HANDOFF_PATH"
+SIDE_VARS="DMK_ENV_FILE DMK_HERMES_HOME DMK_SESSIONS_DIR DMK_DIALOGUE_HANDOFF_PATH"
 
 # A path value is taken as written or refused; it is never expanded.
 literal_path() {
@@ -47,11 +47,11 @@ case "$PYTHON" in
 esac
 
 # Workspace.
-WORKSPACE="${HMK_WORKSPACE_ROOT:-$(dirname "$SCRIPT_DIR")}"
-literal_path "the caller" HMK_WORKSPACE_ROOT "$WORKSPACE"
+WORKSPACE="${DMK_WORKSPACE_ROOT:-$(dirname "$SCRIPT_DIR")}"
+literal_path "the caller" DMK_WORKSPACE_ROOT "$WORKSPACE"
 case "$WORKSPACE" in
     /*) ;;
-    *) refuse "HMK_WORKSPACE_ROOT must be an absolute path: $WORKSPACE" ;;
+    *) refuse "DMK_WORKSPACE_ROOT must be an absolute path: $WORKSPACE" ;;
 esac
 [ -d "$WORKSPACE" ] || refuse "the workspace root is not a directory: $WORKSPACE"
 
@@ -81,7 +81,7 @@ read_env_file() {
         bare=1
         val="${val#"${val%%[![:space:]]*}"}"
         val="${val%"${val##*[![:space:]]}"}"
-        case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
+        case " $POOL_VARS $SIDE_VARS DMK_WORKSPACE_ROOT " in
             *" $key "*)
                 # A path: bare, or in single quotes, which are literal. It is
                 # checked where it is used, so a pool the file names does not
@@ -157,7 +157,7 @@ resolve_pool() {
                 POOL_DB="$val"
                 continue ;;
         esac
-        if [ "$var" = HMK_VAULT_DIR ]; then
+        if [ "$var" = DMK_VAULT_DIR ]; then
             POOL_VAULT="$val"
             continue
         fi
@@ -167,7 +167,7 @@ resolve_pool() {
         POOL_BASE="$val"
     done
     if [ -n "$POOL_DB$POOL_VAULT" ] && [ -z "$POOL_BASE" ]; then
-        refuse "$who names a database or vault without its memory base (HMK_AGENT_MEMORY_BASE)"
+        refuse "$who names a database or vault without its memory base (DMK_AGENT_MEMORY_BASE)"
     fi
     if [ -n "$POOL_BASE" ] && [ -z "$POOL_DB" ]; then
         POOL_DB="$POOL_BASE/library.db"
@@ -184,9 +184,9 @@ fi
 
 # The child's environment, built here and nowhere else: one record per line of
 # intent, "NAME=value" to set and "-NAME" to remove.
-RECORDS=("HMK_WORKSPACE_ROOT=$WORKSPACE")
+RECORDS=("DMK_WORKSPACE_ROOT=$WORKSPACE")
 for index in "${!FILE_KEYS[@]}"; do
-    case " $POOL_VARS $SIDE_VARS HMK_WORKSPACE_ROOT " in
+    case " $POOL_VARS $SIDE_VARS DMK_WORKSPACE_ROOT " in
         *" ${FILE_KEYS[$index]} "*) ;;
         *) RECORDS+=("${FILE_KEYS[$index]}=${FILE_VALS[$index]}") ;;
     esac
@@ -205,9 +205,9 @@ else
     done
 fi
 if [ -n "$POOL_VAULT" ]; then
-    RECORDS+=("HMK_VAULT_DIR=$POOL_VAULT")
+    RECORDS+=("DMK_VAULT_DIR=$POOL_VAULT")
 else
-    RECORDS+=("-HMK_VAULT_DIR")
+    RECORDS+=("-DMK_VAULT_DIR")
 fi
 for var in $SIDE_VARS; do
     value_of file "$var"

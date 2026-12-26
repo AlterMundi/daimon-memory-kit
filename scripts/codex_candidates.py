@@ -93,7 +93,7 @@ def candidate_event(row, stream, *, source_instance, subject):
 def preservation_receipt(event, bundle):
     return wire(
         dict(
-            schema="hmk.candidate-preserved/v1",
+            schema="dmk.candidate-preserved/v1",
             event_key=digest(
                 [event["stream_id"], event["event_id"], event["source_version"]]
             ),

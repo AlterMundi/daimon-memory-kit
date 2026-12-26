@@ -1,4 +1,4 @@
-"""Native continuity must not be reconstructed from unscoped HMK state."""
+"""Native continuity must not be reconstructed from unscoped DMK state."""
 import json
 import os
 from pathlib import Path
@@ -21,8 +21,8 @@ def run_rehydrate(tmp_path, *args):
                  base / "state" / "ACTIVE-CONTEXT.md", base / "state" / "NOW.md"):
         path.mkdir(exist_ok=True)
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HMK_", "HERMES_", "AGENT_MEMORY_"))}
-    env.update(HMK_HERMES_HOME=str(home), HMK_AGENT_MEMORY_BASE=str(base))
+           if not k.startswith(("DMK_", "HERMES_", "AGENT_MEMORY_"))}
+    env.update(DMK_HERMES_HOME=str(home), DMK_AGENT_MEMORY_BASE=str(base))
     return subprocess.run([sys.executable, str(ROOT / "scripts/continuityctl.py"),
                            "rehydrate", *args], env=env, text=True, capture_output=True)
 
@@ -44,9 +44,9 @@ def test_default_rehydrate_does_not_read_legacy_state_or_retrieve(tmp_path):
     assert not (tmp_path / "agent-memory/library.db").exists()
 
 
-def test_native_reentry_guidance_needs_no_hmk_roots(tmp_path):
+def test_native_reentry_guidance_needs_no_dmk_roots(tmp_path):
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HMK_", "HERMES_", "AGENT_MEMORY_"))}
+           if not k.startswith(("DMK_", "HERMES_", "AGENT_MEMORY_"))}
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/continuityctl.py"), "rehydrate",
          "--always-retrieve", "--max-dialogue-lines", "99"],

@@ -22,7 +22,7 @@ def preflight(value, binary=None):
         raise ValueError('selected generation does not use the native route')
     request = {
         'model': generation['model'],
-        'format': 'hmk-fictional-bounded-memory-operation/v1',
+        'format': 'dmk-fictional-bounded-memory-operation/v1',
         'source_scope': 'fictional',
         'fresh_context': True,
         'tools_allowed': False,

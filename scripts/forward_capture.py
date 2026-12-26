@@ -120,7 +120,7 @@ def activate(binding, backup, *, read_budget_bytes=4*1024*1024, include_selected
     inbox's forward capture of the same session began. Bytes at and after it
     are never read by this inbox, so the two inboxes cannot overlap.
     """
-    if binding.get('schema') != 'hmk.codex-hook-binding/v2':
+    if binding.get('schema') != 'dmk.codex-hook-binding/v2':
         raise ValueError('scoped binding required')
     from codex_hook_capture import selected_session, timestamp
     selected = selected_session(binding)

@@ -105,7 +105,7 @@ def test_two_sleeps_ask_collect_write_and_read_back_with_nobody_at_the_keyboard(
         assert meta['source_instance'] == body and meta['source_event_id'] == f'{asked[conversation]}#1'
         assert f'"{title}": record {uid} [{asked[conversation]}#1]' in report and f'by {body}:' in report
         found = subprocess.run(
-            [sys.executable, '-B', str(SCRIPTS / 'hmk_mcp.py'), '--binding', binding, '--request-stdin'],
+            [sys.executable, '-B', str(SCRIPTS / 'dmk_mcp.py'), '--binding', binding, '--request-stdin'],
             input=json.dumps(dict(action='read', pool='main', record_uid=uid)), check=True, capture_output=True,
             text=True, env={'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path)})
         assert LIVED[conversation] in found.stdout  # DMK's own reader, by its UID

@@ -41,7 +41,7 @@ def read_page(binding, root, packet_id, *, item=0, gateway_original=None, telegr
     """Reconstruct one retained packet's exact page and assistant context."""
     if not isinstance(packet_id, str) or not re.fullmatch(r'[0-9a-f]{64}', packet_id):
         raise ValueError('select a packet hash and a human item index')
-    if binding.get('schema') != 'hmk.codex-hook-binding/v2':
+    if binding.get('schema') != 'dmk.codex-hook-binding/v2':
         raise ValueError('explicit existing forward capture binding required')
     root = Path(root)
     path = root / 'packets' / (packet_id + '.json')
@@ -199,11 +199,11 @@ def standalone_library(paired, binding):
     if not pool.manifest_path.is_file():
         raise ValueError('existing canonical owner library enrollment required')
     pool.read()
-    bound = os.environ.get('HMK_DB_PATH')
+    bound = os.environ.get('DMK_DB_PATH')
     if bound is not None and Path(bound).resolve() != pool.database:
         raise ValueError('receiving database binding differs')
     return dict(database=str(pool.database),
-                memory_base=os.environ.get('HMK_AGENT_MEMORY_BASE', str(pool.database.parent)))
+                memory_base=os.environ.get('DMK_AGENT_MEMORY_BASE', str(pool.database.parent)))
 
 
 def main():

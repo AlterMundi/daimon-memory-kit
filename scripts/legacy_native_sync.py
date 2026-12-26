@@ -14,7 +14,7 @@ import re
 import stat
 
 SCHEMA = "compaii.private-native-sync/v1"
-PREFIX = "hmk-native-sync:v1:"
+PREFIX = "dmk-native-sync:v1:"
 
 
 def digest(value):

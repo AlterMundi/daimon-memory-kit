@@ -60,7 +60,7 @@ def point(runtime, current):
 
 def environment(home):
     return dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), HOME=str(home), PYTHONPATH=str(SUPPORT),
-                HMK_TEST_DEEPSEEK_KEY='fixture-key', PYTHONDONTWRITEBYTECODE='1')
+                DMK_TEST_DEEPSEEK_KEY='fixture-key', PYTHONDONTWRITEBYTECODE='1')
 
 
 def command(argv, home):
@@ -80,7 +80,7 @@ def body(setup, tmp_path, monkeypatch, runtime, systemd_units):  # noqa: F811
     profile = tmp_path / 'worker.json'
     home = tmp_path / 'home'
     home.mkdir()
-    systemd_units({'hmk-memory-worker.service': [worker(runtime, profile)]})
+    systemd_units({'dmk-memory-worker.service': [worker(runtime, profile)]})
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setattr(dmk_release, 'verify_tree', lambda dest, tag: {'tag': tag})
     b = dict(setup=setup, memory=memory, inbox=inbox, state=state, context=context, propose=propose,
@@ -186,7 +186,7 @@ def test_the_same_pending_work_refuses_both_ways_however_the_worker_is_named(bod
     b = body
     leave(b, 'capture', 'answered')
     if discovery == '--profile=PATH':
-        b['units']({'hmk-memory-worker.service': [worker(b['runtime'], b['profile'], '=')]})
+        b['units']({'dmk-memory-worker.service': [worker(b['runtime'], b['profile'], '=')]})
     explicit = {}
     if discovery == 'explicit only':  # no unit names this worker; an explicit profile adds it
         b['units']({'unrelated.service': [['/bin/sh', '-c', 'echo "unterminated \\']]})
@@ -298,8 +298,8 @@ def test_the_check_never_writes_even_with_odd_paths(tmp_path, monkeypatch, write
     import version_switch
     from capture_inbox import Inbox
     base = tmp_path / 'odd #?% dir'
-    monkeypatch.setenv('HMK_AGENT_MEMORY_BASE', str(base / 'canon'))
-    monkeypatch.setenv('HMK_DB_PATH', str(base / 'canon' / 'library #1?%.db'))
+    monkeypatch.setenv('DMK_AGENT_MEMORY_BASE', str(base / 'canon'))
+    monkeypatch.setenv('DMK_DB_PATH', str(base / 'canon' / 'library #1?%.db'))
     spec = importlib.util.spec_from_file_location('odd_memory', REPO / 'scripts' / 'memoryctl.py')
     memory = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(memory)
@@ -373,7 +373,7 @@ def test_a_running_writer_refuses_and_the_locks_cover_the_whole_switch(body, mon
     with open(inbox + '.worker.lock', 'a+b') as running:
         fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
         message = refused(b, NEW)
-    assert 'a writer is running' in message and 'systemctl --user stop hmk-memory-worker.service first' in message
+    assert 'a writer is running' in message and 'systemctl --user stop dmk-memory-worker.service first' in message
     check, point_link = dmk_release.switch_check, dmk_release._point
     seen = []
 

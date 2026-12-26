@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema", "plan"],
   "properties": {
-    "schema": {"const": "hmk.daimon-projection.rebuild-apply/v1"},
+    "schema": {"const": "dmk.daimon-projection.rebuild-apply/v1"},
     "plan": {"$ref": "rebuild-plan.schema.json"}
   }
 }

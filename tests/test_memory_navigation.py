@@ -93,8 +93,8 @@ def test_hybrid_finds_paraphrase_without_unselected_neighbors_or_writes(setup, m
             (json.dumps({'applicability': {'kind':'embodiment','targets':['fixture:workshop']}}), cid))
     other = mc.add_text('library', 'Unselected', 'Private marker')
     mc.add_link(cid, other, 'related')
-    monkeypatch.setenv('HMK_EMBED_PROVIDER', 'local')
-    monkeypatch.setenv('HMK_EMBED_MODEL', 'fixture')
+    monkeypatch.setenv('DMK_EMBED_PROVIDER', 'local')
+    monkeypatch.setenv('DMK_EMBED_MODEL', 'fixture')
     # This is a deterministic adapter contract test, not a model quality claim.
     monkeypatch.setattr(m, 'embeddings_runtime_config', lambda **kw: dict(provider='local',model='fixture',output_dimensionality=None))
     monkeypatch.setattr(m, 'embed_texts', lambda *a, **kw: [[1.0, 0.0]])

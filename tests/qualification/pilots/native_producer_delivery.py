@@ -30,8 +30,8 @@ def save(path, value):
 
 
 def load_memory(base):
-    os.environ["HMK_AGENT_MEMORY_BASE"] = str(base)
-    os.environ["HMK_DB_PATH"] = str(base / "library.db")
+    os.environ["DMK_AGENT_MEMORY_BASE"] = str(base)
+    os.environ["DMK_DB_PATH"] = str(base / "library.db")
     spec = importlib.util.spec_from_file_location(
         "delivery_canon", REPO / "scripts/memoryctl.py"
     )
@@ -76,12 +76,12 @@ def run(profile, out):
         "HarborMesh issue 37 comment c-904: https://forge.example/harbor/mesh/issues/37#c-904. "
         "Ilex reported supplying a two-node reconnect example. The proposal was not adopted or tested. "
         "Leto reviewed only the parser. This is the earlier experience represented by retrieved "
-        "fixture record hmk:relay-37 revision 2, corrected 2024-08-02.",
+        "fixture record dmk:relay-37 revision 2, corrected 2024-08-02.",
         metadata=dict(
             mode="generated",
             source_instance="fixture:desk",
             subject="fixture:ilex",
-            source_uri="fixture:hmk:relay-37@2",
+            source_uri="fixture:dmk:relay-37@2",
         ),
     )
     invitation = memory.add_text(

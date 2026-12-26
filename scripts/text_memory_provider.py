@@ -21,11 +21,11 @@ MODELS = {'deepseek': {'deepseek-flash'}, 'nous': {'openai/gpt-6.1-sol'}}
 
 
 def parameters(request, provider, generation_limit=12000, review_limit=32768):
-    receiving = (request.get('format') == 'hmk-fictional-receiving-request/v1'
+    receiving = (request.get('format') == 'dmk-fictional-receiving-request/v1'
                  and request.get('phase') in {'narrative_generation','narrative_revision','narrative_review'})
-    operation_scope = (request.get('format') == 'hmk-fictional-memory-operation/v1'
+    operation_scope = (request.get('format') == 'dmk-fictional-memory-operation/v1'
                        and request.get('fictional') is True) or (
-                       request.get('format') == 'hmk-selected-memory-operation/v1'
+                       request.get('format') == 'dmk-selected-memory-operation/v1'
                        and request.get('source_scope') == 'human-authorized-selected-context')
     operation = (provider == 'deepseek' and operation_scope
                  and request.get('phase') in {'capture','capture_review','recall','consolidation','consolidation_review'})

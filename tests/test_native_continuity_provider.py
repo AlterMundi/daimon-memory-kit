@@ -1,8 +1,8 @@
-"""HMK remains independent of dialogue configuration, using real temp SQL.
+"""DMK remains independent of dialogue configuration, using real temp SQL.
 
 Only embedding computation is replaced by a deterministic vector. No provider
 inference, live credentials, or live library are involved. Set
-HMK_TEST_MEMORYCTL_PATH to test an older deployed artifact copied into a temp dir.
+DMK_TEST_MEMORYCTL_PATH to test an older deployed artifact copied into a temp dir.
 """
 import importlib.util
 import json
@@ -15,34 +15,34 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-MEMORYCTL = Path(os.environ.get("HMK_TEST_MEMORYCTL_PATH", ROOT / "scripts/memoryctl.py"))
+MEMORYCTL = Path(os.environ.get("DMK_TEST_MEMORYCTL_PATH", ROOT / "scripts/memoryctl.py"))
 
 
 @pytest.mark.parametrize("dialogue_enabled", [False, True])
-def test_real_hmk_retrieval_and_librarian_ignore_dialogue(
+def test_real_dmk_retrieval_and_librarian_ignore_dialogue(
     tmp_path, monkeypatch, provider_module, dialogue_enabled,
 ):
-    # Clear ALL inherited HMK/embedding paths before import-time resolution.
+    # Clear ALL inherited DMK/embedding paths before import-time resolution.
     for key in tuple(os.environ):
-        if key.startswith(("HMK_", "HERMES_", "AGENT_MEMORY_")):
+        if key.startswith(("DMK_", "HERMES_", "AGENT_MEMORY_")):
             monkeypatch.delenv(key)
     home = tmp_path / "hermes-home"
     base = tmp_path / "custom-memory-base"
     home.mkdir()
     base.mkdir()
     config = {
-        "memory": {"provider": "hmk-memory", "memory_enabled": False,
+        "memory": {"provider": "dmk-memory", "memory_enabled": False,
                    "user_profile_enabled": False},
-        "plugins": {"enabled": ["hmk-memory"] + (["dialogue-handoff"] if dialogue_enabled else []),
+        "plugins": {"enabled": ["dmk-memory"] + (["dialogue-handoff"] if dialogue_enabled else []),
                     "disabled": [] if dialogue_enabled else ["dialogue-handoff"]},
     }
     config_path = home / "config.yaml"
     config_path.write_text(yaml.safe_dump(config))
     config_before = config_path.read_bytes()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    monkeypatch.setenv("HMK_HERMES_HOME", str(home))
-    monkeypatch.setenv("HMK_ENV_FILE", str(home / "absent.env"))
-    monkeypatch.setenv("HMK_MEMORYCTL_PATH", str(MEMORYCTL))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    monkeypatch.setenv("DMK_HERMES_HOME", str(home))
+    monkeypatch.setenv("DMK_ENV_FILE", str(home / "absent.env"))
+    monkeypatch.setenv("DMK_MEMORYCTL_PATH", str(MEMORYCTL))
     monkeypatch.setenv("HERMES_EMBED_PROVIDER", "local")
     monkeypatch.setenv("HERMES_RERANK_PROVIDER", "none")
     spec = importlib.util.spec_from_file_location("isolated_memoryctl", MEMORYCTL)
@@ -51,7 +51,7 @@ def test_real_hmk_retrieval_and_librarian_ignore_dialogue(
     spec.loader.exec_module(mc)
     mc.init_db()
     chapter = mc.add_text("library", "amber", "amber continuity fixture", tags=["fixture"])
-    provider = provider_module.HMKMemoryProvider()
+    provider = provider_module.DMKMemoryProvider()
     assert provider.is_available()
     provider.initialize(session_id="selected-session", hermes_home=str(home))
     loaded = provider._get_memoryctl()

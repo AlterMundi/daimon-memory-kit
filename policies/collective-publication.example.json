@@ -1,12 +1,12 @@
 {
-  "schema": "hmk-collective-publication-policy/v1",
+  "schema": "dmk-collective-publication-policy/v1",
   "publisher_principal": "agent@example",
   "source_instance": "agent-example",
   "redaction_policy": "reject-secrets-no-automatic-redaction",
   "collections": [
     {
       "name": "shared-knowledge",
-      "path_prefix": "shared-knowledge/hmk",
+      "path_prefix": "shared-knowledge/dmk",
       "allowed_shelves": [
         "library",
         "evidence"

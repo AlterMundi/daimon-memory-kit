@@ -65,7 +65,7 @@ Regardless of upstream's choice, the kit should stop recommending `.bak` sibling
 
 2. **`bootstrap_agent.py`**: create `hermes-home/plugin-backups/` in the scaffolded agent, with a `.gitkeep` + short `README.md` explaining the convention.
 
-3. **Optional kit-side linter**: `memoryctl.py doctor` could scan `$HMK_HERMES_HOME/plugins/` and warn about name collisions or `.bak` suffixes.
+3. **Optional kit-side linter**: `memoryctl.py doctor` could scan `$DMK_HERMES_HOME/plugins/` and warn about name collisions or `.bak` suffixes.
 
 ## Priority
 

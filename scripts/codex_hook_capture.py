@@ -31,7 +31,7 @@ def selected_session(binding):
     if 'selected_session_id' not in binding:
         return None
     selected = binding['selected_session_id']
-    if (binding.get('schema') != 'hmk.codex-hook-binding/v2'
+    if (binding.get('schema') != 'dmk.codex-hook-binding/v2'
             or not isinstance(selected, str)
             or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', selected)):
         raise ValueError('exact native session UUID required')
@@ -40,8 +40,8 @@ def selected_session(binding):
 
 def capture(binding, payload, *, _fault=None):
     started = time.monotonic()
-    scoped = binding.get('schema') == 'hmk.codex-hook-binding/v2'
-    if binding.get('schema') not in {'hmk.codex-hook-binding/v1','hmk.codex-hook-binding/v2'}:
+    scoped = binding.get('schema') == 'dmk.codex-hook-binding/v2'
+    if binding.get('schema') not in {'dmk.codex-hook-binding/v1','dmk.codex-hook-binding/v2'}:
         raise ValueError('unsupported explicit hook binding')
     required = {'schema','subject','source_instance','source_root','allowed_cwds','inbox','max_source_bytes'}
     if scoped:
@@ -166,7 +166,7 @@ def main():
     receipt = capture(binding, payload)
     # Valid hook output must not block the user's turn or inject memory prose.
     print(json.dumps({} if receipt['capture_complete'] or receipt.get('skipped') else {
-        'systemMessage': 'HMK source capture deferred: ' + receipt['error']}))
+        'systemMessage': 'DMK source capture deferred: ' + receipt['error']}))
 
 
 if __name__ == '__main__':

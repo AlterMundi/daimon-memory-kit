@@ -37,7 +37,7 @@ def test_real_stdio_protocol_and_readonly_annotation(setup, tmp_path):
                 initialized = await session.initialize()
                 assert "current human task" in initialized.instructions
                 listing = await session.list_tools()
-                assert [t.name for t in listing.tools] == ["dmk_recall", "hmk_recall"]
+                assert [t.name for t in listing.tools] == ["dmk_recall", "dmk_recall"]
                 assert listing.tools[0].annotations.readOnlyHint is True
                 for tool in listing.tools:
                     schema = tool.inputSchema["properties"]["pool"]
@@ -57,7 +57,7 @@ def test_real_stdio_protocol_and_readonly_annotation(setup, tmp_path):
                 assert selected_pool["pool"] == "main"
                 assert selected_pool["result"]["items"][0]["record_uid"] == uid
                 response = await session.call_tool(
-                    "hmk_recall", dict(action="read", pool=selected_pool["pool"], record_uid=uid)
+                    "dmk_recall", dict(action="read", pool=selected_pool["pool"], record_uid=uid)
                 )
                 assert not response.isError
                 payload = response.structuredContent or json.loads(
@@ -74,7 +74,7 @@ def test_real_stdio_protocol_and_readonly_annotation(setup, tmp_path):
                     for entry in value["pools"]:
                         entry["result"].pop("seconds", None)
                 assert renamed_payload == payload
-                checkpoint=await session.call_tool('hmk_recall',dict(action='checkpoint',pool='main',record_uid=uid))
+                checkpoint=await session.call_tool('dmk_recall',dict(action='checkpoint',pool='main',record_uid=uid))
                 metadata=checkpoint.structuredContent or json.loads(checkpoint.content[0].text)
                 assert metadata['pools'][0]['result']['content_loaded'] is False
                 assert metadata['pools'][0]['result']['current_reference']['revision']==1
@@ -85,7 +85,7 @@ def test_real_stdio_protocol_and_readonly_annotation(setup, tmp_path):
 
 def binding(mc):
     return dict(
-        schema="hmk.deep-recall.binding/v1",
+        schema="dmk.deep-recall.binding/v1",
         being_ref="fixture:being:Ilex",
         body_ref="fixture:body:voice",
         pools=[dict(name="main", database=str(mc.DB_PATH))],
@@ -96,7 +96,7 @@ def binding(mc):
 def test_unknown_pool_refuses_before_reader_without_default_fallback(setup, monkeypatch, action):
     mc, _ = setup
     from deep_recall import Reader
-    from hmk_mcp import recall
+    from dmk_mcp import recall
 
     def forbidden(*args, **kwargs):
         pytest.fail("Unknown pool must not open any reader")
@@ -111,7 +111,7 @@ def test_unknown_pool_refuses_before_reader_without_default_fallback(setup, monk
 
 def test_configured_pool_can_share_a_shelf_name(setup):
     mc, _ = setup
-    from hmk_mcp import recall
+    from dmk_mcp import recall
 
     cid = mc.add_text("identity", "Fixture identity", "A retained fixture original.")
     uid = mc._read_chapter(cid)["record_uid"]
@@ -150,7 +150,7 @@ def test_checkpoint_reads_only_revision_not_contents_and_sees_corrections(setup,
 def test_checkpoint_pool_revision_guard_and_foreground_cli(setup, tmp_path):
     import subprocess
     mc, _ = setup
-    from hmk_mcp import recall
+    from dmk_mcp import recall
     cid=mc.add_text('library','Fixture memory','Exact private fixture original')
     uid=mc._read_chapter(cid)['record_uid'];selected=binding(mc)
     result=recall(selected,action='checkpoint',pool='main',record_uid=uid)['pools'][0]['result']
@@ -159,7 +159,7 @@ def test_checkpoint_pool_revision_guard_and_foreground_cli(setup, tmp_path):
     assert recall(selected,action='checkpoint',pool='main',record_uid=uid,expected_revision=2)['pools'][0]['result']['status']=='revision_changed'
     file=tmp_path/'selected.json';file.write_text(json.dumps(selected));file.chmod(0o600)
     before=mc.DB_PATH.read_bytes()
-    command=[sys.executable,str(Path(__file__).resolve().parents[1]/'scripts/hmk_mcp.py'),'--binding',str(file),'--request-stdin']
+    command=[sys.executable,str(Path(__file__).resolve().parents[1]/'scripts/dmk_mcp.py'),'--binding',str(file),'--request-stdin']
     response=subprocess.run(command,input=json.dumps({'action':'checkpoint','pool':'main','record_uid':uid}),text=True,capture_output=True,check=True)
     assert json.loads(response.stdout)['pools'][0]['result']['current_reference']['revision']==1
     assert 'Exact private fixture original' not in response.stdout and mc.DB_PATH.read_bytes()==before
@@ -169,7 +169,7 @@ def test_checkpoint_pool_revision_guard_and_foreground_cli(setup, tmp_path):
 
 def test_live_reader_sees_later_writes_corrections_and_history_without_touching(setup):
     mc, _ = setup
-    from hmk_mcp import recall
+    from dmk_mcp import recall
 
     b = binding(mc)
     assert (
@@ -207,7 +207,7 @@ def test_live_reader_sees_later_writes_corrections_and_history_without_touching(
 
 def test_pool_boundaries_unavailability_and_revision_safe_pages(setup, tmp_path):
     mc, _ = setup
-    from hmk_mcp import recall
+    from dmk_mcp import recall
 
     cid = mc.add_text("library", "Memory", "Memory text.")
     uid = mc._read_chapter(cid)["record_uid"]
@@ -229,7 +229,7 @@ def test_pool_boundaries_unavailability_and_revision_safe_pages(setup, tmp_path)
 
 def test_matrix_origin_read_is_not_native_admission_or_history(setup):
     mc, _ = setup
-    from hmk_mcp import recall
+    from dmk_mcp import recall
 
     cid = mc.add_text("library", "Projected source", "Existing projected observation.")
     uid = mc._read_chapter(cid)["record_uid"]
@@ -256,7 +256,7 @@ def test_matrix_origin_read_is_not_native_admission_or_history(setup):
 
 def test_binding_requires_owner_selected_unique_pools(setup, tmp_path):
     mc, _ = setup
-    from hmk_mcp import load_binding
+    from dmk_mcp import load_binding
 
     p = tmp_path / "binding.json"
     p.write_text(json.dumps(binding(mc)))

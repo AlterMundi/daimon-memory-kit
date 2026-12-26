@@ -73,7 +73,7 @@ def test_tool_reply_keeps_request_pointer_and_turn_context():
 def test_retrieval_is_context_even_when_its_bytes_are_new():
     from portable_capture import block_sources
     def line(p):return (json.dumps(dict(type='response_item',payload=p))+'\n').encode()
-    raw=line(dict(type='function_call',call_id='r',name='hmk_recall',arguments='{}'))
+    raw=line(dict(type='function_call',call_id='r',name='dmk_recall',arguments='{}'))
     raw+=line(dict(type='function_call_output',call_id='r',output='Existing encounter'))
     blocks=block_sources(codex_sources(raw,source='fixture'),'fixture:desk')
     assert all(s['status']=='earlier_context' for s in blocks)
@@ -92,7 +92,7 @@ def test_recall_request_cannot_launder_retrieved_memory_into_an_update():
 def test_retrieval_context_supplies_date_without_becoming_new_experience():
     from portable_capture import block_sources
     def line(p):return (json.dumps(dict(type='response_item',payload=p))+'\n').encode()
-    raw=line(dict(type='function_call',call_id='r',name='hmk_recall',arguments='{}'))
+    raw=line(dict(type='function_call',call_id='r',name='dmk_recall',arguments='{}'))
     raw+=line(dict(type='function_call_output',call_id='r',output='Earlier memory recorded_at=2024-06-21: Leto proposed it.'))
     raw+=line(dict(type='message',role='user',content=[dict(type='input_text',text='That entry is wrong. Mira proposed it; June 21 was when the incorrect entry was written.')]))
     blocks=block_sources(codex_sources(raw,source='fixture'),'fixture:desk')

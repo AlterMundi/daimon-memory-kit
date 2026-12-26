@@ -12,7 +12,7 @@ Do not use shared DIALOGUE-HANDOFF.md or disabled native MEMORY.md/USER.md files
 as authoritative re-entry sources. `continuityctl rehydrate` is deprecated and
 returns guidance only. `continuityctl show` exposes optional engineering state,
 not dialogue. `librarian` and `memoryctl hybrid-pack` supply durable curated recall;
-keep `HMK_AGENT_MEMORY_BASE` configured and accept null retrieval.
+keep `DMK_AGENT_MEMORY_BASE` configured and accept null retrieval.
 
 Foundational identity belongs in the existing concise SOUL mechanism. Review any
 old always-context material before retirement rather than promoting it wholesale

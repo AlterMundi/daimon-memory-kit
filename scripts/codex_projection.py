@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit, local HMK-native projections into Codex memory v1.
+"""Explicit, local DMK-native projections into Codex memory v1.
 
 No model, listener, native configuration change or Matrix admission occurs here.
 The caller selects an authorized canon and quiesces the destination's writers.
@@ -23,10 +23,10 @@ import support_currency
 from capturectl import CaptureLedger, digest, wire
 from sqlite_snapshot import verified_snapshot
 
-SELECTION = 'hmk.codex-projection.selection/v1'
-MANIFEST = 'hmk.codex-projection.manifest/v1'
-ARTIFACT = 'hmk.native-learning-artifact/v1'
-MANIFEST_FILE = 'hmk-projection.json'
+SELECTION = 'dmk.codex-projection.selection/v1'
+MANIFEST = 'dmk.codex-projection.manifest/v1'
+ARTIFACT = 'dmk.native-learning-artifact/v1'
+MANIFEST_FILE = 'dmk-projection.json'
 VOLATILE_COLUMNS = {'last_access', 'access_count'}
 
 
@@ -124,7 +124,7 @@ def render(database, selection, *, now=None):
     rows = load_sources(database, selection)
     files = {}
     header = ('# Canonical memory projection\n\n'
-              'These are retained HMK records, not original Codex sessions. '
+              'These are retained DMK records, not original Codex sessions. '
               'A record UID is not a Codex rollout ID. Source attribution and '
               'applicability are distinct; remembered capabilities are not current grants.\n')
     registry = [header]
@@ -148,7 +148,7 @@ def render(database, selection, *, now=None):
         row = item['original']
         uid, revision = row['record_uid'], row['revision']
         title = row['title'] or row['book_title'] or uid
-        name = f'rollout_summaries/hmk-{uid}-r{revision}.md'
+        name = f'rollout_summaries/dmk-{uid}-r{revision}.md'
         source = json.loads(row['source_metadata_json'])
         details = dict(record_uid=uid, revision=revision, engram_type=row['engram_type'],
                        event_ts=row.get('event_ts'), actor=row.get('actor'),
@@ -196,8 +196,8 @@ def render(database, selection, *, now=None):
                     members={name: dict(sha256=sha(data), bytes=len(data))
                              for name, data in sorted(files.items())},
                     losses=['Registry excerpts are cropped; linked originals are complete.',
-                            'Native v1 is a selected head view; prior revisions remain in canonical HMK.',
-                            'No Codex rollout identity is invented for HMK originals.'])
+                            'Native v1 is a selected head view; prior revisions remain in canonical DMK.',
+                            'No Codex rollout identity is invented for DMK originals.'])
     manifest['projection_id'] = digest(manifest)
     files[MANIFEST_FILE] = (wire(manifest)+'\n').encode()
     return files, manifest
@@ -251,10 +251,10 @@ def publish(database, selection, root, *, writers_stopped=False, now=None):
     if root.exists() or root.is_symlink() or root in database.parents:
         raise ValueError('use a new projection root disjoint from the canon')
     root.parent.mkdir(parents=True, exist_ok=True)
-    with open(root.parent/'.hmk-projection.lock', 'a+b') as lock:
+    with open(root.parent/'.dmk-projection.lock', 'a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         files, manifest = render(database, selection, now=now)
-        staging = Path(tempfile.mkdtemp(prefix='.hmk-projection-', dir=root.parent))
+        staging = Path(tempfile.mkdtemp(prefix='.dmk-projection-', dir=root.parent))
         try:
             for name, data in files.items():
                 target = staging/name

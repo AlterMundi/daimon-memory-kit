@@ -59,18 +59,18 @@ def command(request, catalog, empty_cwd, logs, binary='codex'):
     model = request.get("model")
     scope = request.get("source_scope")
     valid_source = (
-        request.get("format") == "hmk-fictional-receiving-request/v1"
+        request.get("format") == "dmk-fictional-receiving-request/v1"
         and scope in (None, "fictional")
     ) or (
-        request.get("format") == "hmk-selected-receiving-request/v1"
+        request.get("format") == "dmk-selected-receiving-request/v1"
         and scope == "human-authorized-selected-context"
     )
     output_limit = request.get("output_token_limit")
     bounded = (
-        request.get("format") == "hmk-fictional-bounded-memory-operation/v1"
+        request.get("format") == "dmk-fictional-bounded-memory-operation/v1"
         and scope == "fictional"
     ) or (
-        request.get("format") == "hmk-selected-bounded-memory-operation/v1"
+        request.get("format") == "dmk-selected-bounded-memory-operation/v1"
         and scope == "human-authorized-selected-context"
     )
     if bounded:

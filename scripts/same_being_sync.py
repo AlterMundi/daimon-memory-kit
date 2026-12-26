@@ -210,7 +210,7 @@ def _document(con, chapter_id, owner, contents, legacy=None):
                 ref = source["record_ref"]
                 contents[ref["sha256"]] = _content(con, ref)
     managed = (row.get("book_source_path") or "").startswith(
-        ("hmk-native-sync:v1:", "hmk-snapshot:")
+        ("dmk-native-sync:v1:", "dmk-snapshot:")
     )
     if managed and legacy is None:
         raise ValueError(

@@ -11,12 +11,12 @@ A workspace is a single directory that contains everything an agent needs:
                                   (atomic rename) — a symlink there would be
                                   broken on first write. Symlink inversion puts
                                   the real file where Hermes writes, and a
-                                  stable symlink where hmk/systemd read.
+                                  stable symlink where dmk/systemd read.
     hermes-home/                  HERMES_HOME (Hermes Agent reads this)
       config.yaml                 gateway config
       SOUL.md                     identity / style
       memories/                   reserved; native file stores disabled by default
-      plugins/                    hmk-memory; dialogue plugin independently managed
+      plugins/                    dmk-memory; dialogue plugin independently managed
       skills/                     skills (optional)
     agent-memory/                 durable memory layer
       state/                      engineering notes (NOW, optional ACTIVE-CONTEXT)
@@ -105,7 +105,7 @@ def copy_tree_overwrite(src: Path, dst: Path, preserve_exec: bool = False) -> No
         shutil.copy2(src, dst)
     if preserve_exec and dst.is_dir():
         for p in dst.rglob("*"):
-            if p.suffix == ".sh" or p.name in ("hmk", "dmk"):
+            if p.suffix == ".sh" or p.name in ("dmk", "dmk"):
                 try:
                     os.chmod(p, 0o755)
                 except Exception:
@@ -159,7 +159,7 @@ def copy_tree_merge(
             counts["copied"] += 1
 
         shutil.copy2(src_path, dst_path)
-        if preserve_exec and (dst_path.suffix == ".sh" or dst_path.name in ("hmk", "dmk")):
+        if preserve_exec and (dst_path.suffix == ".sh" or dst_path.name in ("dmk", "dmk")):
             try:
                 os.chmod(dst_path, 0o755)
             except Exception:
@@ -269,7 +269,7 @@ def bootstrap(agent_dir: Path, name: str, with_wiki_templates: bool) -> None:
             hh / "SOUL.md",
             values,
         )
-    # HMK plugins only. The vendored dialogue plugin is a standalone compatibility
+    # DMK plugins only. The vendored dialogue plugin is a standalone compatibility
     # artifact, never installed/reinstalled by bootstrap. Existing opt-ins keep
     # their own config and plugin code (which may be newer than the kit vendor).
     plugins_src = TEMPLATES / "plugins"
@@ -320,9 +320,9 @@ def bootstrap(agent_dir: Path, name: str, with_wiki_templates: bool) -> None:
     if with_wiki_templates:
         print("Deprecated: --with-wiki-templates is ignored; DMK no longer generates an Obsidian vault.")
 
-    # Scripts (hmk wrapper + memoryctl + etc.)
+    # Scripts (dmk wrapper + memoryctl + etc.)
     copy_if_missing(SCRIPTS_DIR, agent_dir / "scripts")
-    for name_exec in ("hmk", "dmk", "smoke-test.sh", "bootstrap_agent.py",
+    for name_exec in ("dmk", "dmk", "smoke-test.sh", "bootstrap_agent.py",
                       "bootstrap_workspace.py", "memoryctl.py",
                       "continuityctl.py", "ingest_any.py",
                       "embed_benchmark.py",
@@ -336,7 +336,7 @@ def bootstrap(agent_dir: Path, name: str, with_wiki_templates: bool) -> None:
 
     # .env: canonical in hermes-home/ (Hermes upstream writes it via os.replace()
     # in config.py:3292/3395/3451; a symlink there would be broken on first write).
-    # agent_root/.env is a relative symlink so hmk wrapper and systemd
+    # agent_root/.env is a relative symlink so dmk wrapper and systemd
     # EnvironmentFile= can read via either path.
     hh_env = hh / ".env"
     root_env = agent_dir / ".env"
@@ -396,7 +396,7 @@ def upgrade(agent_dir: Path) -> None:
             f"preserved={counts['preserved']} "
             f"(pre-images in script-backups/{script_backups_dir.name}/)"
         )
-    for name_exec in ("hmk", "dmk", "smoke-test.sh"):
+    for name_exec in ("dmk", "dmk", "smoke-test.sh"):
         p = agent_dir / "scripts" / name_exec
         if p.exists():
             try:

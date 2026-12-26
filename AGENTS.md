@@ -12,7 +12,7 @@ signed events and grants.
 
 See [the deployment runbook](docs/integrated-memory-plan.md) and the receiving
 owner's current binding. On a systemd receiver, read its selected command with
-`systemctl show hmk-memory-worker.service dmk-paired-sleep.service -p ExecStart`
+`systemctl show dmk-memory-worker.service dmk-paired-sleep.service -p ExecStart`
 (add `--user` for a user service). The selected profile and retained worker
 receipt establish the actual source scope and operation.
 

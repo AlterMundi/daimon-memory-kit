@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Any
 
 
-INSTANCE = "hmk:vector-instance"
+INSTANCE = "dmk:vector-instance"
 SOURCE = "matrix:vector-instance"
 ME = "dm:being:v1:" + "A" * 43
 PROJECTOR = {"id": "matrix:personal-memory-projector", "version": "1.0.0"}
 
 
 def event(label: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, "hmk-projection-vector:" + label))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "dmk-projection-vector:" + label))
 
 
 def digest(label: str) -> str:
@@ -101,10 +101,10 @@ def rebuild_entry(label: str, sequence: int, text: str) -> dict[str, Any]:
 
 
 def generate(output: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="hmk-projection-vectors-") as temporary:
-        os.environ["HMK_AGENT_MEMORY_BASE"] = temporary
-        os.environ["HMK_INSTANCE_ID"] = INSTANCE
-        os.environ.pop("HMK_DB_PATH", None)
+    with tempfile.TemporaryDirectory(prefix="dmk-projection-vectors-") as temporary:
+        os.environ["DMK_AGENT_MEMORY_BASE"] = temporary
+        os.environ["DMK_INSTANCE_ID"] = INSTANCE
+        os.environ.pop("DMK_DB_PATH", None)
 
         import daimon_projection as api_module
 
@@ -212,7 +212,7 @@ def generate(output: Path) -> None:
             (output / name).write_bytes(wire)
             hashes[name] = hashlib.sha256(wire).hexdigest()
         index = {
-            "schema": "hmk.daimon-projection.vector-index/v1",
+            "schema": "dmk.daimon-projection.vector-index/v1",
             "api_version": api_module.API_VERSION,
             "schema_version": api_module.SCHEMA_VERSION,
             "files": hashes,

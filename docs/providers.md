@@ -45,7 +45,7 @@ A benchmark harness (`scripts/embed_benchmark.py`) is provided so you can A/B te
 
 ### Running the benchmark yourself
 
-See [`benchmarks/README.md`](benchmarks/README.md) for step-by-step instructions. The harness produces reports in `$HOME/hmk-benchmarks/` (outside any repo, safe by design). Corpus-specific data is never meant to be committed to the kit.
+See [`benchmarks/README.md`](benchmarks/README.md) for step-by-step instructions. The harness produces reports in `$HOME/dmk-benchmarks/` (outside any repo, safe by design). Corpus-specific data is never meant to be committed to the kit.
 
 ## Switching providers at runtime
 

@@ -533,7 +533,7 @@ def run(binding, root, *, after=None, steps=12, api_key=None, retry=None, omit=N
         foreground_voice_transcripts=False, foreground_direct_inputs=False,
         foreground_after=None, foreground_filter=None,
         opener=urllib.request.urlopen, decisions=None):
-    if binding.get('schema') != 'hmk.codex-hook-binding/v2':
+    if binding.get('schema') != 'dmk.codex-hook-binding/v2':
         raise ValueError('explicit existing forward capture binding required')
     if type(steps) is not int or not 1 <= steps <= 32:
         raise ValueError('steps must be between 1 and 32')

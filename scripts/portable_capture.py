@@ -100,7 +100,7 @@ def codex_sources(snapshot, *, source, previous=None):
         is_recall = False
         is_instruction = instruction_context(payload)
         if kind in {'function_call', 'custom_tool_call'}:
-            is_recall = payload.get('name') in {'hmk_recall', 'dmk_recall', 'mcp__hmk__hmk_recall', 'mcp__hmk__dmk_recall', 'mcp__dmk__dmk_recall'}
+            is_recall = payload.get('name') in {'dmk_recall', 'dmk_recall', 'mcp__dmk__dmk_recall', 'mcp__dmk__dmk_recall', 'mcp__dmk__dmk_recall'}
             calls[payload.get('call_id')] = (source_id, is_recall)
         elif kind in {'function_call_output', 'custom_tool_call_output'}:
             call = calls.get(payload.get('call_id'))
@@ -386,5 +386,5 @@ def selected_decision(value, sources, canon, *, reuse_source_envelopes=False):
         if link['source'] != link['target'] and link not in links:
             links.append(link)
     decision['links'] = links
-    decision['selection_version'] = 'hmk-portable-blocks/v1:' + sha(BLOCK_POLICY.encode())
+    decision['selection_version'] = 'dmk-portable-blocks/v1:' + sha(BLOCK_POLICY.encode())
     return decision

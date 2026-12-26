@@ -39,15 +39,15 @@ def inspect(base: Path) -> dict:
     base.mkdir()
     # Import without inspecting the operator's .env or live memory binding.
     with patch.dict(os.environ, {
-        "HMK_AGENT_MEMORY_BASE": str(base),
-        "HMK_DB_PATH": str(base / "library.db"),
-        "HMK_WORKSPACE_ROOT": str(base.parent),
-        "HMK_HERMES_HOME": str(base.parent / "fixture-home"),
-        "HMK_LIBRARY_CORPUS_PREFIX": "",
+        "DMK_AGENT_MEMORY_BASE": str(base),
+        "DMK_DB_PATH": str(base / "library.db"),
+        "DMK_WORKSPACE_ROOT": str(base.parent),
+        "DMK_HERMES_HOME": str(base.parent / "fixture-home"),
+        "DMK_LIBRARY_CORPUS_PREFIX": "",
         "HERMES_HOME": str(base.parent / "fixture-home"),
     }, clear=True):
         sys.path.insert(0, str(REPO / "scripts"))
-        mc = load_module("hmk_general_review", REPO / "scripts/memoryctl.py")
+        mc = load_module("dmk_general_review", REPO / "scripts/memoryctl.py")
         mc.init_db()
         observations = {}
 
@@ -139,10 +139,10 @@ def inspect(base: Path) -> dict:
 
         # Run the real backfill writer using a printing fixture, never Hermes/model inference.
         fake = base.parent / "fake-hermes"
-        Path(os.environ["HMK_HERMES_HOME"]).mkdir()
+        Path(os.environ["DMK_HERMES_HOME"]).mkdir()
         fake.write_text(f"#!{sys.executable}\nprint('social | Fictional auditneedle participant helped with a repair.')\n")
         fake.chmod(0o700)
-        with patch.dict(os.environ, {"HMK_HERMES_BIN": str(fake)}):
+        with patch.dict(os.environ, {"DMK_HERMES_BIN": str(fake)}):
             run_script("backfill-semantic.py", "--shelf-pattern", "episodes", "--limit", "1", "--sleep", "0")
         with mc.connect() as con:
             extracted = con.execute("SELECT COUNT(*) FROM chapters WHERE raw LIKE '%auditneedle%'").fetchone()[0]
@@ -162,7 +162,7 @@ def inspect(base: Path) -> dict:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="hmk-general-review-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="dmk-general-review-") as scratch:
         observations = inspect(Path(scratch) / "memory")
     print(json.dumps({"synthetic_only": True, "model_inference": False, "observations": observations}, indent=2, ensure_ascii=False))
 

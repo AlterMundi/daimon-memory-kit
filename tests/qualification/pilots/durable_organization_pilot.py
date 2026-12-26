@@ -1,4 +1,4 @@
-"""Finite fictional organization operations through HMK's existing native APIs.
+"""Finite fictional organization operations through DMK's existing native APIs.
 
 Model proposal generation is separate from outside inspection and application.
 No timer, hook, live binding, automatic model dispatcher or memory migration.

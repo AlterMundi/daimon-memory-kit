@@ -17,7 +17,7 @@ ENDPOINT = 'https://api.deepseek.com/v1/chat/completions'
 
 
 def parameters(request):
-    if (request.get('format') != 'hmk-fictional-receiving-request/v1'
+    if (request.get('format') != 'dmk-fictional-receiving-request/v1'
             or request.get('model') != 'deepseek-flash'
             or request.get('phase') != 'narrative_generation'
             or request.get('reasoning_effort') != 'low'

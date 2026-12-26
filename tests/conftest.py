@@ -1,4 +1,4 @@
-"""Pytest fixtures for hmk-memory provider tests.
+"""Pytest fixtures for dmk-memory provider tests.
 
 Each fixture is scoped to a single test (function scope) so that env-var
 mutations don't leak between cases.
@@ -19,7 +19,7 @@ _PROVIDER_INIT = (
     Path(__file__).resolve().parent.parent
     / "templates"
     / "plugins"
-    / "hmk-memory"
+    / "dmk-memory"
     / "__init__.py"
 )
 _CLI_MODULE = _PROVIDER_INIT.with_name("cli.py")
@@ -98,7 +98,7 @@ def tmp_db_factory(tmp_path):
     """Build a temp library.db. Caller chooses ENGRAM presence via with_engram.
 
     Returns a callable: ``factory(with_engram=True)`` -> ``Path`` to the
-    base dir (not the .db file). Set ``HMK_AGENT_MEMORY_BASE`` to that base.
+    base dir (not the .db file). Set ``DMK_AGENT_MEMORY_BASE`` to that base.
     """
 
     def _make(with_engram: bool = True) -> Path:
@@ -122,22 +122,22 @@ def env_isolation(monkeypatch):
     care about *after* this fixture has run.
     """
     for k in (
-        "HMK_AGENT_MEMORY_BASE",
+        "DMK_AGENT_MEMORY_BASE",
         "AGENT_MEMORY_BASE",
-        "HMK_BASE_DIR",
-        "HMK_DB_PATH",
+        "DMK_BASE_DIR",
+        "DMK_DB_PATH",
         "HERMES_DB_PATH",
-        "HMK_HERMES_HOME",
+        "DMK_HERMES_HOME",
         "HERMES_HOME",
-        "HMK_PROVIDER_RETRIEVER",
-        "HMK_PROVIDER_LIMIT",
-        "HMK_PROVIDER_THRESHOLD",
-        "HMK_PROVIDER_BUDGET_TOKENS",
-        "HMK_PROVIDER_QUOTA_EPISODIC",
-        "HMK_PROVIDER_QUOTA_SEMANTIC",
-        "HMK_PROVIDER_QUOTA_PROCEDURAL",
-        "HMK_PROVIDER_SHELVES",
-        "HMK_MEMORYCTL_PATH",
+        "DMK_PROVIDER_RETRIEVER",
+        "DMK_PROVIDER_LIMIT",
+        "DMK_PROVIDER_THRESHOLD",
+        "DMK_PROVIDER_BUDGET_TOKENS",
+        "DMK_PROVIDER_QUOTA_EPISODIC",
+        "DMK_PROVIDER_QUOTA_SEMANTIC",
+        "DMK_PROVIDER_QUOTA_PROCEDURAL",
+        "DMK_PROVIDER_SHELVES",
+        "DMK_MEMORYCTL_PATH",
         "HERMES_EMBED_DEVICE",
     ):
         monkeypatch.delenv(k, raising=False)
@@ -147,12 +147,12 @@ def env_isolation(monkeypatch):
 def provider_module():
     """Import the plugin's __init__.py via importlib.
 
-    The plugin lives in ``templates/plugins/hmk-memory/`` (with a hyphen),
+    The plugin lives in ``templates/plugins/dmk-memory/`` (with a hyphen),
     which is not a valid Python identifier, so we cannot ``import`` it
     normally. The module is given a stable internal name so repeated imports
     in the same process land on the same object.
     """
-    name = "hmk_memory_under_test"
+    name = "dmk_memory_under_test"
     if name in sys.modules:
         return sys.modules[name]
     spec = iu.spec_from_file_location(name, _PROVIDER_INIT)
@@ -166,7 +166,7 @@ def provider_module():
 @pytest.fixture
 def cli_module():
     """Import the plugin CLI module from its hyphenated template directory."""
-    name = "hmk_memory_cli_under_test"
+    name = "dmk_memory_cli_under_test"
     if name in sys.modules:
         return sys.modules[name]
     spec = iu.spec_from_file_location(name, _CLI_MODULE)

@@ -16,8 +16,8 @@ from portable_producer import process_once
 
 @pytest.fixture
 def setup(tmp_path,monkeypatch):
-    monkeypatch.setenv('HMK_AGENT_MEMORY_BASE',str(tmp_path/'canon'))
-    monkeypatch.setenv('HMK_DB_PATH',str(tmp_path/'canon/library.db'))
+    monkeypatch.setenv('DMK_AGENT_MEMORY_BASE',str(tmp_path/'canon'))
+    monkeypatch.setenv('DMK_DB_PATH',str(tmp_path/'canon/library.db'))
     spec=importlib.util.spec_from_file_location('producer_memory',SCRIPTS/'memoryctl.py')
     memory=importlib.util.module_from_spec(spec);spec.loader.exec_module(memory);memory.init_db()
     binding={'subject':'fixture:ilex','source_instance':'fixture:desk'}

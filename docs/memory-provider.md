@@ -1,4 +1,4 @@
-# Memory Provider plugin (`hmk-memory`)
+# Memory Provider plugin (`dmk-memory`)
 
 Since v3.7.0 the kit ships a memory provider that implements the formal
 [`MemoryProvider`](https://github.com/NousResearch/hermes-agent/blob/main/app/agent/memory_provider.py)
@@ -8,7 +8,7 @@ ABC of Hermes Agent. This is a different extension point from the
 ## Separate continuity and durable-memory planes
 
 Native Hermes session history and goal state own conversational continuity.
-`hmk-memory` owns durable curated recall through automatic `prefetch(query)` and
+`dmk-memory` owns durable curated recall through automatic `prefetch(query)` and
 `librarian`. Neither path reads a handoff or calls continuityctl. The standalone
 `dialogue-handoff` hooks are optional compatibility tooling, not a dependency.
 Bootstrap installs DMK, explicitly disables dialogue, and leaves native file
@@ -18,7 +18,7 @@ stores disabled. See [native-continuity.md](native-continuity.md).
 
 ```
 ┌────────────────┐      prefetch(query)        ┌──────────────────┐
-│ Hermes runtime │ ──────────────────────────▶ │   hmk-memory     │
+│ Hermes runtime │ ──────────────────────────▶ │   dmk-memory     │
 │  (per-turn)    │                              │  MemoryProvider  │
 └────────────────┘ ◀──── markdown bullets ──── └──────────────────┘
                                                          │
@@ -51,7 +51,7 @@ In the agent's `config.yaml`:
 
 ```yaml
 memory:
-  provider: hmk-memory
+  provider: dmk-memory
   memory_enabled: false
   user_profile_enabled: false
 ```
@@ -60,7 +60,7 @@ Restart the gateway. Hermes' "single provider rule" means only one external
 memory provider is active at a time. If another provider was active, change
 this entry and restart — the old one stops, the new one initializes.
 
-After activation, `hermes hmk-memory status` becomes available; before that,
+After activation, `hermes dmk-memory status` becomes available; before that,
 the subcommand is hidden by Hermes' active-provider gating.
 
 ## Configuration (env-var-only)
@@ -68,7 +68,7 @@ the subcommand is hidden by Hermes' active-provider gating.
 The provider does NOT participate in `hermes memory setup` (no setup
 wizard). All configuration is via env vars in the agent's `.env`. The full
 table lives in the plugin's `README.md`. The mandatory variable is
-`HMK_AGENT_MEMORY_BASE` — `memoryctl.connect()` requires `BASE_DIR` to
+`DMK_AGENT_MEMORY_BASE` — `memoryctl.connect()` requires `BASE_DIR` to
 resolve, and that variable is the canonical source.
 
 ## Discovery
@@ -112,7 +112,7 @@ v3.4):
   hardware. The fan-out (3 hybrid passes + RRF) is the dominant cost.
 - Steady-state `hybrid_pack` fallback: ~1-3s.
 
-If latency budget is tight, set `HMK_PROVIDER_RETRIEVER=hybrid_pack` and
+If latency budget is tight, set `DMK_PROVIDER_RETRIEVER=hybrid_pack` and
 accept the loss of bucket balance. Future work (v3.8+) may add async /
 queued prefetch for next-turn pre-warming via `queue_prefetch`.
 

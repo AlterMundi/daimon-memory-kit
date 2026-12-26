@@ -5,8 +5,8 @@
   "additionalProperties": false,
   "required": ["schema", "adapter", "request_id", "idempotency_key", "operation", "target", "source_instance", "subject_me_id", "author_me_id", "memory_id", "category", "head", "statement", "projector", "source_checkpoint"],
   "properties": {
-    "schema": {"const": "hmk.daimon-projection.request/v1"},
-    "adapter": {"type": "object", "additionalProperties": false, "required": ["id", "version"], "properties": {"id": {"const": "hmk-daimon-projection"}, "version": {"const": "1.0.0"}}},
+    "schema": {"const": "dmk.daimon-projection.request/v1"},
+    "adapter": {"type": "object", "additionalProperties": false, "required": ["id", "version"], "properties": {"id": {"const": "dmk-daimon-projection"}, "version": {"const": "1.0.0"}}},
     "request_id": {"$ref": "common.schema.json#/$defs/uuid"},
     "idempotency_key": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
     "operation": {"enum": ["project", "advance", "retract"]},

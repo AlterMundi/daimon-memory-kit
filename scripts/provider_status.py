@@ -345,8 +345,8 @@ def safe_projection(inbox, *, after=0, limit=100):
         projected=alerts_problem_code(code)
         created=row['created_ns']//1_000_000_000
         updated=row['updated_ns']//1_000_000_000
-        items.append(dict(incident_id=digest(['hmk-alert',row['id']]),
-            operation_id=digest(['hmk-operation',row['operation_key']]),phase=phase,
+        items.append(dict(incident_id=digest(['dmk-alert',row['id']]),
+            operation_id=digest(['dmk-operation',row['operation_key']]),phase=phase,
             severity='error' if row['state']=='open' else 'info',problem_code=projected,
             summary=(f'Memory {phase} pending: {code.replace("_"," ")}.' if row['state']=='open'
                      else f'Memory {phase} completed after explicit producer recovery.'),

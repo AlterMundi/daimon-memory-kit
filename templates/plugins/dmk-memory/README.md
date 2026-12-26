@@ -1,4 +1,4 @@
-# hmk-memory
+# dmk-memory
 
 Long-term memory provider for [Hermes Agent](https://github.com/NousResearch/hermes-agent),
 backed by [hermes-memory-kit](https://github.com/Mar-IA-no/hermes-memory-kit)'s
@@ -28,33 +28,33 @@ also shipped by the kit). Both can run at the same time.
 
 ### Required env
 
-`HMK_AGENT_MEMORY_BASE` is the only **mandatory** variable. It points at the
+`DMK_AGENT_MEMORY_BASE` is the only **mandatory** variable. It points at the
 agent's memory directory; `library.db` is expected at `<base>/library.db`.
 
 ```bash
-HMK_AGENT_MEMORY_BASE=/path/to/your-agent/agent-memory
+DMK_AGENT_MEMORY_BASE=/path/to/your-agent/agent-memory
 ```
 
 `memoryctl.connect()` enforces this contract: BASE_DIR must resolve OR the
-process exits with code 2 on the first call. Setting `HMK_DB_PATH` alone is
-**not** enough — BASE_DIR is read from `HMK_AGENT_MEMORY_BASE` /
-`AGENT_MEMORY_BASE` / `HMK_BASE_DIR`, none of which `HMK_DB_PATH` populates.
+process exits with code 2 on the first call. Setting `DMK_DB_PATH` alone is
+**not** enough — BASE_DIR is read from `DMK_AGENT_MEMORY_BASE` /
+`AGENT_MEMORY_BASE` / `DMK_BASE_DIR`, none of which `DMK_DB_PATH` populates.
 
 ### Optional env (provider knobs)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HMK_PROVIDER_RETRIEVER` | `engram_pack` | `engram_pack` or `hybrid_pack`. Auto-falls-back to `hybrid_pack` if ENGRAM columns are absent. |
-| `HMK_PROVIDER_LIMIT` | `8` | Max items returned per prefetch. |
-| `HMK_PROVIDER_THRESHOLD` | `0.30` | Score threshold below which items are skipped. |
-| `HMK_PROVIDER_BUDGET_TOKENS` | `1500` | Max tokens of context returned. Smaller than the batch default (4000) because prefetch runs per turn. |
-| `HMK_PROVIDER_QUOTA_EPISODIC` | `2` | Min items per bucket guaranteed before RRF fills the rest (engram_pack only). |
-| `HMK_PROVIDER_QUOTA_SEMANTIC` | `4` | idem |
-| `HMK_PROVIDER_QUOTA_PROCEDURAL` | `2` | idem |
-| `HMK_PROVIDER_SHELVES` | empty | CSV of shelves to filter to (e.g. `library,evidence,plans`). Empty = all. |
-| `HMK_DB_PATH` | derived | Override DB path when it does NOT live at `<base>/library.db`. Does **not** replace `HMK_AGENT_MEMORY_BASE`. |
-| `HMK_MEMORYCTL_PATH` | auto-detected | Override memoryctl.py path. Only needed for non-standard deploys (see Layout note below). |
-| `HMK_HERMES_HOME` / `HERMES_HOME` | from kwargs | Profile dir; usually provided by Hermes via `initialize()` kwargs. |
+| `DMK_PROVIDER_RETRIEVER` | `engram_pack` | `engram_pack` or `hybrid_pack`. Auto-falls-back to `hybrid_pack` if ENGRAM columns are absent. |
+| `DMK_PROVIDER_LIMIT` | `8` | Max items returned per prefetch. |
+| `DMK_PROVIDER_THRESHOLD` | `0.30` | Score threshold below which items are skipped. |
+| `DMK_PROVIDER_BUDGET_TOKENS` | `1500` | Max tokens of context returned. Smaller than the batch default (4000) because prefetch runs per turn. |
+| `DMK_PROVIDER_QUOTA_EPISODIC` | `2` | Min items per bucket guaranteed before RRF fills the rest (engram_pack only). |
+| `DMK_PROVIDER_QUOTA_SEMANTIC` | `4` | idem |
+| `DMK_PROVIDER_QUOTA_PROCEDURAL` | `2` | idem |
+| `DMK_PROVIDER_SHELVES` | empty | CSV of shelves to filter to (e.g. `library,evidence,plans`). Empty = all. |
+| `DMK_DB_PATH` | derived | Override DB path when it does NOT live at `<base>/library.db`. Does **not** replace `DMK_AGENT_MEMORY_BASE`. |
+| `DMK_MEMORYCTL_PATH` | auto-detected | Override memoryctl.py path. Only needed for non-standard deploys (see Layout note below). |
+| `DMK_HERMES_HOME` / `HERMES_HOME` | from kwargs | Profile dir; usually provided by Hermes via `initialize()` kwargs. |
 
 ### Memoryctl layout autodetection
 
@@ -67,7 +67,7 @@ layouts (in this order) relative to the `hermes_home` Hermes hands it:
 | Root (when hermes_home IS the workspace) | `~/.hermes/` | `~/.hermes/scripts/memoryctl.py` |
 
 If neither matches (e.g. you keep `memoryctl.py` outside the agent tree),
-set `HMK_MEMORYCTL_PATH` to the absolute path. The override is checked
+set `DMK_MEMORYCTL_PATH` to the absolute path. The override is checked
 first and bypasses both probes.
 
 ## Activate it
@@ -76,7 +76,7 @@ In your agent's `config.yaml`:
 
 ```yaml
 memory:
-  provider: hmk-memory
+  provider: dmk-memory
 ```
 
 Restart the gateway. Hermes' single-provider rule means only one external
@@ -106,7 +106,7 @@ repair index drift from the file, never the reverse. See the kit's
 | `add_link` | Create a directed link between two chapters |
 
 The same lifecycle is available to operators as
-`hermes hmk-memory <query|search|add-text|add-file|expand|update|delete|stats|link>`
+`hermes dmk-memory <query|search|add-text|add-file|expand|update|delete|stats|link>`
 and as `memoryctl.py <update|delete>` for script use.
 
 `update` only changes the fields you pass. When content or title change, the
@@ -117,13 +117,13 @@ verify an archive taken beforehand.
 
 ## Verify
 
-After activation, `hermes hmk-memory status` prints DB path, ENGRAM presence,
+After activation, `hermes dmk-memory status` prints DB path, ENGRAM presence,
 chapter counts per bucket, backfill counts, and the provider's effective
 config. The subcommand only registers when this provider is the active one.
 
 ```
-$ hermes hmk-memory status
-hmk-memory status
+$ hermes dmk-memory status
+dmk-memory status
 ------------------------------------------------------------
 BASE_DIR      : /home/user/agents/hermes-prime/agent-memory
 DB_PATH       : /home/user/agents/hermes-prime/agent-memory/library.db
@@ -156,16 +156,16 @@ The buckets reuse one query embedding per request. Actual latency depends on
 the configured model, corpus, device and reranking; measure the deployment.
 Without explicit settings, memoryctl defaults to local/BGE-M3, while the shipped
 environment template explicitly selects NVIDIA. Model2Vec remains an available
-CPU option. Inspect `hmk memoryctl.py embed-config` rather than inferring the
+CPU option. Inspect `dmk memoryctl.py embed-config` rather than inferring the
 provider from an old version description.
 
 If your hardware is the bottleneck and you need lower latency, set
-`HMK_PROVIDER_RETRIEVER=hybrid_pack` to skip the per-bucket fan-out at the
+`DMK_PROVIDER_RETRIEVER=hybrid_pack` to skip the per-bucket fan-out at the
 cost of bucket balance.
 
 ## Behavior with empty DB
 
-If the DB has no chapters that score above `HMK_PROVIDER_THRESHOLD`, prefetch
+If the DB has no chapters that score above `DMK_PROVIDER_THRESHOLD`, prefetch
 returns an empty string silently. The agent gets nothing instead of an error
 or a "no results" placeholder.
 Embedding outages instead return available lexical candidates with a degraded
@@ -177,8 +177,8 @@ records can use an authored `summary`; their automatic previews are incomplete.
 
 ## Troubleshooting
 
-- **`hermes: invalid choice: hmk-memory`** after configuring it: the provider
-  did not register. Check journalctl for `hmk-memory` log lines. Common
+- **`hermes: invalid choice: dmk-memory`** after configuring it: the provider
+  did not register. Check journalctl for `dmk-memory` log lines. Common
   causes: `is_available()` returned False (BASE_DIR unset, DB missing, DB
   corrupt), or another memory provider grabbed the slot first.
 - **Prefetch returns nothing** but you expect hits: check the threshold,

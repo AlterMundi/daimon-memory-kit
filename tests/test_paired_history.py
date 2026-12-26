@@ -119,7 +119,7 @@ def selected_source(tmp_path, turns):
     f = root/f'rollout-{selected}.jsonl'
     header = line('session_meta', dict(id=selected, cwd='/work', timestamp='2026-10-14T00:00:00Z'))
     f.write_bytes(header + b''.join(turns))
-    binding = dict(schema='hmk.codex-hook-binding/v2', subject='fixture:ilex',
+    binding = dict(schema='dmk.codex-hook-binding/v2', subject='fixture:ilex',
                    source_instance='fixture:desk', source_root=str(root), allowed_cwds=['/work'],
                    inbox=str(tmp_path/'inbox.sqlite'), max_source_bytes=1024,
                    sessions_started_at_or_after='2026-10-13T00:00:00Z', selected_session_id=selected)

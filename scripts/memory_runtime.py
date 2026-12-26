@@ -1,4 +1,4 @@
-"""Explicit finite processing of an existing, selected HMK capture inbox.
+"""Explicit finite processing of an existing, selected DMK capture inbox.
 
 No source scan, hook, scheduler, notification transport or native memory writer.
 The receiving launcher supplies credentials in its process environment.
@@ -54,7 +54,7 @@ def profile(path):
     if type(pause) is not dict or set(pause) != {"reason", "hand_over"} or not all(
             isinstance(pause[k], str) and 1 <= len(pause[k].strip()) <= 500 for k in pause):
         raise ValueError("capture_pause needs exactly a reason and a hand_over (non-empty text)")
-    if value["schema"] != "hmk.worker-profile/v1" or value["source_scope"] not in {
+    if value["schema"] != "dmk.worker-profile/v1" or value["source_scope"] not in {
         "fictional",
         "human-authorized-selected-context",
     }:
@@ -183,10 +183,10 @@ def load_memory(value):
     database, base = Path(value["database"]), Path(value["memory_base"])
     if not database.is_file() or not base.is_dir():
         raise ValueError("existing canonical database and memory base required")
-    os.environ["HMK_AGENT_MEMORY_BASE"] = str(base)
-    os.environ["HMK_DB_PATH"] = str(database)
+    os.environ["DMK_AGENT_MEMORY_BASE"] = str(base)
+    os.environ["DMK_DB_PATH"] = str(database)
     if "embedding_env_file" in value:
-        os.environ["HMK_ENV_FILE"] = value["embedding_env_file"]
+        os.environ["DMK_ENV_FILE"] = value["embedding_env_file"]
     spec = importlib.util.spec_from_file_location(
         "worker_memory", Path(__file__).with_name("memoryctl.py")
     )
@@ -501,7 +501,7 @@ def retry(value, request_path, reason):
     decision = _owner_decision(
         value, request_path, lambda path: authorize_retry(path, reason))
     return dict(
-        schema="hmk.worker-retry/v1",
+        schema="dmk.worker-retry/v1",
         state="authorized",
         request_sha256=decision["request_sha256"],
         network_invoked=False,
@@ -592,7 +592,7 @@ def main(argv=None):
         print(
             json.dumps(
                 dict(
-                    schema="hmk.worker-launch/v1",
+                    schema="dmk.worker-launch/v1",
                     state="failed",
                     error_type=type(error).__name__,
                     # set-aside says why it changed nothing (a state file that cannot be read, a

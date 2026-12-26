@@ -142,7 +142,7 @@ def test_distinct_conversations_are_not_mixed_and_long_dialogue_has_no_dropped_t
 
 
 def test_metadata_is_not_learning_and_blocked_capture_is_visible(tmp_path):
-    worker = dict(schema='hmk.worker-status/v1', state='pending', phase=None, observed=True,
+    worker = dict(schema='dmk.worker-status/v1', state='pending', phase=None, observed=True,
                   updated_ns=100_000_000_000, phases={'capture': dict(state='pending',
                   reason_code='source_context_budget_exceeded')})
     (tmp_path / 'worker-status.json').write_text(json.dumps(worker))
@@ -172,7 +172,7 @@ def test_selected_worker_exports_triage_receipt_and_current_health(context, tmp_
     inbox = Inbox(binding['inbox'], binding)
     selected = tmp_path / 'worker'
     selected.mkdir()
-    status = dict(schema='hmk.worker-status/v1', state='pending', observed=True, phase=None,
+    status = dict(schema='dmk.worker-status/v1', state='pending', observed=True, phase=None,
                   updated_ns=sleep_triage.time.time_ns(), owner='fixture-owner',
                   phases={'capture': {'state': 'pending', 'reason_code': 'source_context_budget_exceeded'}})
     (selected / 'worker-status.json').write_text(json.dumps(status))
@@ -239,7 +239,7 @@ def test_daily_worker_surfaces_confirmed_provider_denial_without_sending(context
     inbox = Inbox(binding['inbox'], binding)
     selected = tmp_path / 'blocked-worker'
     selected.mkdir()
-    status = dict(schema='hmk.worker-status/v1', state='idle', phase=None,
+    status = dict(schema='dmk.worker-status/v1', state='idle', phase=None,
                   observed=True, updated_ns=sleep_triage.time.time_ns(),
                   owner='fixture-owner', phases={})
     path = selected / 'worker-status.json'
@@ -310,7 +310,7 @@ def test_local_triage_failure_alerts_once_and_resolves_after_a_verified_empty_sc
     inbox = Inbox(binding['inbox'], binding)
     selected = tmp_path / 'worker'
     selected.mkdir()
-    status = dict(schema='hmk.worker-status/v1', state='pending', observed=True, phase=None,
+    status = dict(schema='dmk.worker-status/v1', state='pending', observed=True, phase=None,
                   updated_ns=sleep_triage.time.time_ns(), owner='fixture-owner', phases={})
     (selected / 'worker-status.json').write_text(json.dumps(status))
     config = dict(state_dir=str(selected), sleep_triage=dict(
@@ -385,7 +385,7 @@ def test_the_status_names_the_hosts_daily_cap_and_when_it_is_sent_again(context,
     inbox = Inbox(binding['inbox'], binding)
     selected = tmp_path / 'worker'
     selected.mkdir()
-    status = dict(schema='hmk.worker-status/v1', state='idle', phase=None, observed=True,
+    status = dict(schema='dmk.worker-status/v1', state='idle', phase=None, observed=True,
                   updated_ns=sleep_triage.time.time_ns(), owner='fixture-owner', phases={})
     (selected / 'worker-status.json').write_text(json.dumps(status))
     settings = dict(state_dir=str(selected / 'triage'), initial_after=0, steps=1,

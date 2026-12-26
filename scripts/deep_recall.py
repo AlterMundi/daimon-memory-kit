@@ -1,4 +1,4 @@
-"""Bounded, selected HMK reads for client-hosted harness tools.
+"""Bounded, selected DMK reads for client-hosted harness tools.
 
 The host supplies the database and selection; model arguments cannot change them.
 No native learner, capture, admission, migration or access-counter writes occur.
@@ -16,9 +16,9 @@ import codex_projection as projection
 import memoryctl as memory
 import memory_navigation
 
-TOOL = "hmk_recall"
-ROUTE = "hmk.deep-recall.route/v1"
-RESULT = "hmk.deep-recall.result/v1"
+TOOL = "dmk_recall"
+ROUTE = "dmk.deep-recall.route/v1"
+RESULT = "dmk.deep-recall.result/v1"
 
 
 def tool_spec():
@@ -65,7 +65,7 @@ def navigation(route):
         raise ValueError("unsupported deep recall route")
     return (
         "\nThe native files are a bounded selection, not the whole canon. "
-        "When a relevant memory question needs more evidence, use hmk_recall "
+        "When a relevant memory question needs more evidence, use dmk_recall "
         "to search deeper and read current originals or their history. A native "
         "miss does not establish canonical absence. Search results and links are "
         "navigation; read complete evidence, including corrections. An unavailable "
@@ -99,7 +99,7 @@ class Reader:
         """One request against an owner-selected live pool, including later writes.
 
         Applicability stays unknown unless retained explicitly. Matrix rows keep
-        their projection origin and do not become HMK-native canonical records.
+        their projection origin and do not become DMK-native canonical records.
         """
         if type(max_bytes) is not int or not 2000 <= max_bytes <= 32000:
             raise ValueError("max_bytes must be 2000..32000")
@@ -244,7 +244,7 @@ class Reader:
                             result = self._result(
                                 "end_of_available_history",
                                 current_reference=self._navigation(current),
-                                detail="Only available HMK-native preimages; no claim that unavailable history never existed.",
+                                detail="Only available DMK-native preimages; no claim that unavailable history never existed.",
                             )
                         else:
                             result = self._result(

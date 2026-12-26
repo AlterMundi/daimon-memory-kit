@@ -16,7 +16,7 @@ def test_render_uses_finite_supervision_and_real_systemd_parser(tmp_path,monkeyp
     env=tmp_path/'selected provider.env'
     env.touch()
     units=memory_supervision.render(profile,Path('/usr/bin/python3'),env,calendar='daily')
-    service=units['hmk-memory-worker.service']
+    service=units['dmk-memory-worker.service']
     assert 'Restart=no' in service and 'Type=oneshot' in service
     assert 'RemainAfterExit' not in service and 'SuccessExitStatus' not in service
     assert 'KillMode=control-group' in service
@@ -25,13 +25,13 @@ def test_render_uses_finite_supervision_and_real_systemd_parser(tmp_path,monkeyp
     runtime=tmp_path/'runtime'
     runtime.mkdir(mode=0o700)
     result=subprocess.run(['systemd-analyze','--user','verify',
-        str(tmp_path/'hmk-memory-worker.service'),str(tmp_path/'hmk-memory-worker.timer')],
+        str(tmp_path/'dmk-memory-worker.service'),str(tmp_path/'dmk-memory-worker.timer')],
         capture_output=True,text=True,env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime)))
     assert result.returncode==0,result.stderr
     assert not result.stderr,result.stderr
     assert f'EnvironmentFile={env}\n' in service
     assert f'WorkingDirectory={tmp_path}\n' in service
-    assert list(memory_supervision.render(profile,Path('/usr/bin/python3'),env))==['hmk-memory-worker.service']
+    assert list(memory_supervision.render(profile,Path('/usr/bin/python3'),env))==['dmk-memory-worker.service']
 
 
 def test_unit_escaping_is_context_specific():

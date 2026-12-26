@@ -37,7 +37,7 @@ def decision_schema():
                            'note': {'type': ['string','null']}},
             'required': ['source','target','link_type']}
     return {'$schema': 'https://json-schema.org/draft/2020-12/schema',
-            'title': 'HMK finite capture decision', 'type': 'object',
+            'title': 'DMK finite capture decision', 'type': 'object',
             'description': 'Structure only; the writer also enforces source, revision, cursor and authority constraints.',
             'additionalProperties': False,
             'properties': {'outcome': {'enum': ['applied','omitted','deferred']},

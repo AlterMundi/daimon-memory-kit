@@ -17,8 +17,8 @@ import same_being_sync as sync  # noqa: E402 - resolve the selected source tree 
 
 def load_memory(monkeypatch, path, name):
     path.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(path))
-    monkeypatch.setenv("HMK_DB_PATH", str(path / "library.db"))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(path))
+    monkeypatch.setenv("DMK_DB_PATH", str(path / "library.db"))
     spec = importlib.util.spec_from_file_location(name, ROOT / "scripts/memoryctl.py")
     memory = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(memory)
@@ -303,7 +303,7 @@ def test_legacy_generated_rows_cannot_be_reauthored_as_the_exporting_body(pools)
         "library",
         "old import",
         "old original",
-        source_path="hmk-native-sync:v1:" + "a" * 64,
+        source_path="dmk-native-sync:v1:" + "a" * 64,
     )
     with pytest.raises(ValueError, match="existing selected sidecar adapter"):
         packet(source)
@@ -354,11 +354,11 @@ def test_cli_reuses_one_parent_checkpoint_and_does_not_expose_memory(pools, tmp_
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("HMK_", "HERMES_", "AGENT_MEMORY_"))
+        if not k.startswith(("DMK_", "HERMES_", "AGENT_MEMORY_"))
     }
     env.update(
-        HMK_AGENT_MEMORY_BASE=str(Path(target.DB_PATH).parent),
-        HMK_DB_PATH=str(target.DB_PATH),
+        DMK_AGENT_MEMORY_BASE=str(Path(target.DB_PATH).parent),
+        DMK_DB_PATH=str(target.DB_PATH),
     )
     command = [
         sys.executable,
@@ -475,7 +475,7 @@ def legacy_fixture(source, target):
             "source:native-source",
         ],
         importance=original["importance"],
-        source_path="hmk-native-sync:v1:" + key,
+        source_path="dmk-native-sync:v1:" + key,
         source_kind=original["book_source_kind"],
     )
     with target.connect() as con:

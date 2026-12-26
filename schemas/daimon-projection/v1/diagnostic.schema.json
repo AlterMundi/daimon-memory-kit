@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema", "code"],
   "properties": {
-    "schema": {"const": "hmk.daimon-projection.diagnostic/v1"},
+    "schema": {"const": "dmk.daimon-projection.diagnostic/v1"},
     "code": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$"}
   }
 }

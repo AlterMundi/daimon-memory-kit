@@ -13,13 +13,13 @@ This kit ships a **vendored copy** of the plugin at `templates/plugins/dialogue-
 - Both layers are useful independently. Splitting them lets each evolve at its own pace and lets users adopt only the part they need.
 
 New workspaces use native Hermes session/goal continuity and explicitly disable
-this plugin. HMK bootstrap/upgrade no longer installs, reinstalls or overwrites
+this plugin. DMK bootstrap/upgrade no longer installs, reinstalls or overwrites
 it, including when an existing config enables it. Existing standalone installs
 and opted-in configurations are preserved. This is distribution decoupling, not
 a claim about the standalone project's maintenance status.
 
 To disable an existing install, add `dialogue-handoff` to `plugins.disabled` and
-remove it from `plugins.enabled`, preserving other entries. Do not remove HMK or
+remove it from `plugins.enabled`, preserving other entries. Do not remove DMK or
 its memory toolset. See [native-continuity.md](native-continuity.md).
 
 ## How it's used in this kit
@@ -33,21 +33,21 @@ and runtime compatibility before activation; bootstrap does not perform it.
 
 The `.env.template` retains canonical and legacy dialogue path aliases for existing
 opt-ins. These aliases do not install or activate hooks. No handoff/always-context
-placeholder is generated. The HMK provider still needs `HMK_AGENT_MEMORY_BASE`.
+placeholder is generated. The DMK provider still needs `DMK_AGENT_MEMORY_BASE`.
 
 The plugin reads via cascade:
 
 ```
-HERMES_HANDOFF_PATH         (canonical) || HMK_DIALOGUE_HANDOFF_PATH (legacy)
-HERMES_ALWAYS_CONTEXT_PATH  (canonical) || HMK_ALWAYS_CONTEXT_PATH   (legacy)
-HERMES_SESSIONS_DIR         (canonical) || HMK_SESSIONS_DIR          (legacy)
+HERMES_HANDOFF_PATH         (canonical) || DMK_DIALOGUE_HANDOFF_PATH (legacy)
+HERMES_ALWAYS_CONTEXT_PATH  (canonical) || DMK_ALWAYS_CONTEXT_PATH   (legacy)
+HERMES_SESSIONS_DIR         (canonical) || DMK_SESSIONS_DIR          (legacy)
 ```
 
 Or it derives from bases:
 
 ```
-HERMES_AGENT_MEMORY_BASE  || AGENT_MEMORY_BASE / HMK_AGENT_MEMORY_BASE / HMK_BASE_DIR
-HERMES_HOME               || HMK_HERMES_HOME
+HERMES_AGENT_MEMORY_BASE  || AGENT_MEMORY_BASE / DMK_AGENT_MEMORY_BASE / DMK_BASE_DIR
+HERMES_HOME               || DMK_HERMES_HOME
 ```
 
 When matched on a legacy var, `logger.warning()` once per var (visible in gateway logs).
@@ -82,7 +82,7 @@ For full plugin documentation (hooks, tunables, state file format, install modes
 ```bash
 ls -la <workspace>/hermes-home/plugins/dialogue-handoff/
 cat <workspace>/hermes-home/plugins/dialogue-handoff/.synced-from  # if vendored
-./scripts/hmk memoryctl.py doctor   # checks plugin layout for sibling collisions
+./scripts/dmk memoryctl.py doctor   # checks plugin layout for sibling collisions
 ```
 
 After a substantive turn (≥300 chars combined user+assistant):

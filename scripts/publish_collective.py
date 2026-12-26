@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Review-gated HMK publication artifacts for collective-memory.
+"""Review-gated DMK publication artifacts for collective-memory.
 
 The default command only plans. Publishing requires an independently supplied
-approval bound to the exact plan hash. The HMK database is always opened
+approval bound to the exact plan hash. The DMK database is always opened
 read-only; this adapter never calls a network service.
 """
 
@@ -22,12 +22,12 @@ from typing import Any, Mapping
 from corpus_policy import scan_content_for_secrets
 
 
-POLICY_SCHEMA = "hmk-collective-publication-policy/v1"
-PLAN_SCHEMA = "hmk-collective-publication-plan/v1"
-APPROVAL_SCHEMA = "hmk-collective-publication-approval/v1"
-STATE_SCHEMA = "hmk-collective-publication-state/v1"
-RECEIPT_SCHEMA = "hmk-collective-publication-receipt/v1"
-ARTIFACT_SCHEMA = "hmk-collective-publication-artifact/v1"
+POLICY_SCHEMA = "dmk-collective-publication-policy/v1"
+PLAN_SCHEMA = "dmk-collective-publication-plan/v1"
+APPROVAL_SCHEMA = "dmk-collective-publication-approval/v1"
+STATE_SCHEMA = "dmk-collective-publication-state/v1"
+RECEIPT_SCHEMA = "dmk-collective-publication-receipt/v1"
+ARTIFACT_SCHEMA = "dmk-collective-publication-artifact/v1"
 PUBLISH_TAG = "collective:publish"
 SHAREABLE_CLASSIFICATIONS = {"public", "tribe-shared"}
 
@@ -261,7 +261,7 @@ def load_policy(path: Path) -> dict[str, Any]:
 def _connect_read_only(database: Path) -> sqlite3.Connection:
     resolved = database.expanduser().resolve()
     if not resolved.is_file():
-        raise PublicationError(f"HMK database does not exist: {resolved}")
+        raise PublicationError(f"DMK database does not exist: {resolved}")
     connection = sqlite3.connect(f"file:{resolved}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     return connection
@@ -282,9 +282,9 @@ def read_chapter(database: Path, chapter_id: int) -> dict[str, Any]:
                 (chapter_id,),
             ).fetchone()
         except sqlite3.Error as exc:
-            raise PublicationError(f"cannot read HMK chapter schema: {exc}") from exc
+            raise PublicationError(f"cannot read DMK chapter schema: {exc}") from exc
     if row is None:
-        raise PublicationError(f"HMK chapter does not exist: {chapter_id}")
+        raise PublicationError(f"DMK chapter does not exist: {chapter_id}")
     result = dict(row)
     try:
         tags = json.loads(result["tags_json"] or "[]")
@@ -297,7 +297,7 @@ def read_chapter(database: Path, chapter_id: int) -> dict[str, Any]:
 
 
 def source_uri(policy: Mapping[str, Any], chapter_id: int) -> str:
-    return f"hmk://{policy['source_instance']}/chapters/{chapter_id}"
+    return f"dmk://{policy['source_instance']}/chapters/{chapter_id}"
 
 
 def artifact_id(uri: str) -> str:
@@ -324,7 +324,7 @@ def validate_publishable_chapter(
         raise PublicationError(f"chapter {chapter_id} shelf is not allowlisted")
     if chapter["source_kind"] != "text" or chapter["source_path"]:
         raise PublicationError(
-            f"chapter {chapter_id} is not HMK-native; publish its authoritative "
+            f"chapter {chapter_id} is not DMK-native; publish its authoritative "
             "filesystem source instead"
         )
     if PUBLISH_TAG not in chapter["tags"]:
@@ -344,7 +344,7 @@ def render_artifact(
     metadata = {
         "collective_publication_schema": ARTIFACT_SCHEMA,
         "source_uri": uri,
-        "source_authority": "hmk",
+        "source_authority": "dmk",
         "author_principal": entry["author_principal"],
         "publisher_principal": policy["publisher_principal"],
         "source_created_at": utc_iso(chapter["created_at"]),
@@ -357,7 +357,7 @@ def render_artifact(
         "collection": entry["collection"],
         "derivation_chain": [{"uri": uri, "sha256": content_hash}],
     }
-    title = (chapter["title"] or f"HMK chapter {chapter['id']}").strip()
+    title = (chapter["title"] or f"DMK chapter {chapter['id']}").strip()
     markdown = f"{_frontmatter(metadata)}\n\n# {title}\n\n{chapter['raw'].rstrip()}\n"
     return markdown, metadata
 
@@ -476,7 +476,7 @@ def validate_plan(
             chapter = read_chapter(database, item["chapter_id"])
             if sha256_text(chapter["raw"]) != item.get("content_sha256"):
                 raise PublicationError(
-                    f"HMK chapter changed since planning: {item['chapter_id']}"
+                    f"DMK chapter changed since planning: {item['chapter_id']}"
                 )
             if sha256_text(item.get("artifact_markdown", "")) != item.get(
                 "artifact_sha256"
@@ -639,7 +639,7 @@ def apply_plan(
                 }
             )
 
-        # If HMK changed during target writes, restore the prior corpus bytes
+        # If DMK changed during target writes, restore the prior corpus bytes
         # instead of issuing a receipt for stale provenance.
         validate_plan(plan, policy_path, database)
         write_json_atomic(state_path, state)

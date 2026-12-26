@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Compare two embedding benchmark reports and emit a side-by-side markdown.
 
-Usage (via hmk wrapper):
-    ./scripts/hmk embed_benchmark_compare.py \\
-        --a $HOME/hmk-benchmarks/20260423-001122-nvidia \\
-        --b $HOME/hmk-benchmarks/20260423-001133-google \\
-        --output $HOME/hmk-benchmarks/comparison-<ts>.md
+Usage (via dmk wrapper):
+    ./scripts/dmk embed_benchmark_compare.py \\
+        --a $HOME/dmk-benchmarks/20260423-001122-nvidia \\
+        --b $HOME/dmk-benchmarks/20260423-001133-google \\
+        --output $HOME/dmk-benchmarks/comparison-<ts>.md
 
 Three levels of comparison:
   1. Auto (weak): latency, null-rate, score distribution — with disclaimer.
@@ -184,7 +184,7 @@ def main():
         import os as _os
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
         home = _os.environ.get("HOME", str(pathlib.Path.home()))
-        out = pathlib.Path(f"{home}/hmk-benchmarks/comparison-{ts}.md")
+        out = pathlib.Path(f"{home}/dmk-benchmarks/comparison-{ts}.md")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md, encoding="utf-8")
     print(f"comparison written: {out}")

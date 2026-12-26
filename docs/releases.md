@@ -95,7 +95,7 @@ units run DMK and with what command, and which other files name a runtime:
 {
   "schema": "dmk.host/v1",
   "units": {
-    "hmk-memory-worker": {
+    "dmk-memory-worker": {
       "command": ["/usr/bin/python3", "-B", "{runtime}/scripts/memory_runtime.py",
                   "run", "--profile", "/state/worker.json"],
       "calendar": "*-*-* 08:00:00 America/Argentina/Buenos_Aires"

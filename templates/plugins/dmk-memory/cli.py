@@ -1,7 +1,7 @@
-"""CLI subcommand for hmk-memory.
+"""CLI subcommand for dmk-memory.
 
 Discovered by Hermes' ``discover_plugin_cli_commands()`` and exposed as
-``hermes hmk-memory <subcommand>`` only when the provider is the active
+``hermes dmk-memory <subcommand>`` only when the provider is the active
 ``memory.provider`` (active-provider gating).
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-# NOTE: the plugin directory is "hmk-memory" (with a hyphen), which is NOT a
+# NOTE: the plugin directory is "dmk-memory" (with a hyphen), which is NOT a
 # valid Python identifier. Hermes loads __init__.py via importlib at discovery
 # time, but we cannot rely on a `from .` relative import in this CLI module
 # when it's invoked outside that loader context. Inline the small env-var
@@ -21,7 +21,7 @@ from pathlib import Path
 
 
 def _resolve_base_dir():
-    for k in ("HMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "HMK_BASE_DIR"):
+    for k in ("DMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "DMK_BASE_DIR"):
         v = os.environ.get(k)
         if v:
             return v
@@ -29,7 +29,7 @@ def _resolve_base_dir():
 
 
 def _resolve_db_path():
-    direct = os.environ.get("HMK_DB_PATH")
+    direct = os.environ.get("DMK_DB_PATH")
     if direct:
         return direct
     base = _resolve_base_dir()
@@ -39,7 +39,7 @@ def _resolve_db_path():
 
 
 def _resolve_hermes_home():
-    for k in ("HMK_HERMES_HOME", "HERMES_HOME"):
+    for k in ("DMK_HERMES_HOME", "HERMES_HOME"):
         v = os.environ.get(k)
         if v:
             return v
@@ -49,12 +49,12 @@ def _resolve_hermes_home():
 def _import_memoryctl():
     """Load memoryctl.py using the same priority as the provider."""
     hermes_home = _resolve_hermes_home()
-    candidates = [os.environ.get("HMK_MEMORYCTL_PATH")]
+    candidates = [os.environ.get("DMK_MEMORYCTL_PATH")]
     if hermes_home:
         candidates.append(str(Path(hermes_home).parent / "scripts" / "memoryctl.py"))
     for c in candidates:
         if c and Path(c).is_file():
-            spec = iu.spec_from_file_location("hmk_memoryctl_cli", c)
+            spec = iu.spec_from_file_location("dmk_memoryctl_cli", c)
             mod = iu.module_from_spec(spec)
             assert spec.loader is not None
             spec.loader.exec_module(mod)
@@ -63,13 +63,13 @@ def _import_memoryctl():
 
 
 def _load_provider_class():
-    """Load HMKMemoryProvider from the sibling __init__.py at runtime."""
+    """Load DMKMemoryProvider from the sibling __init__.py at runtime."""
     here = Path(__file__).resolve().parent
-    spec = iu.spec_from_file_location("hmk_memory_provider", here / "__init__.py")
+    spec = iu.spec_from_file_location("dmk_memory_provider", here / "__init__.py")
     mod = iu.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(mod)
-    return mod.HMKMemoryProvider
+    return mod.DMKMemoryProvider
 
 
 def _format_int(n: int) -> str:
@@ -91,8 +91,8 @@ def _get_memoryctl():
     except Exception as e:
         print(f"ERROR: cannot load memoryctl module: {e}", file=sys.stderr)
         print(
-            "Set HMK_MEMORYCTL_PATH to the absolute path of memoryctl.py "
-            "or ensure HMK_AGENT_MEMORY_BASE / HERMES_HOME are set.",
+            "Set DMK_MEMORYCTL_PATH to the absolute path of memoryctl.py "
+            "or ensure DMK_AGENT_MEMORY_BASE / HERMES_HOME are set.",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -102,9 +102,9 @@ def _print_status(_args=None) -> int:
     base = _resolve_base_dir()
     db_path = _resolve_db_path()
 
-    print("hmk-memory status")
+    print("dmk-memory status")
     print("-" * 60)
-    print(f"BASE_DIR      : {base or '(unset — set HMK_AGENT_MEMORY_BASE)'}")
+    print(f"BASE_DIR      : {base or '(unset — set DMK_AGENT_MEMORY_BASE)'}")
     print(f"DB_PATH       : {db_path or '(unresolvable)'}")
 
     if not db_path or not Path(db_path).is_file():
@@ -160,7 +160,7 @@ def _print_status(_args=None) -> int:
     # Initialize with a transient session so the env-derived attributes
     # populate. We pass hermes_home from env or fall back; this is read-only
     # for status purposes.
-    hh = os.environ.get("HERMES_HOME") or os.environ.get("HMK_HERMES_HOME") or ""
+    hh = os.environ.get("HERMES_HOME") or os.environ.get("DMK_HERMES_HOME") or ""
     p.initialize(session_id="status-cli", hermes_home=hh)
     print(f"  retriever          : {p._retriever}")
     print(f"  limit              : {p._limit}")
@@ -304,7 +304,7 @@ def _native_options(args):
 def _cmd_history(args) -> int:
     import json
     mc = _get_memoryctl()
-    items = mc.history(args.chapter_id) if args.hmk_memory_command == 'history' else mc.history_search(args.query, limit=args.limit)
+    items = mc.history(args.chapter_id) if args.dmk_memory_command == 'history' else mc.history_search(args.query, limit=args.limit)
     print(json.dumps({'items': items}, indent=2, ensure_ascii=False))
     return 0
 
@@ -346,8 +346,8 @@ def _cmd_link(args) -> int:
     return 0
 
 
-def hmk_memory_command(args) -> int:
-    sub = getattr(args, "hmk_memory_command", None)
+def dmk_memory_command(args) -> int:
+    sub = getattr(args, "dmk_memory_command", None)
     handlers = {
         "status": _print_status,
         "query": _cmd_query,
@@ -364,18 +364,18 @@ def hmk_memory_command(args) -> int:
     }
     handler = handlers.get(sub)
     if handler is None:
-        print("Usage: hermes hmk-memory <status|query|search|add-text|add-file|expand|update|delete|stats|link>", file=sys.stderr)
+        print("Usage: hermes dmk-memory <status|query|search|add-text|add-file|expand|update|delete|stats|link>", file=sys.stderr)
         return 1
     return handler(args)
 
 
 def register_cli(subparser) -> None:
-    """Build the ``hermes hmk-memory`` argparse tree.
+    """Build the ``hermes dmk-memory`` argparse tree.
 
     Called by Hermes' ``discover_plugin_cli_commands()`` at argparse setup
-    time, but only when ``memory.provider`` is set to ``hmk-memory``.
+    time, but only when ``memory.provider`` is set to ``dmk-memory``.
     """
-    subs = subparser.add_subparsers(dest="hmk_memory_command")
+    subs = subparser.add_subparsers(dest="dmk_memory_command")
 
     # status
     subs.add_parser("status", help="Show DB + ENGRAM + provider config snapshot")
@@ -448,7 +448,7 @@ def register_cli(subparser) -> None:
     link_p.add_argument("--weight", type=float, default=1.0, help="Link weight")
     link_p.add_argument("--note", help="Optional note")
 
-    subparser.set_defaults(func=hmk_memory_command)
+    subparser.set_defaults(func=dmk_memory_command)
 
 
 def _add_native_args(parser, allow_clear=False):

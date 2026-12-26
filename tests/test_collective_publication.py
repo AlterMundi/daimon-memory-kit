@@ -88,7 +88,7 @@ def policy_data(action: str = "publish") -> dict:
         "collections": [
             {
                 "name": "shared-knowledge",
-                "path_prefix": "shared-knowledge/hmk",
+                "path_prefix": "shared-knowledge/dmk",
                 "allowed_shelves": ["library", "evidence"],
                 "allowed_classifications": ["public", "tribe-shared"],
                 "allowed_licenses": ["CC-BY-SA-4.0"],
@@ -135,12 +135,12 @@ def test_plan_is_dry_and_contains_reviewable_provenance(fixture, tmp_path):
 
     assert len(plan["actions"]) == 1
     action = plan["actions"][0]
-    assert action["source_uri"] == "hmk://agent-example/chapters/1"
+    assert action["source_uri"] == "dmk://agent-example/chapters/1"
     assert action["metadata"]["classification"] == "tribe-shared"
     assert action["metadata"]["consent"] == "explicit"
     assert action["metadata"]["license"] == "CC-BY-SA-4.0"
     assert action["metadata"]["derivation_chain"][0]["sha256"]
-    assert not (tmp_path / "published-hmk").exists()
+    assert not (tmp_path / "published-dmk").exists()
 
 
 def test_private_classification_cannot_be_allowlisted(tmp_path):
@@ -165,7 +165,7 @@ def test_non_native_wiki_index_is_rejected(tmp_path):
     )
     write_policy(policy)
 
-    with pytest.raises(publication.PublicationError, match="not HMK-native"):
+    with pytest.raises(publication.PublicationError, match="not DMK-native"):
         publication.build_plan(database, policy)
 
 
@@ -384,7 +384,7 @@ def test_revocation_removes_artifact_and_records_tombstone(fixture, tmp_path):
     )
 
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
-    uri = "hmk://agent-example/chapters/1"
+    uri = "dmk://agent-example/chapters/1"
     assert not target.exists()
     assert uri in state["tombstones"]
     assert uri not in state["published"]

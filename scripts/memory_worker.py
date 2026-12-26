@@ -20,7 +20,7 @@ from provider_status import ACTIONS, Alerts, ProviderProblem, stopped_notice
 from sqlite_snapshot import verified_snapshot
 from snapshot_store import SnapshotCapacityError
 
-SCHEMA = 'hmk.worker-status/v1'
+SCHEMA = 'dmk.worker-status/v1'
 PHASES = ('capture','organization','index')
 
 

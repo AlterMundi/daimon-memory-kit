@@ -21,7 +21,7 @@ def api(monkeypatch):
 
 
 def request(api, root):
-    value = dict(format='hmk-fictional-receiving-request/v1', model='nvidia/fixture',
+    value = dict(format='dmk-fictional-receiving-request/v1', model='nvidia/fixture',
         phase='narrative_generation', fresh_context=True, tools_allowed=False,
         native_memory_allowed=False, reasoning_effort='high',
         messages=[{'role':'system','content':'Fictional output.'},

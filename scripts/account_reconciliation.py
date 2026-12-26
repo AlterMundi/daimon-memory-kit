@@ -13,7 +13,7 @@ from capturectl import CaptureLedger, digest, wire
 from codex_coordinator import checkpoint
 import snapshot_store
 
-POLICY = 'hmk.account-reconciliation/v1'
+POLICY = 'dmk.account-reconciliation/v1'
 GENERATE = '''Update the supplied inferred account from its complete current sources.
 Return JSON {claims: [{text: natural prose, support: [integer source IDs]}],
 scope: {kind, why_durable, corrects}} declaring the account under DMK's scope below.

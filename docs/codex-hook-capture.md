@@ -10,7 +10,7 @@ Example binding for an **isolated fictional profile only**:
 
 ```json
 {
-  "schema": "hmk.codex-hook-binding/v1",
+  "schema": "dmk.codex-hook-binding/v1",
   "subject": "fixture:ilex",
   "source_instance": "fixture:desk",
   "source_root": "/isolated/codex-home",

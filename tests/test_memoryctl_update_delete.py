@@ -23,11 +23,11 @@ _MEMORYCTL_PATH = (
 def _load_memoryctl(monkeypatch, base: Path):
     """Import scripts/memoryctl.py fresh, bound to `base` as the memory base.
 
-    memoryctl resolves HMK_AGENT_MEMORY_BASE / HMK_DB_PATH at import time,
+    memoryctl resolves DMK_AGENT_MEMORY_BASE / DMK_DB_PATH at import time,
     so each test gets its own module instance pointed at its own tmp DB.
     """
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    monkeypatch.delenv("HMK_DB_PATH", raising=False)
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    monkeypatch.delenv("DMK_DB_PATH", raising=False)
     name = "memoryctl_under_test"
     sys.modules.pop(name, None)
     spec = iu.spec_from_file_location(name, _MEMORYCTL_PATH)

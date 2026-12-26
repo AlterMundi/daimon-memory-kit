@@ -9,11 +9,11 @@ separate feature and need not be enabled to resume sessions.
 
 ```yaml
 memory:
-  provider: hmk-memory
+  provider: dmk-memory
   memory_enabled: false
   user_profile_enabled: false
 plugins:
-  enabled: [hmk-memory]
+  enabled: [dmk-memory]
   disabled: [dialogue-handoff]
 ```
 
@@ -63,9 +63,9 @@ chapters becomes a dialogue transcript.
 
 1. Record source/deployed provenance for each artifact separately. No memoryctl
    upgrade or schema migration is required for this change.
-2. Keep `memory.provider: hmk-memory`, both native-store flags false when already
-   selected, and the memory toolset available. Preserve `HMK_AGENT_MEMORY_BASE`,
-   `HMK_MEMORYCTL_PATH` and embedding configuration. Removing dialogue-specific
+2. Keep `memory.provider: dmk-memory`, both native-store flags false when already
+   selected, and the memory toolset available. Preserve `DMK_AGENT_MEMORY_BASE`,
+   `DMK_MEMORYCTL_PATH` and embedding configuration. Removing dialogue-specific
    aliases is not permission to remove DMK's actual database root.
 3. Deploy only the revised continuityctl and librarian instructions where needed;
    update root/nested re-entry instructions to native selection, not shared
@@ -86,7 +86,7 @@ still refreshes all kit scripts, including memoryctl, and other DMK tooling.
 ```bash
 python -m pytest tests/test_native_continuity.py \
   tests/test_bootstrap_continuity.py tests/test_native_continuity_provider.py \
-  tests/test_hmk_memory_provider.py -q
+  tests/test_dmk_memory_provider.py -q
 ```
 
 Test dependencies: pytest and PyYAML (only tests; no new runtime dependency).
@@ -96,7 +96,7 @@ backend failure. It tests DMK independence, not Hermes plugin loading or
 model-level behavior. To verify an older memoryctl artifact without deployment:
 
 ```bash
-HMK_TEST_MEMORYCTL_PATH=/tmp/reviewed-memoryctl.py \
+DMK_TEST_MEMORYCTL_PATH=/tmp/reviewed-memoryctl.py \
   python -m pytest tests/test_native_continuity_provider.py -q
 ```
 

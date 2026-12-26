@@ -7,7 +7,7 @@
       "additionalProperties": false,
       "required": ["schema", "target", "namespace", "projection"],
       "properties": {
-        "schema": {"const": "hmk.daimon-projection.inspect-result/v1"},
+        "schema": {"const": "dmk.daimon-projection.inspect-result/v1"},
         "target": {"$ref": "common.schema.json#/$defs/target"},
         "namespace": {"$ref": "common.schema.json#/$defs/namespace"},
         "projection": {"$ref": "common.schema.json#/$defs/state_detail"}
@@ -18,7 +18,7 @@
       "additionalProperties": false,
       "required": ["schema", "target", "namespace", "namespace_id", "generation", "source_checkpoint", "manifest_hash", "logical_hash", "projections"],
       "properties": {
-        "schema": {"const": "hmk.daimon-projection.verify-result/v1"},
+        "schema": {"const": "dmk.daimon-projection.verify-result/v1"},
         "target": {"$ref": "common.schema.json#/$defs/target"},
         "namespace": {"$ref": "common.schema.json#/$defs/namespace"},
         "namespace_id": {"$ref": "common.schema.json#/$defs/namespace_id"},

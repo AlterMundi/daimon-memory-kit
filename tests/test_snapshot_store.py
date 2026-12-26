@@ -21,7 +21,7 @@ def config(tmp_path, **kw):
 def owned(setup,tmp_path):
     memory,inbox,state,propose,context,calls,raw=setup
     state.mkdir()
-    owner=dict(database=str(memory.DB_PATH.resolve()),state_dir=str(state),context=context,capture_binding=digest(json.loads(inbox.binding)),schema='hmk.portable-producer/v1')
+    owner=dict(database=str(memory.DB_PATH.resolve()),state_dir=str(state),context=context,capture_binding=digest(json.loads(inbox.binding)),schema='dmk.portable-producer/v1')
     return Store(memory,state,config(tmp_path),owner)
 
 

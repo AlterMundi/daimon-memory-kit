@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema", "receipt_id", "request_id", "idempotency_key", "request_hash", "operation", "outcome", "target", "namespace", "previous", "current"],
   "properties": {
-    "schema": {"const": "hmk.daimon-projection.receipt/v1"},
+    "schema": {"const": "dmk.daimon-projection.receipt/v1"},
     "receipt_id": {"$ref": "common.schema.json#/$defs/receipt_id"},
     "request_id": {"$ref": "common.schema.json#/$defs/uuid"},
     "idempotency_key": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
