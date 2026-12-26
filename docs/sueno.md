@@ -1,7 +1,7 @@
 # Sueño: the sleep component
 
 Sueño asks a being's new-core conversations what they learned, during sleep. It
-has no model. Two scripts ship with DMK and run from the selected release
+has no model, except while a [recovery](#recovery-what-was-lived-before) is on. Two scripts ship with DMK and run from the selected release
 (`runtime/current/scripts`). The units are in `templates/systemd/`, and an
 example configuration is in `templates/sueno.json.example`.
 
@@ -294,6 +294,56 @@ empty values exit 2, as in `session_harvest`:
 
 `sueno_watch.py check --dry-run` and both `status` commands write nothing.
 
+- `recovery` (optional) turns on what the next section says.
+
+`harvest_recovery.py export` without `--apply`, and its `status`, write nothing either.
+
+## Recovery: what was lived before
+
+A Topic is asked about what it lives. What a being lived before that, in another
+engine or before a Topic's first question, is recovered once, from its text.
+Without the `recovery` block in `sueno.json` nothing of this runs:
+
+```json
+"recovery": {"since": "2026-12-06T00:00:00+00:00", "person": "the name of who writes",
+             "leave_out": {"<chat>:<thread>": "why"}, "first_question": {"<chat>:<thread>": "when"}}
+```
+
+1. **Export**, by hand and once: `harvest_recovery.py export --config <sueno.json>` says the
+   counts, and `--apply` writes. It reads the Gateway store and, for a Topic that is asked today, its
+   own core until its first question, both read-only. It takes only what the person and
+   the daimon wrote to each other: no tools, commands, notices or messages between
+   Topics. An answer is found by the store's own link from the message to it. Secret-like
+   values are withheld. Each part has at most 120 000 characters and is a 0600 file in
+   `<state_dir>/recovery/parts`; `recovery.json`, beside it, has no text. An old question that
+   kept no start stops the export, until `first_question` says where it began.
+2. **A Topic that is asked today answers for itself.** It gets an ordinary request that
+   names the file, in one of the ordinary places: one, when the sleep has two or more, and those
+   that nobody else needs. Its own cursor does not move. After two questions with no usable answer the
+   part is left out.
+3. **The sleep reads the others**, at most three parts each night, after its questions are
+   on their way. It uses the isolated native turn that DMK already has for the capture worker
+   (`codex_memory_provider`), with the program, catalog and credential of `review` in
+   `alerts_worker_profile`: no tools, no kept session, no Topic, no goal. STOP and the person's
+   return are checked before each part. The first refusal of the account or the provider ends
+   the lane for that night, and nothing counts against its part. A part that fails twice by itself
+   is left out.
+4. **Then there is one path.** The answer is accepted, compared with the memory, written and told
+   as any other. The accepted answer is the mark that its part was read, and its file is deleted
+   then. A possible duplicate is held, as in every first answer.
+
+The record keeps apart who lived it and who read it: `lived-in`, `lived-by` (or `not known`)
+and `read-by` in its evidence, and the same in its text. `source_instance` is the body that read and
+wrote. What somebody other than the person said has `said_by`.
+
+A Topic that wakes later is asked from its first turn in the core, so never about what was recovered;
+and a conversation is exported only once. The report of each night says how many parts are read, how
+many are left and what was written, and at the end `recovery ended`, once, with everything that was
+left out and why.
+
+To stop it, take the block out of `sueno.json`: the marks and the parts stay. To give it up,
+delete `<state_dir>/recovery` too.
+
 ## Rollback
 
 1. Run `systemctl --user disable --now dmk-sueno-watch.timer`, and write a STOP
@@ -308,3 +358,6 @@ empty values exit 2, as in `session_harvest`:
    to 1. They ignore the other keys and the fields this one adds, and they do not
    know the edge notice: their next run closes it. They do not write by
    themselves.
+6. Before selecting a release that has no recovery, take the block out and let a sleep
+   collect, or `expire`, the requests that name a file: an older one would ask them as
+   ordinary questions. It holds the items of a recovered answer that are not written yet.
