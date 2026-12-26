@@ -29,14 +29,13 @@ import stat
 import sys
 import tempfile
 
+from dmk_host import HISTORY, in_use
+
 OLD, NEW = 'HMK_', 'DMK_'
 BINDING = ('hmk.deep-recall.binding/v1', 'dmk.deep-recall.binding/v1')
 TOOL = ('hmk_recall', 'dmk_recall')
 ASSIGNMENT = re.compile(r'^(\s*(?:export\s+)?)HMK_([A-Z0-9_]+=.*)$', re.S)
 ANY_ASSIGNMENT = re.compile(r'\b(HMK|DMK)_([A-Z0-9_]+)\s*=')
-# DaimonApp's Gateway recognises a session by the exact command that it was recorded with. This list of
-# earlier commands is history: nobody runs it, and a changed word would leave those sessions behind.
-HISTORY = 'dmkResumeCommands'
 OLD_NAMESPACE = 'hmk:daimon-namespace:v1:'
 SUFFIX = '.before-dmk'
 
@@ -84,12 +83,6 @@ def dropped(value):
             out.append(item)
         return out
     return value
-
-
-def in_use(value):
-    if isinstance(value, dict):
-        return {key: in_use(item) for key, item in value.items() if key != HISTORY}
-    return [in_use(item) for item in value] if isinstance(value, list) else value
 
 
 def document(text, change):

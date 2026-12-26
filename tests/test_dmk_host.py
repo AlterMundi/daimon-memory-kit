@@ -256,6 +256,18 @@ def test_a_pin_that_the_document_states_is_rendered_and_healthy_and_no_other_is(
     assert "file:observer: is pinned to runtime/v1.2.3, which is not installed" in census(pins)[1]["reasons"]
 
 
+def test_the_commands_that_sessions_were_recorded_with_are_not_consumers(tmp_path):
+    root, units, path = body(tmp_path)
+    profile = tmp_path / "profile.json"
+    earlier = [["python3", f"{root}/runtime/v1.2.3/scripts/dmk_mcp.py"]]
+    host = dmk_host.load(document(root, units, path, files={"gateway": str(profile)}))
+    dmk_host.write(host, units)
+    for tag, healthy in (("current", True), ("v1.2.3", False)):
+        profile.write_text(json.dumps({"dmkResumeCommands": earlier, "sharedDmk": {
+            "command": ["python3", f"{root}/runtime/{tag}/scripts/dmk_mcp.py"]}}))
+        assert dmk_host.census(host)["healthy"] is healthy
+
+
 @pytest.mark.parametrize("pinned", [
     [], {"dmk-memory-worker": {"tag": "v1.2.3", "why": "x"}},
     {"unit:other": {"tag": "v1.2.3", "why": "x"}}, {"file:other": {"tag": "v1.2.3", "why": "x"}},

@@ -42,6 +42,10 @@ UNIT_KEYS = {
     "description", "command", "environment", "environment_file", "working_directory",
     "output", "memory_high", "credentials", "timeout", "nice", "calendar",
 }
+# DaimonApp's Gateway recognises a session by the exact command that it was
+# recorded with. This list of earlier commands is history: nobody runs it, and
+# a changed word would leave those sessions behind.
+HISTORY = "dmkResumeCommands"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,63}$")
 # A runtime tree as a consumer names it: the consumer's own path to the kit,
 # then the kind of tree and its name.
@@ -267,6 +271,23 @@ def _effective(sources: list[Path]) -> str:
     return "\n".join(value for values in settings.values() for value in values)
 
 
+def in_use(value: object) -> object:
+    """A JSON value without the history that nobody runs."""
+    if isinstance(value, dict):
+        return {key: in_use(item) for key, item in value.items() if key != HISTORY}
+    return [in_use(item) for item in value] if isinstance(value, list) else value
+
+
+def _file_words(target: Path) -> str:
+    text = target.read_text(errors="replace")
+    if HISTORY not in text:
+        return text
+    try:
+        return json.dumps(in_use(json.loads(text)), ensure_ascii=False)
+    except ValueError:
+        return text
+
+
 def _same(a: Path, b: Path) -> bool:
     return os.path.realpath(a) == os.path.realpath(b)
 
@@ -380,7 +401,7 @@ def census(host: dict) -> dict:
         record(f"unit:{name}", text, (1 if base.is_file() else 0) + len(extras)
                + len(timer_extras), len(extras) + len(timer_extras), extra)
     for name, target in sorted(host["files"].items()):
-        text = target.read_text(errors="replace") if target.is_file() else None
+        text = _file_words(target) if target.is_file() else None
         record(f"file:{name}", text, 1 if text is not None else 0, 0, [])
 
     versions = sorted({tree for c in consumers.values() for tree in c["trees"]})
