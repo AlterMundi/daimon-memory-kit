@@ -34,6 +34,9 @@ BINDING = ('hmk.deep-recall.binding/v1', 'dmk.deep-recall.binding/v1')
 TOOL = ('hmk_recall', 'dmk_recall')
 ASSIGNMENT = re.compile(r'^(\s*(?:export\s+)?)HMK_([A-Z0-9_]+=.*)$', re.S)
 ANY_ASSIGNMENT = re.compile(r'\b(HMK|DMK)_([A-Z0-9_]+)\s*=')
+# DaimonApp's Gateway recognises a session by the exact command that it was recorded with. This list of
+# earlier commands is history: nobody runs it, and a changed word would leave those sessions behind.
+HISTORY = 'dmkResumeCommands'
 OLD_NAMESPACE = 'hmk:daimon-namespace:v1:'
 SUFFIX = '.before-dmk'
 
@@ -43,7 +46,7 @@ def added(value):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            out[key] = added(item)
+            out[key] = item if key == HISTORY else added(item)
             twin = NEW + key[len(OLD):] if key.startswith(OLD) else None
             if twin and twin not in value:
                 out[twin] = added(item)
@@ -66,7 +69,7 @@ def dropped(value):
         for key, item in value.items():
             if key.startswith(OLD) and value.get(NEW + key[len(OLD):]) != item:
                 raise ValueError(f'{key} has no equal {NEW}{key[len(OLD):]}')
-        return {key: dropped(item) for key, item in value.items() if not key.startswith(OLD)}
+        return {key: item if key == HISTORY else dropped(item) for key, item in value.items() if not key.startswith(OLD)}
     if isinstance(value, list):
         out = []
         for item in value:
@@ -83,17 +86,24 @@ def dropped(value):
     return value
 
 
+def in_use(value):
+    if isinstance(value, dict):
+        return {key: in_use(item) for key, item in value.items() if key != HISTORY}
+    return [in_use(item) for item in value] if isinstance(value, list) else value
+
+
 def document(text, change):
     """`change` over a JSON document, or over the lines of anything else (an env file, a wrapper)."""
     try:
         value = json.loads(text)
     except ValueError:
-        out = '\n'.join(change(text.split('\n')))
+        out = read = '\n'.join(change(text.split('\n')))
     else:
         changed = change(value)
         out = text if changed == value else json.dumps(changed, indent=2, ensure_ascii=False) + '\n'
+        read = json.dumps(in_use(changed), ensure_ascii=False)
     # A form that `change` does not know (TOML, `Environment=` of a unit, a line of shell) is said, not passed over.
-    names = {prefix: {name for found, name in ANY_ASSIGNMENT.findall(out) if found == prefix} for prefix in ('HMK', 'DMK')}
+    names = {prefix: {name for found, name in ANY_ASSIGNMENT.findall(read) if found == prefix} for prefix in ('HMK', 'DMK')}
     if left := names['HMK'] - (names['DMK'] if change is added else set()):
         raise ValueError(f"not converted: {', '.join(sorted(OLD + name for name in left))}; change this file by hand")
     return out

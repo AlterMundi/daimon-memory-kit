@@ -42,7 +42,7 @@ with the old variables in a form that it does not know, such as TOML or `Environ
    worker finish what it has, then give v4 a new private state directory and inbox, with the units and
    profiles rendered by v4. Capture starts at its own activation baseline, and everything already learned stays in the library.
    Alerts start empty too: resolve the open ones first.
-4. **When nothing reads the old names.** `lists --drop --apply FILE...` removes them. It refuses if a `HMK_*`
+4. **When nothing reads the old names.** `lists --drop --apply FILE...` removes them. A Gateway profile's `dmkResumeCommands` stays as it is: it is how earlier sessions are recognised. It refuses if a `HMK_*`
    has no equal `DMK_*`. Then remove the `hmk` command.
 
 The conversion module is deleted when the last installation has updated.

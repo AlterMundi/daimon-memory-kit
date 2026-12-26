@@ -113,6 +113,19 @@ def test_a_list_gets_both_names_then_only_the_new_one_and_can_go_back(tmp_path):
     assert convert.main(['restore', '--apply', str(path)]) == 0 and path.read_bytes() == original
 
 
+def test_the_commands_that_sessions_were_recorded_with_stay_word_for_word(tmp_path):
+    path = tmp_path / 'profile.json'
+    earlier = [['/usr/bin/env', 'HMK_DB_PATH=/x', 'python3', '/v3/dmk_mcp.py']]
+    path.write_text(json.dumps(dict(
+        sharedDmk=dict(command=['/usr/bin/env', 'HMK_DB_PATH=/x', 'python3', '/v4/dmk_mcp.py']), dmkResumeCommands=earlier)))
+    path.chmod(0o600)
+    for argv, names in ((['lists'], ['HMK_DB_PATH=/x', 'DMK_DB_PATH=/x']), (['lists', '--drop'], ['DMK_DB_PATH=/x'])):
+        assert convert.main([*argv, '--apply', str(path)]) == 0
+        value = json.loads(path.read_text())
+        assert value['dmkResumeCommands'] == earlier
+        assert value['sharedDmk']['command'][1:-2] == names
+
+
 def test_an_env_file_and_a_wrapper_are_converted_by_line(tmp_path):
     path = written(tmp_path / 'dmk', "#!/bin/sh\nexport HMK_DB_PATH='/a b/library.db'\nHMK_X=1\nexec run \"$@\"\n")
     assert convert.main(['lists', '--apply', str(path)]) == 0
