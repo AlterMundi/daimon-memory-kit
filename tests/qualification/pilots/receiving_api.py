@@ -18,7 +18,7 @@ ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions'
 
 
 def parameters(request, output_limit, provider_format):
-    if (request.get('format') != 'hmk-fictional-receiving-request/v1'
+    if (request.get('format') != 'dmk-fictional-receiving-request/v1'
             or not request.get('model', '').startswith('nvidia/')
             or request.get('fresh_context') is not True
             or request.get('tools_allowed') is not False

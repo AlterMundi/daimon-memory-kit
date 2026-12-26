@@ -33,7 +33,7 @@ The snapshots object has the same fields as the worker example, with
 `retention_scope: database`, `keep_latest: 2`, measured count/byte/headroom limits
 and explicit rollback `pins`. It uses its own owner-bound directory; never point
 it at the worker's store or another being's backups. The CLI checks the receiving
-`HMK_DB_PATH` binding when present.
+`DMK_DB_PATH` binding when present.
 
 Before consequential maintenance requiring its own rollback point:
 

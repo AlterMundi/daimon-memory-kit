@@ -8,7 +8,7 @@ from snapshot_store import SnapshotCapacityError
 
 @pytest.fixture
 def config(tmp_path,monkeypatch):
-    monkeypatch.delenv('HMK_DB_PATH',raising=False)
+    monkeypatch.delenv('DMK_DB_PATH',raising=False)
     db=tmp_path/'memory.db'
     with sqlite3.connect(db) as con:con.execute('create table memories(value)')
     return {'database':str(db),'snapshots':dict(directory=str(tmp_path/'snapshots'),
@@ -42,9 +42,9 @@ def test_replay_does_not_create_new_snapshot_or_reuse_completed_point(config):
 
 
 def test_binding_and_owner_separation(config,monkeypatch,tmp_path):
-    monkeypatch.setenv('HMK_DB_PATH',str(tmp_path/'another.db'))
+    monkeypatch.setenv('DMK_DB_PATH',str(tmp_path/'another.db'))
     with pytest.raises(ValueError,match='receiving binding'):operate(config,'maintain')
-    monkeypatch.delenv('HMK_DB_PATH')
+    monkeypatch.delenv('DMK_DB_PATH')
     operate(config,'begin',operation='one',reason='Before correction')
     other=tmp_path/'another.db';other.write_bytes(Path(config['database']).read_bytes())
     config['database']=str(other)

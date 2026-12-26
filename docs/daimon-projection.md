@@ -31,7 +31,7 @@ semantic similarity and local chapter IDs have no authority.
 
 Every request binds the intended DMK instance, API version and SQLite schema
 version. The local operator supplies the logical instance ID through
-`--instance-id` or `HMK_INSTANCE_ID`; a mismatch fails closed.
+`--instance-id` or `DMK_INSTANCE_ID`; a mismatch fails closed.
 
 ## Operations
 
@@ -51,11 +51,11 @@ executed twice.
 The supported commands are:
 
 ```bash
-python3 scripts/daimon_projection.py --instance-id hmk:my-agent apply < request.json
-python3 scripts/daimon_projection.py --instance-id hmk:my-agent inspect < query.json
-python3 scripts/daimon_projection.py --instance-id hmk:my-agent verify < query.json
-python3 scripts/daimon_projection.py --instance-id hmk:my-agent rebuild-plan < request.json
-python3 scripts/daimon_projection.py --instance-id hmk:my-agent rebuild-apply < apply.json
+python3 scripts/daimon_projection.py --instance-id dmk:my-agent apply < request.json
+python3 scripts/daimon_projection.py --instance-id dmk:my-agent inspect < query.json
+python3 scripts/daimon_projection.py --instance-id dmk:my-agent verify < query.json
+python3 scripts/daimon_projection.py --instance-id dmk:my-agent rebuild-plan < request.json
+python3 scripts/daimon_projection.py --instance-id dmk:my-agent rebuild-apply < apply.json
 ```
 
 Inputs must match their canonical compact UTF-8 encoding (one optional final
@@ -96,9 +96,9 @@ derivation retaining Matrix provenance.
 ## Schemas and vectors
 
 Closed Draft 2020-12 schemas live under
-`schemas/daimon-projection/v1/`. Deterministic requests, receipts, queries,
+`schemas/daimon-projection/v2/`. Deterministic requests, receipts, queries,
 rebuild artifacts and one negative semantic-conflict case live under
-`vectors/daimon-projection/v1/`. `index.json` binds every file by SHA-256 and
+`vectors/daimon-projection/v2/`. `index.json` binds every file by SHA-256 and
 defines scenario order.
 
 Regenerate them with:
@@ -135,7 +135,7 @@ retractions or a verified empty-namespace rebuild.
 python3 -m py_compile scripts/memoryctl.py scripts/daimon_projection.py \
   scripts/generate_daimon_projection_vectors.py
 pytest -q
-python3 scripts/generate_daimon_projection_vectors.py --output /tmp/hmk-vectors
+python3 scripts/generate_daimon_projection_vectors.py --output /tmp/dmk-vectors
 ```
 
 No live Matrix store, live agent memory, model, embedding service, network API

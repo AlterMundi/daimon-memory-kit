@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 _DEPRECATION = (
-    "WARNING: bootstrap_workspace.py is deprecated since hermes-memory-kit v3.0.\n"
+    "WARNING: bootstrap_workspace.py is deprecated since daimon-memory-kit v3.0.\n"
     "         Use scripts/bootstrap_agent.py <agent_dir> [--name NAME] instead.\n"
     "         Delegating now. This shim may be removed in v4.\n"
 )

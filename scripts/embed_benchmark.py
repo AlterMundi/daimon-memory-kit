@@ -6,13 +6,13 @@ file, records latency + top-k + scores + null-retrieval, and (if queries
 are annotated with `expected: id1,id2,id3`) computes precision@k,
 recall@k, and hit@k.
 
-Invoke via the hmk wrapper so .env is loaded and paths are absolutized:
-    ./scripts/hmk embed_benchmark.py \\
-        --queries $HOME/hmk-benchmarks/queries.txt \\
+Invoke via the dmk wrapper so .env is loaded and paths are absolutized:
+    ./scripts/dmk embed_benchmark.py \\
+        --queries $HOME/dmk-benchmarks/queries.txt \\
         --provider nvidia \\
         --model "nvidia/llama-3.2-nemoretriever-300m-embed-v1"
 
-Default output: $HOME/hmk-benchmarks/<timestamp>-<provider>/report.{json,md}
+Default output: $HOME/dmk-benchmarks/<timestamp>-<provider>/report.{json,md}
 (outside any repo, safe from accidental commits).
 """
 from __future__ import annotations
@@ -56,7 +56,7 @@ def preflight(provider: str) -> Dict[str, Any]:
         "provider": provider,
         "cwd": os.getcwd(),
         "google_dims_env": dims,
-        "db_path": os.environ.get("HMK_DB_PATH") or os.environ.get("HERMES_DB_PATH", "agent-memory/library.db"),
+        "db_path": os.environ.get("DMK_DB_PATH") or os.environ.get("HERMES_DB_PATH", "agent-memory/library.db"),
     }
     print(f"preflight OK: {json.dumps(info, indent=None)}", file=sys.stderr)
     return info
@@ -334,7 +334,7 @@ def main():
     if not out_dir:
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
         home = os.environ.get("HOME", str(pathlib.Path.home()))
-        out_dir = f"{home}/hmk-benchmarks/{ts}-{args.provider}"
+        out_dir = f"{home}/dmk-benchmarks/{ts}-{args.provider}"
     out_path = pathlib.Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 

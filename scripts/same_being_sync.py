@@ -19,6 +19,8 @@ import re
 import sqlite3
 import stat
 
+from legacy_names import NATIVE_SYNC, SNAPSHOT
+
 SCHEMA = "dmk.same-being-native/v1"
 MAX_BYTES = 16 * 1024 * 1024
 MAX_RECORDS = 128
@@ -210,7 +212,7 @@ def _document(con, chapter_id, owner, contents, legacy=None):
                 ref = source["record_ref"]
                 contents[ref["sha256"]] = _content(con, ref)
     managed = (row.get("book_source_path") or "").startswith(
-        ("hmk-native-sync:v1:", "hmk-snapshot:")
+        (NATIVE_SYNC, SNAPSHOT)
     )
     if managed and legacy is None:
         raise ValueError(

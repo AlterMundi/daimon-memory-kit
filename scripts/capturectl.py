@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Finite, explicitly invoked HMK delta capture; no listeners or model calls."""
+"""Finite, explicitly invoked DMK delta capture; no listeners or model calls."""
 from __future__ import annotations
 
 import argparse

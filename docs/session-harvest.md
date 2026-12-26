@@ -96,7 +96,7 @@ transcript roots come only from the profile, or from an Antigravity entry's
 `--state-dir`; there is no home-directory or environment default.
 
 **The pool is resolved once, at acceptance.** The binding is checked by the
-reader's own validation (`hmk_mcp.load_binding`). It must be an owner-local
+reader's own validation (`dmk_mcp.load_binding`). It must be an owner-local
 regular file that is not writable by others, and its pools must have unique
 absolute databases. The binding and registry are named by absolute paths. The
 answer keeps that absolute database. An invalid binding holds the items, and
@@ -106,12 +106,12 @@ is never resolved against the consolidating process's working directory.
 
 **The writer is the bound runtime, called directly.** `routing.dmk.memoryctl`
 is the absolute path of the runtime's `scripts/memoryctl.py`. It runs as
-`python -B memoryctl.py add-text --once ...`, with `HMK_DB_PATH` and
-`HMK_AGENT_MEMORY_BASE` set to the binding's pool, whatever the environment
+`python -B memoryctl.py add-text --once ...`, with `DMK_DB_PATH` and
+`DMK_AGENT_MEMORY_BASE` set to the binding's pool, whatever the environment
 names. As in the workspace wrapper since #142, every pool variable
-(`HMK_DB_PATH`, `HERMES_DB_PATH`, `HMK_AGENT_MEMORY_BASE`, `AGENT_MEMORY_BASE`,
-`HMK_BASE_DIR`, `HERMES_AGENT_MEMORY_BASE`) is set to that one pool, and no
-inherited `HMK_VAULT_DIR` is kept. A workspace wrapper (`scripts/dmk`) sources its own `.env` after
+(`DMK_DB_PATH`, `HERMES_DB_PATH`, `DMK_AGENT_MEMORY_BASE`, `AGENT_MEMORY_BASE`,
+`DMK_BASE_DIR`, `HERMES_AGENT_MEMORY_BASE`) is set to that one pool, and no
+inherited `DMK_VAULT_DIR` is kept. A workspace wrapper (`scripts/dmk`) sources its own `.env` after
 receiving its environment and can redirect the write. `routing.dmk.command`
 is therefore not accepted, even beside a valid `memoryctl`, and a missing, relative or misnamed runtime holds
 the item.

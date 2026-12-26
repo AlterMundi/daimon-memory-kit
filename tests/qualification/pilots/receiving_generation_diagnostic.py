@@ -47,7 +47,7 @@ def run(packet_root, out, *, api_key, references=(), max_calls=12, workers=3):
         except api.exchange.ResponsePending:
             pass
         schema = api.exchange.narrative.response_schema('narrative_generation', messages)
-        request = dict(format='hmk-fictional-receiving-request/v1', model='deepseek-flash',
+        request = dict(format='dmk-fictional-receiving-request/v1', model='deepseek-flash',
             phase='narrative_generation', reasoning_effort='low', messages=messages,
             response_schema=schema, external_dispatch_required=True, fresh_context=True,
             tools_allowed=False, native_memory_allowed=False)

@@ -95,7 +95,7 @@ units run DMK and with what command, and which other files name a runtime:
 {
   "schema": "dmk.host/v1",
   "units": {
-    "hmk-memory-worker": {
+    "dmk-memory-worker": {
       "command": ["/usr/bin/python3", "-B", "{runtime}/scripts/memory_runtime.py",
                   "run", "--profile", "/state/worker.json"],
       "calendar": "*-*-* 08:00:00 America/Argentina/Buenos_Aires"
@@ -110,6 +110,20 @@ environment, credentials or path values name a tree is refused. Optional unit ke
 `environment_file`, `working_directory`, `output` (a log both streams append
 to), `memory_high`, `credentials`, `timeout`, `nice`. A unit without
 `calendar` gets no timer.
+
+A consumer that has to stay on one release while the others move is written in
+`pinned`, by the name that `census` gives it, with the tag and the reason:
+
+```json
+"pinned": {
+  "unit:dmk-memory-worker": {"tag": "v3.24.0", "why": "reads the old inbox until it is retired"}
+}
+```
+
+`render` writes that unit with that tag. `census` accepts that tag for it and
+no other, lists every pin under `pinned`, and is unhealthy when the consumer
+follows `current` instead or the tag is not installed. Remove the entry to
+follow the selection again. Releases before v4.0.0 refuse this key.
 
 ```sh
 python3 -B scripts/dmk_host.py render --host host.json            # print, write nothing
@@ -130,8 +144,8 @@ is healthy only when:
 - the selected tag is an installed tree under the host's root;
 - every consumer reaches that selection. A `runtime/current` under any other
   root is a separate selector and is reported even when it names the same tag
-  today. A consumer that names the selected tag directly is reported as
-  pinned, because the next `select` would leave it behind. A path that cannot
+  today. A consumer that names a tag directly, and is not in `pinned`, is
+  reported, because the next `select` would leave it behind. A path that cannot
   be resolved is reported, never assumed;
 - no unit has a drop-in, and each installed unit is the rendered one.
 

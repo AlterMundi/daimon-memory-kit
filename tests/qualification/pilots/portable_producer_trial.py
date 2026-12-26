@@ -29,7 +29,7 @@ def codex_reviewer(catalog):
     def review(request,directory):
         if request.get('phase')!='consolidation_review':
             raise ValueError('native adapter is selected only for account review')
-        value=dict(format='hmk-fictional-receiving-request/v1',source_scope='fictional',
+        value=dict(format='dmk-fictional-receiving-request/v1',source_scope='fictional',
             phase='narrative_review',model='gpt-6.1-sol',reasoning_effort='low',
             fresh_context=True,tools_allowed=False,native_memory_allowed=False,
             messages=request['messages'],response_schema=request['response_schema'])
@@ -60,7 +60,7 @@ def proposer(api_key, *, output_limit=6000, retry_of=None):
                 raise ValueError('successful dispatch is not eligible for a transport retry')
             directory = directory/('retry-of-'+retry_of)
             directory.mkdir(exist_ok=True)
-        request = dict(format='hmk-fictional-memory-operation/v1',fictional=True,
+        request = dict(format='dmk-fictional-memory-operation/v1',fictional=True,
             model='deepseek-flash',phase=request.get('phase','capture'),reasoning_effort='low',
             messages=request['messages'],response_schema=request['response_schema'],
             fresh_context=True,tools_allowed=False,native_memory_allowed=False,

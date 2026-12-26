@@ -62,7 +62,7 @@ Reviewers must inspect that content and supply a separate closed approval:
 
 ```json
 {
-  "schema": "hmk-collective-publication-approval/v1",
+  "schema": "dmk-collective-publication-approval/v1",
   "plan_sha256": "<exact digest printed by plan>",
   "decision": "approved",
   "reviewer_principal": "reviewer@example",
@@ -84,7 +84,7 @@ python3 scripts/publish_collective.py publish \
   --plan /private/review/publication-plan.json \
   --approval /private/review/publication-approval.json \
   --destination /path/to/collective-corpus \
-  --state-dir /private/state/hmk-collective-publication
+  --state-dir /private/state/dmk-collective-publication
 ```
 
 Before writing, publish revalidates the policy, approval, source chapter hash,
@@ -98,7 +98,7 @@ or receipt publication fails, corpus changes are rolled back.
 Each source URI is stable:
 
 ```text
-hmk://<source-instance>/chapters/<chapter-id>
+dmk://<source-instance>/chapters/<chapter-id>
 ```
 
 Its filename is the first 24 hexadecimal characters of the URI's SHA-256.
@@ -107,7 +107,7 @@ source timestamps, content hash, classification, consent, license, collection,
 and derivation chain. The body starts with a normal H1 and can be ingested by
 collective-memory without an API or schema change.
 
-With the example `path_prefix: shared-knowledge/hmk`, current
+With the example `path_prefix: shared-knowledge/dmk`, current
 collective-memory behavior is:
 
 | collective-memory surface | Adapter result |

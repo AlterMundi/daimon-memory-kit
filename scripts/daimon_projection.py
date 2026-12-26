@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Versioned, provenance-safe Daimon Matrix projection API for HMK."""
+"""Versioned, provenance-safe Daimon Matrix projection API for DMK."""
 
 from __future__ import annotations
 
@@ -19,18 +19,18 @@ from typing import Any, Final
 
 import memoryctl
 
-API_VERSION: Final = "1.0.0"
+API_VERSION: Final = "2.0.0"
 SCHEMA_VERSION: Final = 1
-ADAPTER_ID: Final = "hmk-daimon-projection"
-REQUEST_SCHEMA: Final = "hmk.daimon-projection.request/v1"
-RECEIPT_SCHEMA: Final = "hmk.daimon-projection.receipt/v1"
-INSPECT_SCHEMA: Final = "hmk.daimon-projection.inspect/v1"
-VERIFY_SCHEMA: Final = "hmk.daimon-projection.verify/v1"
-VERIFY_RESULT_SCHEMA: Final = "hmk.daimon-projection.verify-result/v1"
-REBUILD_REQUEST_SCHEMA: Final = "hmk.daimon-projection.rebuild-request/v1"
-REBUILD_PLAN_SCHEMA: Final = "hmk.daimon-projection.rebuild-plan/v1"
-REBUILD_APPLY_SCHEMA: Final = "hmk.daimon-projection.rebuild-apply/v1"
-REBUILD_RECEIPT_SCHEMA: Final = "hmk.daimon-projection.rebuild-receipt/v1"
+ADAPTER_ID: Final = "dmk-daimon-projection"
+REQUEST_SCHEMA: Final = "dmk.daimon-projection.request/v2"
+RECEIPT_SCHEMA: Final = "dmk.daimon-projection.receipt/v2"
+INSPECT_SCHEMA: Final = "dmk.daimon-projection.inspect/v2"
+VERIFY_SCHEMA: Final = "dmk.daimon-projection.verify/v2"
+VERIFY_RESULT_SCHEMA: Final = "dmk.daimon-projection.verify-result/v2"
+REBUILD_REQUEST_SCHEMA: Final = "dmk.daimon-projection.rebuild-request/v2"
+REBUILD_PLAN_SCHEMA: Final = "dmk.daimon-projection.rebuild-plan/v2"
+REBUILD_APPLY_SCHEMA: Final = "dmk.daimon-projection.rebuild-apply/v2"
+REBUILD_RECEIPT_SCHEMA: Final = "dmk.daimon-projection.rebuild-receipt/v2"
 
 MAX_DOCUMENT_BYTES: Final = 17 * 1024 * 1024
 MAX_STATEMENT_BYTES: Final = 16 * 1024 * 1024
@@ -194,16 +194,16 @@ def namespace_identity(value: Mapping[str, Any]) -> dict[str, str]:
 
 def namespace_id(identity: Mapping[str, Any]) -> str:
     return _derived(
-        "hmk:daimon-namespace:v1:",
-        b"hmk/daimon-projection/namespace/v1\x00",
+        "dmk:daimon-namespace:v2:",
+        b"dmk/daimon-projection/namespace/v2\x00",
         identity,
     )
 
 
 def projection_id(namespace: str, memory_id: str) -> str:
     return _derived(
-        "hmk:daimon-projection:v1:",
-        b"hmk/daimon-projection/identity/v1\x00",
+        "dmk:daimon-projection:v2:",
+        b"dmk/daimon-projection/identity/v2\x00",
         {"namespace_id": namespace, "memory_id": memory_id},
     )
 
@@ -538,8 +538,8 @@ def validate_rebuild_plan(value: Any) -> dict[str, Any]:
         prior["source_checkpoint"] = _validate_checkpoint(prior["source_checkpoint"])
     body = {key: deepcopy(plan[key]) for key in plan if key != "plan_id"}
     expected_plan_id = _derived(
-        "hmk:daimon-rebuild-plan:v1:",
-        b"hmk/daimon-projection/rebuild-plan/v1\x00",
+        "dmk:daimon-rebuild-plan:v2:",
+        b"dmk/daimon-projection/rebuild-plan/v2\x00",
         body,
     )
     if plan["plan_id"] != expected_plan_id:
@@ -604,7 +604,7 @@ def _row_manifest_entry(row: Mapping[str, Any]) -> dict[str, Any]:
 
 class ProjectionAPI:
     def __init__(self, instance_id: str, fault_hook: FaultHook | None = None):
-        self.instance_id = _scoped(instance_id, "invalid_hmk_instance")
+        self.instance_id = _scoped(instance_id, "invalid_dmk_instance")
         self.fault_hook = fault_hook
 
     def _fault(self, stage: str) -> None:
@@ -717,8 +717,8 @@ class ProjectionAPI:
         return {
             **body,
             "receipt_id": _derived(
-                "hmk:daimon-receipt:v1:",
-                b"hmk/daimon-projection/receipt/v1\x00",
+                "dmk:daimon-receipt:v2:",
+                b"dmk/daimon-projection/receipt/v2\x00",
                 body,
             ),
         }
@@ -1219,8 +1219,8 @@ class ProjectionAPI:
         plan = {
             **body,
             "plan_id": _derived(
-                "hmk:daimon-rebuild-plan:v1:",
-                b"hmk/daimon-projection/rebuild-plan/v1\x00",
+                "dmk:daimon-rebuild-plan:v2:",
+                b"dmk/daimon-projection/rebuild-plan/v2\x00",
                 body,
             ),
         }
@@ -1369,8 +1369,8 @@ class ProjectionAPI:
             receipt = {
                 **receipt_body,
                 "receipt_id": _derived(
-                    "hmk:daimon-rebuild-receipt:v1:",
-                    b"hmk/daimon-projection/rebuild-receipt/v1\x00",
+                    "dmk:daimon-rebuild-receipt:v2:",
+                    b"dmk/daimon-projection/rebuild-receipt/v2\x00",
                     receipt_body,
                 ),
             }
@@ -1407,7 +1407,7 @@ class ProjectionAPI:
             text = self._verified_text(con, projection)
             result["statement"]["text"] = text
             return {
-                "schema": "hmk.daimon-projection.inspect-result/v1",
+                "schema": "dmk.daimon-projection.inspect-result/v2",
                 "target": deepcopy(query["target"]),
                 "namespace": identity,
                 "projection": result,
@@ -1427,7 +1427,7 @@ class ProjectionAPI:
                 raise ProjectionError("projection_namespace_unknown")
             integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
-                raise ProjectionError("hmk_integrity_failed")
+                raise ProjectionError("dmk_integrity_failed")
             rows = con.execute(
                 "SELECT * FROM daimon_projections WHERE namespace_id=? ORDER BY memory_id",
                 (ns_id,),
@@ -1473,8 +1473,8 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument(
         "--instance-id",
-        default=os.environ.get("HMK_INSTANCE_ID"),
-        help="logical HMK instance ID (or HMK_INSTANCE_ID)",
+        default=os.environ.get("DMK_INSTANCE_ID"),
+        help="logical DMK instance ID (or DMK_INSTANCE_ID)",
     )
     commands = result.add_subparsers(dest="command", required=True)
     commands.add_parser("apply", help="apply project/advance/retract request from stdin")
@@ -1489,7 +1489,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = parser().parse_args(argv)
         if args.instance_id is None:
-            raise ProjectionError("hmk_instance_required")
+            raise ProjectionError("dmk_instance_required")
         api = ProjectionAPI(args.instance_id)
         document = _read_stdin()
         if args.command == "apply":
@@ -1510,7 +1510,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.buffer.write(
             canonical_bytes(
                 {
-                    "schema": "hmk.daimon-projection.diagnostic/v1",
+                    "schema": "dmk.daimon-projection.diagnostic/v2",
                     "code": str(exception),
                 }
             )
@@ -1521,7 +1521,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.buffer.write(
             canonical_bytes(
                 {
-                    "schema": "hmk.daimon-projection.diagnostic/v1",
+                    "schema": "dmk.daimon-projection.diagnostic/v2",
                     "code": "projection_boundary_failed",
                 }
             )

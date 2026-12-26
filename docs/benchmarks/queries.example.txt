@@ -17,7 +17,7 @@
 #   better stats but longer runs and higher API cost.
 # - DO NOT put sensitive corpus content in query text if you plan to share
 #   the queries file publicly. Keep your real queries in a local file
-#   outside any repo (e.g. ~/hmk-benchmarks/queries.txt).
+#   outside any repo (e.g. ~/dmk-benchmarks/queries.txt).
 
 # --- example queries (REPLACE with yours against your actual corpus) ---
 introduction to your main research topic

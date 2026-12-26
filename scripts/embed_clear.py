@@ -2,11 +2,11 @@
 """Remove a specific (provider, model) embedding set from chapter_embeddings.
 
 Safe rollback / cleanup helper. Prints a dry-run count unless --confirm is
-passed. The wrapper (hmk) resolves paths so HMK_DB_PATH is reliably absolute.
+passed. The wrapper (dmk) resolves paths so DMK_DB_PATH is reliably absolute.
 
 Usage:
-    ./scripts/hmk embed_clear.py --provider google --model gemini-embedding-001
-    ./scripts/hmk embed_clear.py --provider google --model gemini-embedding-001 --confirm
+    ./scripts/dmk embed_clear.py --provider google --model gemini-embedding-001
+    ./scripts/dmk embed_clear.py --provider google --model gemini-embedding-001 --confirm
 """
 from __future__ import annotations
 
@@ -28,17 +28,17 @@ def main():
     # There is no default: this tool never guesses a database from where it
     # was started.
     base = (
-        os.environ.get("HMK_AGENT_MEMORY_BASE")
+        os.environ.get("DMK_AGENT_MEMORY_BASE")
         or os.environ.get("AGENT_MEMORY_BASE")
-        or os.environ.get("HMK_BASE_DIR")
+        or os.environ.get("DMK_BASE_DIR")
     )
     db = (
-        os.environ.get("HMK_DB_PATH")
+        os.environ.get("DMK_DB_PATH")
         or os.environ.get("HERMES_DB_PATH")
         or (os.path.join(base, "library.db") if base else None)
     )
     if not db:
-        sys.exit("ERROR: no pool named; set HMK_AGENT_MEMORY_BASE (or run through dmk)")
+        sys.exit("ERROR: no pool named; set DMK_AGENT_MEMORY_BASE (or run through dmk)")
     db_path = pathlib.Path(db)
     if not db_path.is_absolute():
         sys.exit(f"ERROR: the database path must be absolute: {db}")

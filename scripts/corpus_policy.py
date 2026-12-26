@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Corpus policy for HMK: file blocking + content-level secret scanning.
+"""Corpus policy for DMK: file blocking + content-level secret scanning.
 
 Design contract (v3.9.0):
-- Loads policy JSON from HMK_CORPUS_POLICY env var or falls back to
+- Loads policy JSON from DMK_CORPUS_POLICY env var or falls back to
   the shipped default (scripts/default_corpus_policy.json).
 - Fail-closed: an unreadable policy file causes ingest to refuse.
 - Two layers:
@@ -181,10 +181,10 @@ _policy_cache_path: Optional[Path] = None
 def load_policy() -> dict:
     """Return the active corpus policy dict.
 
-    Cached after first load.  Fail-closed: if HMK_CORPUS_POLICY points
+    Cached after first load.  Fail-closed: if DMK_CORPUS_POLICY points
     at an unreadable file, this raises SystemExit(2).
     """
-    policy_env = os.environ.get("HMK_CORPUS_POLICY")
+    policy_env = os.environ.get("DMK_CORPUS_POLICY")
     if policy_env:
         policy_path = Path(policy_env).expanduser().resolve()
     else:
@@ -199,7 +199,7 @@ def load_policy() -> dict:
     except (FileNotFoundError, PermissionError) as exc:
         raise SystemExit(
             f"ERROR: corpus policy not readable at {policy_path}: {exc}\n"
-            f"  Set HMK_CORPUS_POLICY to a valid JSON file or ensure the\n"
+            f"  Set DMK_CORPUS_POLICY to a valid JSON file or ensure the\n"
             f"  default policy is present at {_DEFAULT_POLICY_PATH}."
         )
     except json.JSONDecodeError as exc:

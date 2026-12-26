@@ -81,7 +81,7 @@ def attribution_files(tmp_path, *, being_ref=FIXTURE_BEING, kind='codex', name='
     """The owner's binding (pool and being) and labels registry, as the harvest reads them."""
     binding = tmp_path / f'binding{tag}.json'
     binding.write_text(json.dumps(dict(
-        schema='hmk.deep-recall.binding/v1', being_ref=being_ref, body_ref=f'{kind}:host:fixture',
+        schema='dmk.deep-recall.binding/v1', being_ref=being_ref, body_ref=f'{kind}:host:fixture',
         pools=[dict(name='main', database=str(tmp_path / 'pool' / 'library.db'))])))
     binding.chmod(0o600)  # the reader's rule: owner-local, not writable by others
     labels = tmp_path / f'labels{tag}.json'
@@ -693,13 +693,13 @@ def real_pool(tmp_path):
     import subprocess, sys
     db = tmp_path / 'pool' / 'library.db'
     db.parent.mkdir()
-    env = {'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path), 'HMK_DB_PATH': str(db),
-           'HMK_AGENT_MEMORY_BASE': str(db.parent), 'HMK_WORKSPACE_ROOT': str(tmp_path)}
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path), 'DMK_DB_PATH': str(db),
+           'DMK_AGENT_MEMORY_BASE': str(db.parent), 'DMK_WORKSPACE_ROOT': str(tmp_path)}
     memoryctl = str(Path(__file__).resolve().parents[1] / 'scripts' / 'memoryctl.py')
     subprocess.run([sys.executable, '-B', memoryctl, 'init'], env=env, check=True, capture_output=True)
     def run(argv, **kw):
         # The harvest points the writer at the binding's pool; it must be this pool.
-        assert kw.get('env', {}).get('HMK_DB_PATH', str(db)) == str(db)
+        assert kw.get('env', {}).get('DMK_DB_PATH', str(db)) == str(db)
         return subprocess.run(argv, env=env, check=True, capture_output=True, text=True)
     return db, memoryctl, run
 
@@ -1081,7 +1081,7 @@ def test_a_retry_compares_every_supplied_field_reported_at_included(core_profile
 def test_the_writer_is_the_bound_runtime_called_directly_whatever_the_environment(core_profile, tmp_path,
                                                                                     monkeypatch):
     """SabioAstra #138 r3 finding 1: scripts/dmk sources its workspace .env after receiving its
-    environment. Two real pools: the binding names A; the inherited environment, HMK_ENV_FILE and the
+    environment. Two real pools: the binding names A; the inherited environment, DMK_ENV_FILE and the
     runtime workspace's .env all name B. The harvest writes A only. A fixed historical control (the
     pre-#142 wrapper order: environment received, then the workspace .env sourced) given A writes B."""
     import shutil, subprocess, sys
@@ -1090,21 +1090,21 @@ def test_the_writer_is_the_bound_runtime_called_directly_whatever_the_environmen
         db = tmp_path / name / 'library.db'
         db.parent.mkdir()
         subprocess.run([sys.executable, '-B', str(Path(__file__).resolve().parents[1] / 'scripts' / 'memoryctl.py'),
-                        'init'], env={'PATH': '/usr/bin:/bin', 'HMK_DB_PATH': str(db),
-                                      'HMK_AGENT_MEMORY_BASE': str(db.parent)}, check=True, capture_output=True)
+                        'init'], env={'PATH': '/usr/bin:/bin', 'DMK_DB_PATH': str(db),
+                                      'DMK_AGENT_MEMORY_BASE': str(db.parent)}, check=True, capture_output=True)
         pools[name] = db
     workspace = tmp_path / 'runtime-workspace'
     shutil.copytree(Path(__file__).resolve().parents[1] / 'scripts', workspace / 'scripts',
                     ignore=shutil.ignore_patterns('__pycache__'))
-    env_b = f"HMK_DB_PATH={pools['B']}\nHMK_AGENT_MEMORY_BASE={pools['B'].parent}\n"
+    env_b = f"DMK_DB_PATH={pools['B']}\nDMK_AGENT_MEMORY_BASE={pools['B'].parent}\n"
     write(workspace / '.env', env_b)
     write(tmp_path / 'b.env', env_b)
     binding = Path(core_profile['routing']['dmk']['binding'])
     value = json.loads(binding.read_text())
     value['pools'] = [dict(name='main', database=str(pools['A']))]
     binding.write_text(json.dumps(value))
-    for key, val in dict(HMK_DB_PATH=str(pools['B']), HMK_AGENT_MEMORY_BASE=str(pools['B'].parent),
-                         HMK_ENV_FILE=str(tmp_path / 'b.env'), HMK_WORKSPACE_ROOT=str(workspace)).items():
+    for key, val in dict(DMK_DB_PATH=str(pools['B']), DMK_AGENT_MEMORY_BASE=str(pools['B'].parent),
+                         DMK_ENV_FILE=str(tmp_path / 'b.env'), DMK_WORKSPACE_ROOT=str(workspace)).items():
         monkeypatch.setenv(key, val)
     monkeypatch.chdir(workspace)
     core_profile['routing']['dmk'].update(memoryctl=str(workspace / 'scripts' / 'memoryctl.py'))
@@ -1115,13 +1115,13 @@ def test_the_writer_is_the_bound_runtime_called_directly_whatever_the_environmen
     assert [r[3] for r in harvest_rows(pools['A'])] == ['only in A'] and harvest_rows(pools['B']) == []
     # Fixed historical control, independent of today's scripts/dmk (#142 keeps the caller's pool):
     # a wrapper that sources the workspace .env after receiving its environment redirects the write.
-    historical = write(tmp_path / 'historical-dmk', '#!/bin/bash\nset -e\nset -a\n. "$HMK_WORKSPACE_ROOT/.env"\n'
-                       'set +a\nexec "$PYTHON" -B "$HMK_WORKSPACE_ROOT/scripts/$1" "${@:2}"\n')
+    historical = write(tmp_path / 'historical-dmk', '#!/bin/bash\nset -e\nset -a\n. "$DMK_WORKSPACE_ROOT/.env"\n'
+                       'set +a\nexec "$PYTHON" -B "$DMK_WORKSPACE_ROOT/scripts/$1" "${@:2}"\n')
     historical.chmod(0o700)
     subprocess.run([str(historical), 'memoryctl.py', 'add-text', '--create-only', '--shelf', 'library', '--title',
                     'Historical wrapper', '--raw', 'via a pre-#142 wrapper', '--tags', 'session-harvest'],
-                   env=dict(os.environ, PYTHON=sys.executable, HMK_DB_PATH=str(pools['A']),
-                            HMK_AGENT_MEMORY_BASE=str(pools['A'].parent)), check=True, capture_output=True)
+                   env=dict(os.environ, PYTHON=sys.executable, DMK_DB_PATH=str(pools['A']),
+                            DMK_AGENT_MEMORY_BASE=str(pools['A'].parent)), check=True, capture_output=True)
     assert [r[3] for r in harvest_rows(pools['B'])] == ['via a pre-#142 wrapper']
     assert [r[3] for r in harvest_rows(pools['A'])] == ['only in A']
 
@@ -1176,7 +1176,7 @@ def test_the_live_registry_validates():
 
 def relative_binding(core_profile, tmp_path, database='pool/library.db', mode=0o600):
     path = tmp_path / 'relative-binding.json'
-    path.write_text(json.dumps(dict(schema='hmk.deep-recall.binding/v1', being_ref=FIXTURE_BEING,
+    path.write_text(json.dumps(dict(schema='dmk.deep-recall.binding/v1', being_ref=FIXTURE_BEING,
                                     body_ref='codex:host:fixture', pools=[dict(name='main', database=database)])))
     path.chmod(mode)
     core_profile['routing']['dmk']['binding'] = str(path)
@@ -1190,8 +1190,8 @@ def two_cwd_pools(tmp_path):
         root = tmp_path / f'cwd-{name}'
         db = root / 'pool' / 'library.db'
         db.parent.mkdir(parents=True)
-        subprocess.run([sys.executable, '-B', memoryctl, 'init'], env={'PATH': '/usr/bin:/bin', 'HMK_DB_PATH': str(db),
-                       'HMK_AGENT_MEMORY_BASE': str(db.parent)}, check=True, capture_output=True)
+        subprocess.run([sys.executable, '-B', memoryctl, 'init'], env={'PATH': '/usr/bin:/bin', 'DMK_DB_PATH': str(db),
+                       'DMK_AGENT_MEMORY_BASE': str(db.parent)}, check=True, capture_output=True)
         roots[name] = root
     return roots, memoryctl
 
@@ -1218,7 +1218,7 @@ def test_a_binding_the_reader_refuses_writes_and_acknowledges_nothing(core_profi
     db = str(tmp_path / 'pool' / 'library.db')
     pools = [dict(name='main', database=db)] + ([dict(name='other', database=db)] if flaw == 'duplicate-database' else [])
     path = tmp_path / 'flawed-binding.json'
-    path.write_text(json.dumps(dict(schema=None if flaw == 'no-schema' else 'hmk.deep-recall.binding/v1',
+    path.write_text(json.dumps(dict(schema=None if flaw == 'no-schema' else 'dmk.deep-recall.binding/v1',
                                     being_ref=FIXTURE_BEING, body_ref='codex:host:fixture',
                                     pools=[dict(name='main', database='~/pool/library.db')] if flaw == 'tilde'
                                     else pools)))

@@ -13,16 +13,16 @@ bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
 
 
-def test_new_workspace_selects_hmk_without_dialogue_or_native_stores(tmp_path):
+def test_new_workspace_selects_dmk_without_dialogue_or_native_stores(tmp_path):
     ws = tmp_path / "agent"
     bootstrap.bootstrap(ws, "agent", False)
     config = yaml.safe_load((ws / "hermes-home/config.yaml").read_text())
-    assert config["memory"]["provider"] == "hmk-memory"
+    assert config["memory"]["provider"] == "dmk-memory"
     assert config["memory"]["memory_enabled"] is False
     assert config["memory"]["user_profile_enabled"] is False
     assert config["plugins"]["disabled"] == ["dialogue-handoff"]
-    assert config["plugins"]["enabled"] == ["hmk-memory"]
-    assert (ws / "hermes-home/plugins/hmk-memory/__init__.py").is_file()
+    assert config["plugins"]["enabled"] == ["dmk-memory"]
+    assert (ws / "hermes-home/plugins/dmk-memory/__init__.py").is_file()
     assert (ws / "hermes-home/skills/memory/librarian/SKILL.md").is_file()
     assert not (ws / "hermes-home/plugins/dialogue-handoff").exists()
     assert not (ws / "hermes-home/memories/MEMORY.md").exists()
@@ -32,8 +32,8 @@ def test_new_workspace_selects_hmk_without_dialogue_or_native_stores(tmp_path):
 
 
 @pytest.mark.parametrize("plugins", [
-    {"disabled": ["dialogue-handoff"], "enabled": ["dialogue-handoff", "hmk-memory"]},
-    {"enabled": ["hmk-memory"]},
+    {"disabled": ["dialogue-handoff"], "enabled": ["dialogue-handoff", "dmk-memory"]},
+    {"enabled": ["dmk-memory"]},
     {"enabled": None, "disabled": None},
     None,
 ])
@@ -45,7 +45,7 @@ def test_upgrade_does_not_reinstall_or_overwrite_unselected_dialogue(tmp_path, p
     config_path = ws / "hermes-home/config.yaml"
     config_path.write_text(yaml.safe_dump({
         "plugins": plugins,
-        "memory": {"provider": "hmk-memory", "memory_enabled": False,
+        "memory": {"provider": "dmk-memory", "memory_enabled": False,
                    "user_profile_enabled": False},
     }))
     config_before = config_path.read_bytes()
@@ -62,7 +62,7 @@ def test_upgrade_does_not_reinstall_or_overwrite_unselected_dialogue(tmp_path, p
     bootstrap.bootstrap(ws, "agent", False)  # Reruns must not revive it either.
     assert config_path.read_bytes() == config_before
     assert db.read_bytes() == db_before
-    assert (ws / "hermes-home/plugins/hmk-memory/__init__.py").is_file()
+    assert (ws / "hermes-home/plugins/dmk-memory/__init__.py").is_file()
     if installed:
         assert (plugin / "__init__.py").read_text() == "# independently repaired plugin\n"
         assert not (plugin / "plugin.yaml").exists()
@@ -71,8 +71,8 @@ def test_upgrade_does_not_reinstall_or_overwrite_unselected_dialogue(tmp_path, p
 
 
 @pytest.mark.parametrize("config_text", [
-    "plugins:\n  enabled: [dialogue-handoff, hmk-memory]\n  disabled: []\n",
-    "plugins:\n  enabled:\n    - dialogue-handoff\n    - hmk-memory\n",
+    "plugins:\n  enabled: [dialogue-handoff, dmk-memory]\n  disabled: []\n",
+    "plugins:\n  enabled:\n    - dialogue-handoff\n    - dmk-memory\n",
 ])
 def test_existing_opt_in_and_archived_native_files_are_preserved(tmp_path, config_text):
     ws = tmp_path / "agent"
@@ -82,14 +82,14 @@ def test_existing_opt_in_and_archived_native_files_are_preserved(tmp_path, confi
     plugin = ws / "hermes-home/plugins/dialogue-handoff"
     plugin.mkdir()
     repaired = plugin / "__init__.py"
-    repaired.write_text("# maintained outside HMK\n")
+    repaired.write_text("# maintained outside DMK\n")
     archived = ws / "hermes-home/memories/MEMORY.md"
     archived.write_text("existing user-owned memory\n")
     before = config_path.read_bytes()
     bootstrap.upgrade(ws)
     bootstrap.bootstrap(ws, "agent", False)
     assert config_path.read_bytes() == before
-    assert repaired.read_text() == "# maintained outside HMK\n"
+    assert repaired.read_text() == "# maintained outside DMK\n"
     assert archived.read_text() == "existing user-owned memory\n"
 
 

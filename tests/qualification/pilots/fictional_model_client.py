@@ -35,7 +35,7 @@ class Client:
         self.operation_output_limit = operation_output_limit
         self.roles = dict(generation_model=generation_model,review_model=review_model,
                           revision_model=revision_model)
-        frozen = dict(format='hmk-fictional-model-client/v1',fixture_sha256=api.exchange.checksum(Path(fixture)),
+        frozen = dict(format='dmk-fictional-model-client/v1',fixture_sha256=api.exchange.checksum(Path(fixture)),
             operation_model='deepseek-flash',operation_effort=operation_effort,**self.roles,
             narrative_effort='low',review_protocol=review_protocol,
             client_sha256=api.exchange.checksum(Path(__file__)),
@@ -77,7 +77,7 @@ class Client:
                 return transport(model,messages,trace)
         if model != 'deepseek-flash':
             raise ValueError('fictional operation requires direct Flash')
-        request = dict(format='hmk-fictional-memory-operation/v1',fictional=True,
+        request = dict(format='dmk-fictional-memory-operation/v1',fictional=True,
             model=model,phase=trace.phase,reasoning_effort=self.operation_effort,
             messages=messages,response_schema={'type':'object'},fresh_context=True,
             tools_allowed=False,native_memory_allowed=False)

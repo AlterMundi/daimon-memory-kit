@@ -228,7 +228,7 @@ def test_classify_file(fname, expected):
 
 def test_load_default_policy(monkeypatch):
     """Default policy loads without errors."""
-    monkeypatch.delenv("HMK_CORPUS_POLICY", raising=False)
+    monkeypatch.delenv("DMK_CORPUS_POLICY", raising=False)
     # force cache clear
     corpus_policy._policy_cache = None
     policy = corpus_policy.load_policy()
@@ -237,8 +237,8 @@ def test_load_default_policy(monkeypatch):
 
 
 def test_fail_closed_on_missing_env_policy(monkeypatch):
-    """HMK_CORPUS_POLICY pointing to nonexistent file raises SystemExit."""
-    monkeypatch.setenv("HMK_CORPUS_POLICY", "/nonexistent/policy.json")
+    """DMK_CORPUS_POLICY pointing to nonexistent file raises SystemExit."""
+    monkeypatch.setenv("DMK_CORPUS_POLICY", "/nonexistent/policy.json")
     corpus_policy._policy_cache = None
     with pytest.raises(SystemExit) as exc:
         corpus_policy.load_policy()
@@ -253,9 +253,9 @@ def test_policy_cache_is_keyed_by_resolved_path(tmp_path, monkeypatch):
     corpus_policy._policy_cache = None
     corpus_policy._policy_cache_path = None
 
-    monkeypatch.setenv("HMK_CORPUS_POLICY", str(first))
+    monkeypatch.setenv("DMK_CORPUS_POLICY", str(first))
     assert corpus_policy.load_policy()["name"] == "first"
-    monkeypatch.setenv("HMK_CORPUS_POLICY", str(second))
+    monkeypatch.setenv("DMK_CORPUS_POLICY", str(second))
     assert corpus_policy.load_policy()["name"] == "second"
 
 
@@ -268,7 +268,7 @@ def test_add_file_blocks_protected_names(tmp_path, monkeypatch):
     """add_file refuses .env / .pem / etc."""
     db_base = tmp_path / "agent-memory"
     db_base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(db_base))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(db_base))
     # re-import memoryctl to resolve new env vars
     import importlib
     importlib.reload(memoryctl)
@@ -284,7 +284,7 @@ def test_add_file_classifies_code(tmp_path, monkeypatch):
     """add_file sets embed_disabled for code files."""
     db_base = tmp_path / "agent-memory"
     db_base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(db_base))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(db_base))
     import importlib
     importlib.reload(memoryctl)
 
@@ -307,7 +307,7 @@ def test_add_text_with_secret_blocks_embedding(tmp_path, monkeypatch):
     """add_text stores secret content with embed_disabled."""
     db_base = tmp_path / "agent-memory"
     db_base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(db_base))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(db_base))
     import importlib
     importlib.reload(memoryctl)
 
@@ -331,7 +331,7 @@ def test_clean_text_not_disabled(tmp_path, monkeypatch):
     """Normal content gets embed_disabled=0."""
     db_base = tmp_path / "agent-memory"
     db_base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(db_base))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(db_base))
     import importlib
     importlib.reload(memoryctl)
 
@@ -358,7 +358,7 @@ def test_embedding_candidates_skips_disabled(tmp_path, monkeypatch):
     """embedding_candidates excludes embed_disabled chapters."""
     db_base = tmp_path / "agent-memory"
     db_base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(db_base))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(db_base))
     import importlib
     importlib.reload(memoryctl)
 
@@ -381,7 +381,7 @@ def test_stats_reports_embed_disabled(tmp_path, monkeypatch):
     """stats() shows embed_disabled count and reason breakdown."""
     db_base = tmp_path / "agent-memory"
     db_base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(db_base))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(db_base))
     import importlib
     importlib.reload(memoryctl)
 
@@ -407,7 +407,7 @@ def test_update_chapter_rescans_secrets(tmp_path, monkeypatch):
     """update_chapter with new secret content sets embed_disabled."""
     db_base = tmp_path / "agent-memory"
     db_base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(db_base))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(db_base))
     import importlib
     importlib.reload(memoryctl)
 

@@ -1,6 +1,6 @@
 # Natural recall qualification procedure
 
-This explicitly invoked fictional pilot tests whether supplied HMK memory can
+This explicitly invoked fictional pilot tests whether supplied DMK memory can
 support natural narration. It is not a live memory handler, proof of semantic
 truth, cross-harness receiving acceptance or a completed stage-two qualification.
 The owning contract remains [the durable recall plan](durable-recall-plan.md)
@@ -244,7 +244,7 @@ Flash first narration and native Codex Sol low review/corrections before calling
 anything. It reads the fixture only to require explicit fictional scope and pin
 its hash; fixture/rubric bytes never enter prompts automatically. The caller
 supplies scoped capture, planning and consolidation messages. A separate
-`hmk-fictional-memory-operation/v1` request profile permits only those finite
+`dmk-fictional-memory-operation/v1` request profile permits only those finite
 DeepSeek operations, without changing the historical receiving profile.
 
 Resolve credentials through the existing active Hermes profile before starting

@@ -20,20 +20,20 @@ any older derived claims. Signed projections and embedding-disabled chapters
 are excluded from this generic extraction path.
 
 Env vars (cascade, first match wins):
-    HMK_DB_PATH                 # path to library.db
+    DMK_DB_PATH                 # path to library.db
     HERMES_DB_PATH              # legacy
-    HMK_AGENT_MEMORY_BASE       # falls back to <base>/library.db
+    DMK_AGENT_MEMORY_BASE       # falls back to <base>/library.db
     HERMES_AGENT_MEMORY_BASE    # legacy
     AGENT_MEMORY_BASE           # legacy
 
-    HMK_HERMES_HOME             # directory with Hermes config (cwd for `hermes chat`)
+    DMK_HERMES_HOME             # directory with Hermes config (cwd for `hermes chat`)
     HERMES_HOME                 # legacy
 
-    HMK_HERMES_BIN              # explicit path to the hermes executable;
+    DMK_HERMES_BIN              # explicit path to the hermes executable;
                                 #   fallback: PATH lookup, then ~/.local/bin/hermes etc.
 
-    HMK_AGENT_NAME              # rendered into the default prompt
-    HMK_DOMAIN_DESC             # rendered into the default prompt (one sentence)
+    DMK_AGENT_NAME              # rendered into the default prompt
+    DMK_DOMAIN_DESC             # rendered into the default prompt (one sentence)
 
 Optional: pass `--prompt-file PATH` for a fully custom prompt template
 (must contain `{ep_text}` placeholder).
@@ -87,29 +87,29 @@ FACT_TO_SHELF = {
 
 
 def resolve_db_path() -> str:
-    direct = os.environ.get("HMK_DB_PATH") or os.environ.get("HERMES_DB_PATH")
+    direct = os.environ.get("DMK_DB_PATH") or os.environ.get("HERMES_DB_PATH")
     if direct:
         return direct
     base = (
-        os.environ.get("HMK_AGENT_MEMORY_BASE")
+        os.environ.get("DMK_AGENT_MEMORY_BASE")
         or os.environ.get("HERMES_AGENT_MEMORY_BASE")
         or os.environ.get("AGENT_MEMORY_BASE")
     )
     if base:
         return os.path.join(base, "library.db")
     print(
-        "ERROR: cannot resolve library.db. Set HMK_DB_PATH or "
-        "HMK_AGENT_MEMORY_BASE.",
+        "ERROR: cannot resolve library.db. Set DMK_DB_PATH or "
+        "DMK_AGENT_MEMORY_BASE.",
         file=sys.stderr,
     )
     sys.exit(2)
 
 
 def resolve_hermes_home() -> str:
-    home = os.environ.get("HMK_HERMES_HOME") or os.environ.get("HERMES_HOME")
+    home = os.environ.get("DMK_HERMES_HOME") or os.environ.get("HERMES_HOME")
     if not home:
         print(
-            "ERROR: HMK_HERMES_HOME (or HERMES_HOME) not set. "
+            "ERROR: DMK_HERMES_HOME (or HERMES_HOME) not set. "
             "The script needs the Hermes config dir to invoke `hermes chat`.",
             file=sys.stderr,
         )
@@ -118,7 +118,7 @@ def resolve_hermes_home() -> str:
 
 
 def resolve_hermes_bin() -> str:
-    explicit = os.environ.get("HMK_HERMES_BIN")
+    explicit = os.environ.get("DMK_HERMES_BIN")
     if explicit and os.path.isfile(explicit) and os.access(explicit, os.X_OK):
         return explicit
     found = shutil.which("hermes")
@@ -133,7 +133,7 @@ def resolve_hermes_bin() -> str:
         if os.path.isfile(c) and os.access(c, os.X_OK):
             return c
     print(
-        "ERROR: cannot locate the `hermes` binary. Set HMK_HERMES_BIN or "
+        "ERROR: cannot locate the `hermes` binary. Set DMK_HERMES_BIN or "
         "ensure `hermes` is on PATH.",
         file=sys.stderr,
     )
@@ -198,8 +198,8 @@ def main() -> int:
     hermes_home = resolve_hermes_home()
     hermes_bin = resolve_hermes_bin()
 
-    agent_name = os.environ.get("HMK_AGENT_NAME") or "the agent"
-    domain_desc = os.environ.get("HMK_DOMAIN_DESC") or "general-purpose assistant"
+    agent_name = os.environ.get("DMK_AGENT_NAME") or "the agent"
+    domain_desc = os.environ.get("DMK_DOMAIN_DESC") or "general-purpose assistant"
 
     if args.prompt_file:
         with open(args.prompt_file, "r", encoding="utf-8") as f:

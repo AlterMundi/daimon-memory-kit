@@ -23,7 +23,7 @@ not writable by group or others):
 
 ```json
 {
-  "schema": "hmk.deep-recall.binding/v1",
+  "schema": "dmk.deep-recall.binding/v1",
   "being_ref": "fixture:being:ilex",
   "body_ref": "fixture:body:code",
   "pools": [{"name": "main", "database": "/absolute/owner/pool/library.db"}]
@@ -39,7 +39,7 @@ For Codex, add the following to its existing `config.toml`, preserving other
 settings and MCP servers:
 
 ```toml
-[mcp_servers.hmk]
+[mcp_servers.dmk]
 command = "/absolute/connector-runtime/bin/python"
 args = ["/absolute/release/scripts/dmk_mcp.py", "--binding", "/absolute/private/binding.json"]
 startup_timeout_sec = 30
@@ -128,7 +128,7 @@ the pinned release, receipt and backup until rollback is no longer needed.
 The reproducible protocol check is:
 
 ```sh
-python -m pytest -q tests/test_hmk_mcp.py tests/test_deep_recall.py tests/test_codex_projection.py
+python -m pytest -q tests/test_dmk_mcp.py tests/test_deep_recall.py tests/test_codex_projection.py
 ```
 
 Install the MCP requirements to run the actual stdio test; it explicitly skips
@@ -141,6 +141,5 @@ corrections, history, multi-pool failure, readonly behavior and pool boundaries.
 
 A finite operator client can call the same adapter without starting MCP: `dmk_mcp.py --binding OWNER_BINDING --request-stdin`, with one bounded JSON recall request on stdin. The same owner-local binding, pool selection, revision guards and response budget apply. Paths cannot come from the request; request sizes and fields are bounded. This introduces no persistent process, reader activation, memory write, observer or model call.
 
-Compatibility: `hmk_mcp.py`, `hmk_recall`, the MCP server key `hmk`, and the
-`hmk.deep-recall.binding/v1` schema remain supported. They use the same pools
-and implementation; changing the display name does not migrate memory.
+The server is `dmk_mcp.py`, its one tool `dmk_recall` and its binding `dmk.deep-recall.binding/v1`. A
+binding of v3 is refused until it is converted ([names](dmk-naming.md)); converting it does not touch memory.

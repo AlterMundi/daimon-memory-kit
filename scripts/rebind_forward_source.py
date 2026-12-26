@@ -50,7 +50,7 @@ def verify_retained(con, inbox, fd, sid, offset):
 def rebind(binding, payload, *, reason, baseline_source_ref=None, _fault=None):
     if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
         raise ValueError('bounded explicit reason required')
-    if binding.get('schema') != 'hmk.codex-hook-binding/v2':
+    if binding.get('schema') != 'dmk.codex-hook-binding/v2':
         raise ValueError('scoped binding required')
     sid = payload.get('session_id')
     if not isinstance(sid, str) or not sid or payload.get('cwd') not in (

@@ -31,7 +31,7 @@ if [ -z "$TAG" ]; then
   exit 2
 fi
 
-PLUGIN_REPO="${HMK_CONTINUITY_PLUGIN_REPO:-https://github.com/Mar-IA-no/hermes-continuity-plugin.git}"
+PLUGIN_REPO="${DMK_CONTINUITY_PLUGIN_REPO:-https://github.com/Mar-IA-no/hermes-continuity-plugin.git}"
 TMPDIR="$(mktemp -d -t hermes-continuity-plugin-clone-XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
 

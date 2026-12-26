@@ -18,9 +18,9 @@ Use the local memory controller instead of bloating the live prompt with raw not
 
 ## Invocation idiom (v3 — workspace-relative)
 
-All commands run from the **agent workspace root** (`$HMK_WORKSPACE_ROOT`, typically `~/agents/<agent-name>/`) using the `./scripts/hmk` wrapper. The wrapper cd's to the workspace, loads the agent's `.env`, and absolutizes `HMK_*` paths, so scripts never rely on hardcoded user-specific paths. Never call the underlying `.py` files directly with absolute paths — use `./scripts/hmk` always.
+All commands run from the **agent workspace root** (`$DMK_WORKSPACE_ROOT`, typically `~/agents/<agent-name>/`) using the `./scripts/dmk` wrapper. The wrapper cd's to the workspace, loads the agent's `.env`, and absolutizes `DMK_*` paths, so scripts never rely on hardcoded user-specific paths. Never call the underlying `.py` files directly with absolute paths — use `./scripts/dmk` always.
 
-Paths referenced below (e.g. `agent-memory/state/NOW.md`, `wiki/index.md`) are **relative to the workspace root**. They resolve correctly for any agent bootstrapped from `hermes-memory-kit`, not just `hermes-prime`.
+Paths referenced below (e.g. `agent-memory/state/NOW.md`, `wiki/index.md`) are **relative to the workspace root**. They resolve correctly for any agent bootstrapped from `daimon-memory-kit`, not just `hermes-prime`.
 
 ## When to Use
 
@@ -188,7 +188,7 @@ remain available for operator-maintained engineering notes only.
 - `hermes-home/state.db`: native sessions and goal state, managed by Hermes
 
 These are bootstrap defaults. Follow the actual deployment paths and preserve
-`HMK_AGENT_MEMORY_BASE`; do not invent another memory root to match the examples.
+`DMK_AGENT_MEMORY_BASE`; do not invent another memory root to match the examples.
 
 ## Retrieval Strategy
 

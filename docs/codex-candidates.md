@@ -48,7 +48,7 @@ Run explicitly against the receiving pool binding and an authorized native
 producer database:
 
 ```sh
-HMK_AGENT_MEMORY_BASE=/path/to/fictional-canon \
+DMK_AGENT_MEMORY_BASE=/path/to/fictional-canon \
   python scripts/codex_candidates.py \
   --producer-db /path/to/isolated-home/memories_v2_1.sqlite \
   --source-instance fixture:desk --subject fixture:ilex

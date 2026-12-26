@@ -21,7 +21,7 @@ def configuration(tmp_path, memory, inbox, state, context):
     binding = tmp_path / "binding.json"
     checkpoint(binding, json.loads(inbox.binding))
     return dict(
-        schema="hmk.worker-profile/v1",
+        schema="dmk.worker-profile/v1",
         database=str(memory.DB_PATH),
         memory_base=str(memory.BASE_DIR),
         inbox=str(inbox.path),
@@ -34,7 +34,7 @@ def configuration(tmp_path, memory, inbox, state, context):
             model="deepseek-flash",
             effort="low",
             output_token_limit=6000,
-            credential_env="HMK_TEST_DEEPSEEK_KEY",
+            credential_env="DMK_TEST_DEEPSEEK_KEY",
         ),
         review=dict(
             provider="openai-codex-native",
@@ -58,7 +58,7 @@ def test_real_capture_binding_accepts_minimal_model_context_and_restarts(
     memory, _, state, propose, context, calls, raw = setup
     binding = dict(
         context,
-        schema="hmk.codex-hook-binding/v1",
+        schema="dmk.codex-hook-binding/v1",
         source_root=str(tmp_path / "sources"),
         allowed_cwds=[str(tmp_path)],
         inbox=str(tmp_path / "full.sqlite"),
@@ -83,7 +83,7 @@ def test_real_capture_binding_accepts_minimal_model_context_and_restarts(
             embedded.extend(texts) or [[1.0, 0.0] for _ in texts]
         ),
     )
-    monkeypatch.setenv("HMK_TEST_DEEPSEEK_KEY", "TEST_SECRET")
+    monkeypatch.setenv("DMK_TEST_DEEPSEEK_KEY", "TEST_SECRET")
 
     def dispatch(path, root, credential, provider):
         assert credential == "TEST_SECRET" and provider == "deepseek"
@@ -103,7 +103,7 @@ def test_real_capture_binding_accepts_minimal_model_context_and_restarts(
     first = memory_runtime.run(value)
     assert first["status"]["state"] == "idle" and len(calls) == len(embedded) == 1
     # Restart does not need credentials, repeat selection or charge for indexing.
-    monkeypatch.delenv("HMK_TEST_DEEPSEEK_KEY")
+    monkeypatch.delenv("DMK_TEST_DEEPSEEK_KEY")
     assert memory_runtime.run(value)["status"]["state"] == "idle"
     assert len(calls) == len(embedded) == 1
     assert "TEST_SECRET" not in "".join(p.read_text() for p in state.rglob("*.json"))
@@ -115,7 +115,7 @@ def test_missing_credential_is_actionable_and_does_not_advance_capture(
 ):
     memory, inbox, state, _, context, _, _ = setup
     value = configuration(tmp_path, memory, inbox, state, context)
-    monkeypatch.delenv("HMK_TEST_DEEPSEEK_KEY", raising=False)
+    monkeypatch.delenv("DMK_TEST_DEEPSEEK_KEY", raising=False)
     result = memory_runtime.run(value)
     assert result["status"]["state"] == "pending"
     assert (
@@ -147,7 +147,7 @@ def test_launch_failure_keeps_old_observation_and_has_nonzero_exit(
     state.mkdir()
     checkpoint(
         state / "worker-status.json",
-        dict(schema="hmk.worker-status/v1", state="pending", phase=None),
+        dict(schema="dmk.worker-status/v1", state="pending", phase=None),
     )
     before = (state / "worker-status.json").read_bytes()
     path = tmp_path / "profile.json"
@@ -205,7 +205,7 @@ def test_selected_scope_paid_receipt_reuse_policy_change_and_no_fallback(
         ],
         response_schema={"type": "object"},
     )
-    monkeypatch.setenv("HMK_TEST_DEEPSEEK_KEY", "TEST_SECRET")
+    monkeypatch.setenv("DMK_TEST_DEEPSEEK_KEY", "TEST_SECRET")
     calls = []
 
     def dispatch(path, root, credential, provider):
@@ -230,7 +230,7 @@ def test_selected_scope_paid_receipt_reuse_policy_change_and_no_fallback(
 
     monkeypatch.setattr(memory_models.text_api, "dispatch", dispatch)
     first = model(request, state)
-    monkeypatch.delenv("HMK_TEST_DEEPSEEK_KEY")
+    monkeypatch.delenv("DMK_TEST_DEEPSEEK_KEY")
     assert model(request, state) == first and len(calls) == 1
     changed = Models(
         dict(value["generation"], output_token_limit=7000), value["review"], model.scope
@@ -310,7 +310,7 @@ def test_generation_provider_migration_reuses_old_receipts_and_bounds_new_dispat
     provider, sent = calls[-1]
     assert provider == "native" and sent["model"] == "gpt-6.2-sol"
     assert sent["output_token_limit"] == limit and sent["reasoning_effort"] == "low"
-    assert sent["format"] == "hmk-fictional-bounded-memory-operation/v1"
+    assert sent["format"] == "dmk-fictional-bounded-memory-operation/v1"
 
 
 
@@ -339,7 +339,7 @@ def test_native_review_route_uses_selected_evidence_and_reuses_receipt(
         calls.append(supplied)
         assert (
             supplied["model"] == review_model
-            and supplied["format"] == "hmk-selected-receiving-request/v1"
+            and supplied["format"] == "dmk-selected-receiving-request/v1"
         )
         assert supplied["source_scope"] == "human-authorized-selected-context"
         assert (
@@ -444,7 +444,7 @@ def test_explicit_credit_recovery_preserves_failure_and_retries_only_once(
 ):
     memory, inbox, state, _, context, _, _ = setup
     value = configuration(tmp_path, memory, inbox, state, context)
-    monkeypatch.setenv("HMK_TEST_DEEPSEEK_KEY", "TEST_SECRET")
+    monkeypatch.setenv("DMK_TEST_DEEPSEEK_KEY", "TEST_SECRET")
     attempts = []
 
     def dispatch(path, root, credential, provider):
@@ -497,7 +497,7 @@ def test_completed_invalid_selection_uses_one_review_and_keeps_both_receipts(set
     model = Models(value['generation'], value['review'], 'fictional')
     request = dict(phase='capture', messages=[dict(role='system', content='Selected fictional evidence only.')], response_schema={'type': 'object'})
     calls = []
-    monkeypatch.setenv('HMK_TEST_DEEPSEEK_KEY', 'TEST_SECRET')
+    monkeypatch.setenv('DMK_TEST_DEEPSEEK_KEY', 'TEST_SECRET')
 
     def dispatch(path, root, credential, provider):
         calls.append('generation')
@@ -517,7 +517,7 @@ def test_completed_invalid_selection_uses_one_review_and_keeps_both_receipts(set
     assert first['selection']['outcome'] == 'lookup'  # Structural/evidence validation still belongs to navigation.
     assert first['response_repair']['original_usage']['total_tokens'] == 11
     assert first['response_repair']['review_usage']['total_tokens'] == 17
-    monkeypatch.delenv('HMK_TEST_DEEPSEEK_KEY')
+    monkeypatch.delenv('DMK_TEST_DEEPSEEK_KEY')
     assert model(request, state) == first and calls == ['generation', 'review']
     upgraded = Models(value['generation'], dict(value['review'], model='gpt-6.2-sol'), 'fictional')
     assert upgraded(request, state) == first and calls == ['generation', 'review']
@@ -536,7 +536,7 @@ def test_format_repair_never_retries_uncertain_truncated_or_tool_output(setup, t
     memory, inbox, state, _, context, _, _ = setup
     value = configuration(tmp_path, memory, inbox, state, context)
     model = Models(value['generation'], value['review'], 'fictional')
-    monkeypatch.setenv('HMK_TEST_DEEPSEEK_KEY', 'TEST_SECRET')
+    monkeypatch.setenv('DMK_TEST_DEEPSEEK_KEY', 'TEST_SECRET')
     def dispatch(path, root, credential, provider):
         receipt = dict(request_sha256=path.stem, state='completed', finish_reason='stop', content='invalid')
         receipt.update(change); checkpoint(root/'dispatches'/path.name, receipt)

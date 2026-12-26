@@ -18,8 +18,8 @@ import time
 import codex_projection as projection
 from publish_collective import write_json_atomic
 
-REQUEST = 'hmk.codex-coordinator.request/v1'
-STATE = 'hmk.codex-coordinator.state/v1'
+REQUEST = 'dmk.codex-coordinator.request/v1'
+STATE = 'dmk.codex-coordinator.state/v1'
 
 
 def sync_directory(path):
@@ -148,8 +148,8 @@ def renew(memory, state_dir, operation_id, *, request=None, writers_stopped=Fals
                 raise ValueError('canon, journals and native home must be separated')
             if home.stat().st_dev != state_dir.stat().st_dev:
                 raise ValueError('atomic renewal needs home and journal on the same filesystem')
-            binding_path = home/'.hmk-coordinator-binding.json'
-            binding = dict(schema='hmk.codex-coordinator.binding/v1', state_dir=str(state_dir))
+            binding_path = home/'.dmk-coordinator-binding.json'
+            binding = dict(schema='dmk.codex-coordinator.binding/v1', state_dir=str(state_dir))
             if binding_path.exists() and json.loads(projection.regular(binding_path)) != binding:
                 raise ValueError('receiving home already bound to another journal')
             for path in state_dir.glob('*/state.json'):
@@ -275,8 +275,8 @@ def main():
     saved = (json.loads(projection.regular(args.state_dir/args.operation/'state.json'))
              ['inputs']['request']) if request is None else request
     database = Path(saved['database']).absolute()
-    os.environ['HMK_AGENT_MEMORY_BASE'] = str(database.parent)
-    os.environ['HMK_DB_PATH'] = str(database)
+    os.environ['DMK_AGENT_MEMORY_BASE'] = str(database.parent)
+    os.environ['DMK_DB_PATH'] = str(database)
     spec = importlib.util.spec_from_file_location('coordinator_bound_memory',
                                                Path(__file__).with_name('memoryctl.py'))
     memory = importlib.util.module_from_spec(spec)

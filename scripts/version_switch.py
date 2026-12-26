@@ -23,7 +23,7 @@ import account_reconciliation
 import portable_producer
 from capturectl import digest
 
-SCHEMA = 'hmk.version-switch/v2'
+SCHEMA = 'dmk.version-switch/v2'
 V3_18_CAPTURE = 'e5688c733b18b295ff49ad901b724a95f7ec9f60f3f74f3a4bb62a04e0a4b057'  # v3.18.0 and v3.18.1
 # Organization jobs from before this version recorded `writer`: legacy, origin not recorded.
 LEGACY_ORGANIZATION = frozenset({'owner', 'policy', 'attempt', 'input', 'input_hash', 'state', 'generation',

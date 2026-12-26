@@ -24,8 +24,8 @@ def load(name, path):
 def mc(tmp_path, monkeypatch):
     base = tmp_path / "memory"
     base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    monkeypatch.setenv("HMK_DB_PATH", str(base / "library.db"))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    monkeypatch.setenv("DMK_DB_PATH", str(base / "library.db"))
     monkeypatch.syspath_prepend(str(SCRIPTS))
     module = load("durable_memory_fixture", SCRIPTS / "memoryctl.py")
     module.init_db()
@@ -74,7 +74,7 @@ def test_bootstrap_cannot_replace_an_existing_canon(mc):
 def test_decision_schema_requires_no_pool_and_matches_writer_fields(tmp_path):
     import os
     env = dict(os.environ)
-    for key in ('HMK_AGENT_MEMORY_BASE','HMK_DB_PATH','AGENT_MEMORY_BASE','HMK_BASE_DIR'):
+    for key in ('DMK_AGENT_MEMORY_BASE','DMK_DB_PATH','AGENT_MEMORY_BASE','DMK_BASE_DIR'):
         env.pop(key, None)
     result = subprocess.run([sys.executable, str(SCRIPTS/'capturectl.py'), 'decision-schema'],
                             cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
@@ -166,7 +166,7 @@ def test_revision_conflict_does_not_change_current_history_or_index(mc):
 
 
 def test_provider_exposes_revision_conflicts_and_historical_recall(mc, provider_module):
-    provider = provider_module.HMKMemoryProvider()
+    provider = provider_module.DMKMemoryProvider()
     provider.initialize(session_id='fictional-pilot')
     provider._memoryctl = mc
     added = json.loads(provider.handle_tool_call('librarian', {
@@ -209,11 +209,11 @@ def test_distinct_episodes_survive_common_openings_and_age(mc, monkeypatch):
 
 
 def test_general_priors_are_neutral_and_research_prefix_must_be_nonempty(mc, monkeypatch):
-    monkeypatch.setenv('HMK_RETRIEVAL_PROFILE', 'general')
+    monkeypatch.setenv('DMK_RETRIEVAL_PROFILE', 'general')
     monkeypatch.setattr(mc, 'BIBLIOTECA_PREFIX', '/fixture/papers/')
     assert mc.source_domain_prior('coupling', {'shelf': 'episodes', 'source_path': ''}) == 0
     assert mc.source_domain_prior('coupling', {'shelf': 'evidence', 'source_path': '/fixture/papers/a'}) == 0
-    monkeypatch.setenv('HMK_RETRIEVAL_PROFILE', 'research')
+    monkeypatch.setenv('DMK_RETRIEVAL_PROFILE', 'research')
     assert mc.source_domain_prior('coupling', {'shelf': 'evidence', 'source_path': '/fixture/papers/a'}) == 0.14
     monkeypatch.setattr(mc, 'BIBLIOTECA_PREFIX', '')
     assert mc.source_domain_prior('coupling', {'shelf': 'library', 'source_path': '/fixture/papers/a'}) == 0
@@ -320,7 +320,7 @@ def test_semantic_and_provider_keep_attribution_and_full_preview(mc, monkeypatch
     row = mc.semantic_search('relay', provider='local', model='fixture-model')[0]
     assert row['origin']['source']['mode'] == 'inferred'
     result = mc.hybrid_pack('relay', provider='local', model='fixture-model', budget_tokens=1500)
-    rendered = provider_module.HMKMemoryProvider()._render_items(result['items'])
+    rendered = provider_module.DMKMemoryProvider()._render_items(result['items'])
     assert 'fixture:body' in rendered
     assert 'inferred' in rendered
     # Preview currently exposes the selected SPR, not an additional 140-character cut.
@@ -581,8 +581,8 @@ def test_semantic_backfill_is_indexed_attributed_and_idempotent(mc, monkeypatch,
     fake = tmp_path / 'fake-hermes'
     fake.write_text(f"#!{sys.executable}\nprint('social | Fictional auditneedle participant helped with a repair.')\n")
     fake.chmod(0o700)
-    monkeypatch.setenv('HMK_HERMES_HOME', str(home))
-    monkeypatch.setenv('HMK_HERMES_BIN', str(fake))
+    monkeypatch.setenv('DMK_HERMES_HOME', str(home))
+    monkeypatch.setenv('DMK_HERMES_BIN', str(fake))
     for _ in range(2):
         subprocess.run([sys.executable, str(SCRIPTS/'backfill-semantic.py'), '--shelf-pattern',
                         'episodes', '--limit','1','--sleep','0'], check=True, capture_output=True, text=True)

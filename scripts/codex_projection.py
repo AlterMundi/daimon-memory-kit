@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit, local HMK-native projections into Codex memory v1.
+"""Explicit, local DMK-native projections into Codex memory v1.
 
 No model, listener, native configuration change or Matrix admission occurs here.
 The caller selects an authorized canon and quiesces the destination's writers.
@@ -21,12 +21,13 @@ import uuid
 
 import support_currency
 from capturectl import CaptureLedger, digest, wire
+from legacy_names import NATIVE_ARTIFACT
 from sqlite_snapshot import verified_snapshot
 
-SELECTION = 'hmk.codex-projection.selection/v1'
-MANIFEST = 'hmk.codex-projection.manifest/v1'
-ARTIFACT = 'hmk.native-learning-artifact/v1'
-MANIFEST_FILE = 'hmk-projection.json'
+SELECTION = 'dmk.codex-projection.selection/v1'
+MANIFEST = 'dmk.codex-projection.manifest/v1'
+ARTIFACT = 'dmk.native-learning-artifact/v1'
+MANIFEST_FILE = 'dmk-projection.json'
 VOLATILE_COLUMNS = {'last_access', 'access_count'}
 
 
@@ -124,7 +125,7 @@ def render(database, selection, *, now=None):
     rows = load_sources(database, selection)
     files = {}
     header = ('# Canonical memory projection\n\n'
-              'These are retained HMK records, not original Codex sessions. '
+              'These are retained DMK records, not original Codex sessions. '
               'A record UID is not a Codex rollout ID. Source attribution and '
               'applicability are distinct; remembered capabilities are not current grants.\n')
     registry = [header]
@@ -148,7 +149,7 @@ def render(database, selection, *, now=None):
         row = item['original']
         uid, revision = row['record_uid'], row['revision']
         title = row['title'] or row['book_title'] or uid
-        name = f'rollout_summaries/hmk-{uid}-r{revision}.md'
+        name = f'rollout_summaries/dmk-{uid}-r{revision}.md'
         source = json.loads(row['source_metadata_json'])
         details = dict(record_uid=uid, revision=revision, engram_type=row['engram_type'],
                        event_ts=row.get('event_ts'), actor=row.get('actor'),
@@ -196,8 +197,8 @@ def render(database, selection, *, now=None):
                     members={name: dict(sha256=sha(data), bytes=len(data))
                              for name, data in sorted(files.items())},
                     losses=['Registry excerpts are cropped; linked originals are complete.',
-                            'Native v1 is a selected head view; prior revisions remain in canonical HMK.',
-                            'No Codex rollout identity is invented for HMK originals.'])
+                            'Native v1 is a selected head view; prior revisions remain in canonical DMK.',
+                            'No Codex rollout identity is invented for DMK originals.'])
     manifest['projection_id'] = digest(manifest)
     files[MANIFEST_FILE] = (wire(manifest)+'\n').encode()
     return files, manifest
@@ -251,10 +252,10 @@ def publish(database, selection, root, *, writers_stopped=False, now=None):
     if root.exists() or root.is_symlink() or root in database.parents:
         raise ValueError('use a new projection root disjoint from the canon')
     root.parent.mkdir(parents=True, exist_ok=True)
-    with open(root.parent/'.hmk-projection.lock', 'a+b') as lock:
+    with open(root.parent/'.dmk-projection.lock', 'a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         files, manifest = render(database, selection, now=now)
-        staging = Path(tempfile.mkdtemp(prefix='.hmk-projection-', dir=root.parent))
+        staging = Path(tempfile.mkdtemp(prefix='.dmk-projection-', dir=root.parent))
         try:
             for name, data in files.items():
                 target = staging/name
@@ -286,7 +287,7 @@ def publish(database, selection, root, *, writers_stopped=False, now=None):
         return manifest
 
 
-def learning_bundle(files, *, source_instance, subject, source_event_id, inherited_projection=None):
+def learning_bundle(files, *, source_instance, subject, source_event_id, inherited_projection=None, schema=ARTIFACT):
     """Preserve exact producer bytes; this is not a semantic novelty decision."""
     if not files or any(not isinstance(k, str) or not k for k in files):
         raise ValueError('explicit artifact members required')
@@ -298,7 +299,7 @@ def learning_bundle(files, *, source_instance, subject, source_event_id, inherit
         if path.is_absolute() or '..' in path.parts or not isinstance(data, bytes):
             raise ValueError('artifact names must be relative; contents must be exact bytes')
         members[name] = dict(sha256=sha(data), bytes=len(data), base64=base64.b64encode(data).decode())
-    bundle = dict(schema=ARTIFACT, source_instance=source_instance, subject=subject,
+    bundle = dict(schema=schema, source_instance=source_instance, subject=subject,
                   source_event_id=source_event_id, inherited_projection=inherited_projection,
                   members=members)
     bundle['artifact_id'] = digest(bundle)
@@ -307,7 +308,7 @@ def learning_bundle(files, *, source_instance, subject, source_event_id, inherit
 
 def restore_learning(bundle):
     unsigned = {k: v for k, v in bundle.items() if k != 'artifact_id'}
-    if bundle.get('schema') != ARTIFACT or digest(unsigned) != bundle.get('artifact_id'):
+    if bundle.get('schema') not in {ARTIFACT, NATIVE_ARTIFACT} or digest(unsigned) != bundle.get('artifact_id'):
         raise ValueError('artifact manifest integrity mismatch')
     restored = {}
     for name, member in bundle['members'].items():
@@ -318,7 +319,7 @@ def restore_learning(bundle):
     # Re-run producer envelope validation, including member names and attribution.
     if learning_bundle(restored, source_instance=bundle['source_instance'], subject=bundle['subject'],
                        source_event_id=bundle['source_event_id'],
-                       inherited_projection=bundle['inherited_projection']) != bundle:
+                       inherited_projection=bundle['inherited_projection'], schema=bundle['schema']) != bundle:
         raise ValueError('artifact envelope mismatch')
     return restored
 

@@ -113,9 +113,9 @@ def test_opt_in_projection_navigation_is_verified_and_rollback_is_plain_selectio
     enabled = {**baseline, "deep_recall": d.route_descriptor()}
     p.publish(mc.DB_PATH, enabled, tmp_path / "enabled", writers_stopped=True)
     p.verify(tmp_path / "enabled", database=mc.DB_PATH)
-    assert "hmk_recall" in (tmp_path / "enabled/memory_summary.md").read_text()
+    assert "dmk_recall" in (tmp_path / "enabled/memory_summary.md").read_text()
     p.publish(mc.DB_PATH, baseline, tmp_path / "baseline", writers_stopped=True)
-    assert "hmk_recall" not in (tmp_path / "baseline/memory_summary.md").read_text()
+    assert "dmk_recall" not in (tmp_path / "baseline/memory_summary.md").read_text()
     with pytest.raises(ValueError, match="unsupported"):
         p.render(mc.DB_PATH, {**baseline, "deep_recall": {"tool": "arbitrary"}})
 

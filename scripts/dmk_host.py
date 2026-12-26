@@ -7,7 +7,9 @@ runtime (MCP reader lists, the wrapper, harness hooks).
 
 'render' writes each unit from that document. A unit names
 <root>/runtime/current, never a tag, so `dmk_release.py select` is the only
-selection and a unit never needs a drop-in.
+selection and a unit never needs a drop-in. A consumer that has to stay on
+another tag for a while is written in 'pinned', with the tag and the reason:
+its unit is rendered with that tag, and census accepts that tag and no other.
 
 'census' counts, without a model and without changing anything, which runtime
 tree each consumer really resolves to and how many files define it. It is
@@ -34,11 +36,16 @@ import dmk_release
 SCHEMA = "dmk.host/v1"
 CENSUS_SCHEMA = "dmk.census/v1"
 RUNTIME = "{runtime}"
-TOP_KEYS = {"schema", "root", "unit_dir", "units", "files"}
+TOP_KEYS = {"schema", "root", "unit_dir", "units", "files", "pinned"}
+PIN_KEYS = {"tag", "why"}
 UNIT_KEYS = {
     "description", "command", "environment", "environment_file", "working_directory",
     "output", "memory_high", "credentials", "timeout", "nice", "calendar",
 }
+# DaimonApp's Gateway recognises a session by the exact command that it was
+# recorded with. This list of earlier commands is history: nobody runs it, and
+# a changed word would leave those sessions behind.
+HISTORY = "dmkResumeCommands"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,63}$")
 # A runtime tree as a consumer names it: the consumer's own path to the kit,
 # then the kind of tree and its name.
@@ -82,6 +89,7 @@ def load(path: Path) -> dict:
         "unit_dir": _path(doc.get("unit_dir", "~/.config/systemd/user"), "unit_dir"),
         "units": {},
         "files": {},
+        "pinned": {},
     }
     units = doc.get("units", {})
     files = doc.get("files", {})
@@ -130,6 +138,20 @@ def load(path: Path) -> dict:
         if not NAME_RE.fullmatch(name):
             raise HostError(f"file consumer {name!r} is not valid")
         host["files"][name] = _path(target, f"file consumer {name}")
+    pinned = doc.get("pinned", {})
+    if not isinstance(pinned, dict):
+        raise HostError("pinned must be an object")
+    for name, pin in pinned.items():
+        kind, _, consumer = name.partition(":")
+        if consumer not in {"unit": host["units"], "file": host["files"]}.get(kind, {}):
+            raise HostError(f"pinned {name!r} is no unit:NAME or file:NAME of this document")
+        if not isinstance(pin, dict) or set(pin) != PIN_KEYS:
+            raise HostError(f"pinned {name}: needs exactly {sorted(PIN_KEYS)}")
+        if (not isinstance(pin["tag"], str) or not NAME_RE.fullmatch(pin["tag"])
+                or pin["tag"] in (dmk_release.CURRENT, "previous")):
+            raise HostError(f"pinned {name}: tag must be an installed release's name")
+        _line(pin["why"], f"pinned {name}: why")
+        host["pinned"][name] = pin
     return host
 
 
@@ -146,9 +168,10 @@ def _quote(word: str, command: bool = True) -> str:
 
 def render(host: dict) -> dict[str, str]:
     """Every unit file the document defines, by file name."""
-    current = str(host["root"] / "runtime" / dmk_release.CURRENT)
     out: dict[str, str] = {}
     for name, unit in sorted(host["units"].items()):
+        pin = host["pinned"].get(f"unit:{name}")
+        runtime = str(host["root"] / "runtime" / (pin["tag"] if pin else dmk_release.CURRENT))
         description = unit.get("description", f"DaimonMemoryKit {name}")
         service = [
             "# Rendered by dmk_host.py from the host's dmk.host/v1 document.",
@@ -173,7 +196,7 @@ def render(host: dict) -> dict[str, str]:
             service.append(f"EnvironmentFile={_path(unit['environment_file'], 'environment_file')}")
         for key, value in sorted(unit.get("environment", {}).items()):
             service.append(
-                "Environment=" + _quote(f"{key}={value.replace(RUNTIME, current)}", False))
+                "Environment=" + _quote(f"{key}={value.replace(RUNTIME, runtime)}", False))
         for credential in unit.get("credentials", []):
             service.append(f"LoadCredential={credential}")
         if "working_directory" in unit:
@@ -182,7 +205,7 @@ def render(host: dict) -> dict[str, str]:
         if "output" in unit:
             log = _path(unit["output"], "output")
             service += [f"StandardOutput=append:{log}", f"StandardError=append:{log}"]
-        words = [word.replace(RUNTIME, current) for word in unit["command"]]
+        words = [word.replace(RUNTIME, runtime) for word in unit["command"]]
         service.append("ExecStart=" + " ".join(_quote(word) for word in words))
         out[f"{name}.service"] = "\n".join(service) + "\n"
         if "calendar" in unit:
@@ -246,6 +269,23 @@ def _effective(sources: list[Path]) -> str:
             else:
                 settings.pop(key.strip(), None)
     return "\n".join(value for values in settings.values() for value in values)
+
+
+def in_use(value: object) -> object:
+    """A JSON value without the history that nobody runs."""
+    if isinstance(value, dict):
+        return {key: in_use(item) for key, item in value.items() if key != HISTORY}
+    return [in_use(item) for item in value] if isinstance(value, list) else value
+
+
+def _file_words(target: Path) -> str:
+    text = target.read_text(errors="replace")
+    if HISTORY not in text:
+        return text
+    try:
+        return json.dumps(in_use(json.loads(text)), ensure_ascii=False)
+    except ValueError:
+        return text
 
 
 def _same(a: Path, b: Path) -> bool:
@@ -325,7 +365,14 @@ def census(host: dict) -> dict:
             trees, found = _trees(text, root)
             if not trees:
                 why.append("names no runtime")
-            why += found
+            if pin := host["pinned"].get(name):
+                tree = f"runtime/{pin['tag']}"
+                if trees != [tree] or found != [f"pins {tree}"]:
+                    why.append(f"is pinned to {tree} and names {', '.join(trees) or 'no runtime'}")
+                elif not (root / tree).is_dir():
+                    why.append(f"is pinned to {tree}, which is not installed")
+            else:
+                why += found
         if dropins:
             why.append(f"{dropins} drop-in(s)")
         consumers[name] = {"trees": trees, "sources": sources, "dropins": dropins,
@@ -354,7 +401,7 @@ def census(host: dict) -> dict:
         record(f"unit:{name}", text, (1 if base.is_file() else 0) + len(extras)
                + len(timer_extras), len(extras) + len(timer_extras), extra)
     for name, target in sorted(host["files"].items()):
-        text = target.read_text(errors="replace") if target.is_file() else None
+        text = _file_words(target) if target.is_file() else None
         record(f"file:{name}", text, 1 if text is not None else 0, 0, [])
 
     versions = sorted({tree for c in consumers.values() for tree in c["trees"]})
@@ -369,6 +416,7 @@ def census(host: dict) -> dict:
         "dropin_count": sum(c["dropins"] for c in consumers.values()),
         "installed": installed,
         "consumers": consumers,
+        "pinned": host["pinned"],
         "healthy": not reasons,
         "reasons": reasons,
     }

@@ -1,4 +1,4 @@
-"""Canonical/view loss, replay and origin witnesses on fictional HMK only."""
+"""Canonical/view loss, replay and origin witnesses on fictional DMK only."""
 import importlib.util
 import json
 from pathlib import Path
@@ -14,8 +14,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
     base = tmp_path/'canon'
     base.mkdir()
-    monkeypatch.setenv('HMK_AGENT_MEMORY_BASE', str(base))
-    monkeypatch.setenv('HMK_DB_PATH', str(base/'library.db'))
+    monkeypatch.setenv('DMK_AGENT_MEMORY_BASE', str(base))
+    monkeypatch.setenv('DMK_DB_PATH', str(base/'library.db'))
     spec = importlib.util.spec_from_file_location('projection_memory_fixture', SCRIPTS/'memoryctl.py')
     mc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mc)

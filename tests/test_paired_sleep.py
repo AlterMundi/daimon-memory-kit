@@ -257,7 +257,7 @@ def test_supervised_paired_slot_inherits_budget_and_projects_failure(context, tm
         credential_env='EXISTING_DECISIONS', max_age_seconds=93600, source_review_report=None))
     status = tmp_path/'worker-status.json'
     calls = []
-    result = dict(status=dict(schema='hmk.worker-status/v1', state='idle'))
+    result = dict(status=dict(schema='dmk.worker-status/v1', state='idle'))
 
     def supervisor():
         status.write_text(json.dumps(result['status']))
@@ -308,11 +308,11 @@ def test_paired_cycle_reuses_owner_baseline_without_copy(backup_config, context,
     info = paired_sleep.maintain_backup(dict(backup_profile=str(backup)), root)
     assert info['state'] == 'current' and not info['created']
     assert 'snapshot' not in info and 'sha256' not in info
-    monkeypatch.delenv('HMK_DB_PATH', raising=False)
-    monkeypatch.delenv('HMK_AGENT_MEMORY_BASE', raising=False)
+    monkeypatch.delenv('DMK_DB_PATH', raising=False)
+    monkeypatch.delenv('DMK_AGENT_MEMORY_BASE', raising=False)
     assert standalone_library(dict(backup_profile=str(backup)), binding) == dict(
         database=str(pool.database), memory_base=str(pool.database.parent))
-    monkeypatch.setenv('HMK_DB_PATH', str(tmp_path/'another-library.db'))
+    monkeypatch.setenv('DMK_DB_PATH', str(tmp_path/'another-library.db'))
     with pytest.raises(ValueError, match='database binding differs'):
         standalone_library(dict(backup_profile=str(backup)), binding)
     policy['routine_backup']['subject'] = 'foreign'

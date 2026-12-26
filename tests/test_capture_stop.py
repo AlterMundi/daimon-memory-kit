@@ -566,8 +566,8 @@ def fresh(root, monkeypatch):
     import importlib.util
     from pathlib import Path
     from capture_inbox import Inbox
-    monkeypatch.setenv('HMK_AGENT_MEMORY_BASE', str(root/'canon'))
-    monkeypatch.setenv('HMK_DB_PATH', str(root/'canon/library.db'))
+    monkeypatch.setenv('DMK_AGENT_MEMORY_BASE', str(root/'canon'))
+    monkeypatch.setenv('DMK_DB_PATH', str(root/'canon/library.db'))
     spec = importlib.util.spec_from_file_location('producer_memory', Path(__file__).resolve().parents[1]/'scripts'/'memoryctl.py')
     memory = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(memory)

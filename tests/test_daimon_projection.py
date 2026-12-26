@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 ME_A = "dm:being:v1:" + "A" * 43
 ME_B = "dm:being:v1:" + "B" * 43
-INSTANCE = "hmk:synthetic-instance"
+INSTANCE = "dmk:synthetic-instance"
 SOURCE = "matrix:synthetic-instance"
 PROJECTOR = {"id": "matrix:personal-memory-projector", "version": "1.0.0"}
 
@@ -29,9 +29,9 @@ PROJECTOR = {"id": "matrix:personal-memory-projector", "version": "1.0.0"}
 def runtime(tmp_path, monkeypatch):
     base = tmp_path / "agent-memory"
     base.mkdir()
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    monkeypatch.setenv("HMK_INSTANCE_ID", INSTANCE)
-    monkeypatch.delenv("HMK_DB_PATH", raising=False)
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    monkeypatch.setenv("DMK_INSTANCE_ID", INSTANCE)
+    monkeypatch.delenv("DMK_DB_PATH", raising=False)
     monkeypatch.syspath_prepend(str(SCRIPTS))
     sys.modules.pop("daimon_projection", None)
     sys.modules.pop("memoryctl", None)
@@ -42,7 +42,7 @@ def runtime(tmp_path, monkeypatch):
 
 
 def _event(label: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, "hmk-projection:" + label))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "dmk-projection:" + label))
 
 
 def _digest(label: str) -> str:
@@ -274,7 +274,7 @@ def test_contract_substitution_conflicts_and_two_identity_isolation(runtime):
     wrong_author["author_me_id"] = ME_B
     cases.append((wrong_author, "projection_author_not_subject"))
     wrong_target = copy.deepcopy(request)
-    wrong_target["target"]["instance_id"] = "hmk:other-instance"
+    wrong_target["target"]["instance_id"] = "dmk:other-instance"
     cases.append((wrong_target, "projection_target_instance_mismatch"))
     wrong_category = copy.deepcopy(request)
     wrong_category["category"] = "tribal-knowledge"
@@ -389,6 +389,7 @@ def test_rebuild_is_atomic_deterministic_scoped_and_preserves_native(runtime):
         _entry(memory_label="a", head_label="rebuild-a", sequence=4, text="alpha rebuild"),
         _entry(memory_label="b", head_label="rebuild-b", sequence=7, text="beta rebuild"),
     ]
+    entries.sort(key=lambda entry: entry["memory_id"])
     rebuild_request = _rebuild_request(
         projection,
         entries,
@@ -535,8 +536,8 @@ def test_cli_canonical_boundary_and_concurrent_process_replay(runtime):
     _memoryctl, projection, _api, base = runtime
     request = _request(projection, label="cli")
     environment = os.environ.copy()
-    environment["HMK_AGENT_MEMORY_BASE"] = str(base)
-    environment["HMK_INSTANCE_ID"] = INSTANCE
+    environment["DMK_AGENT_MEMORY_BASE"] = str(base)
+    environment["DMK_INSTANCE_ID"] = INSTANCE
     command = [sys.executable, str(SCRIPTS / "daimon_projection.py"), "apply"]
     raw = projection.canonical_bytes(request)
 
@@ -601,7 +602,7 @@ def test_closed_canonical_boundary_rejects_unknown_versions_and_malformed_input(
     unknown_operation["operation"] = "replace"
     mutations.append((unknown_operation, "unsupported_projection_operation"))
     unknown_api = copy.deepcopy(request)
-    unknown_api["target"]["api_version"] = "2.0.0"
+    unknown_api["target"]["api_version"] = "1.0.0"
     mutations.append((unknown_api, "unsupported_projection_target"))
     unknown_projector = copy.deepcopy(request)
     unknown_projector["projector"]["version"] = "next"
@@ -653,7 +654,7 @@ def test_origin_substitution_and_collective_publication_are_refused(runtime):
         "tags": [publication.PUBLISH_TAG],
     }
     collection = {"allowed_shelves": ["daimon-projection"]}
-    with pytest.raises(publication.PublicationError, match="not HMK-native"):
+    with pytest.raises(publication.PublicationError, match="not DMK-native"):
         publication.validate_publishable_chapter(chapter, collection)
 
 
@@ -702,8 +703,8 @@ def test_projection_schema_migration_is_atomic_recoverable_and_version_guarded(r
 
 def test_public_vectors_reproduce_and_execute_byte_for_byte(runtime, tmp_path):
     _memoryctl, projection, _api, _base = runtime
-    api = projection.ProjectionAPI("hmk:vector-instance")
-    vector_root = ROOT / "vectors" / "daimon-projection" / "v1"
+    api = projection.ProjectionAPI("dmk:vector-instance")
+    vector_root = ROOT / "vectors" / "daimon-projection" / "v2"
     index = json.loads((vector_root / "index.json").read_text())
     for name, expected in index["files"].items():
         assert hashlib.sha256((vector_root / name).read_bytes()).hexdigest() == expected
@@ -765,8 +766,8 @@ def test_concurrent_conflicting_writers_have_one_winner(runtime):
     second = copy.deepcopy(first)
     second["statement"] = _statement("other concurrent bytes")
     environment = os.environ.copy()
-    environment["HMK_AGENT_MEMORY_BASE"] = str(base)
-    environment["HMK_INSTANCE_ID"] = INSTANCE
+    environment["DMK_AGENT_MEMORY_BASE"] = str(base)
+    environment["DMK_INSTANCE_ID"] = INSTANCE
     command = [sys.executable, str(SCRIPTS / "daimon_projection.py"), "apply"]
 
     def invoke(value):
@@ -787,7 +788,7 @@ def test_concurrent_conflicting_writers_have_one_winner(runtime):
 
 
 def test_schema_documents_are_closed_and_resolve_local_references():
-    schema_root = ROOT / "schemas" / "daimon-projection" / "v1"
+    schema_root = ROOT / "schemas" / "daimon-projection" / "v2"
     documents = {path.name: json.loads(path.read_text()) for path in schema_root.glob("*.json")}
     expected = {
         "common.schema.json", "request.schema.json", "receipt.schema.json",

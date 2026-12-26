@@ -26,12 +26,11 @@ import native_records
 # BASE_DIR / DB_PATH / HERMES_HOME remain None and _require_config() hard-fails
 # any command that needs them. This prevents silent cross-agent pollution.
 #
-# Canonical var from v3.0: HMK_AGENT_MEMORY_BASE. HMK_BASE_DIR and
-# AGENT_MEMORY_BASE remain accepted for back-compat.
+# Canonical: DMK_AGENT_MEMORY_BASE. DMK_BASE_DIR and AGENT_MEMORY_BASE are also accepted.
 
 
 def _resolve_base_dir():
-    for k in ("HMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "HMK_BASE_DIR"):
+    for k in ("DMK_AGENT_MEMORY_BASE", "AGENT_MEMORY_BASE", "DMK_BASE_DIR"):
         v = os.environ.get(k)
         if v:
             return Path(v).expanduser()
@@ -39,7 +38,7 @@ def _resolve_base_dir():
 
 
 def _resolve_hermes_home():
-    for k in ("HMK_HERMES_HOME", "HERMES_HOME"):
+    for k in ("DMK_HERMES_HOME", "HERMES_HOME"):
         v = os.environ.get(k)
         if v:
             return Path(v).expanduser()
@@ -47,36 +46,36 @@ def _resolve_hermes_home():
 
 
 BASE_DIR = _resolve_base_dir()
-_db_env = os.environ.get("HMK_DB_PATH")
+_db_env = os.environ.get("DMK_DB_PATH")
 DB_PATH = (
     Path(_db_env).expanduser() if _db_env
     else ((BASE_DIR / "library.db") if BASE_DIR else None)
 )
 HERMES_HOME = _resolve_hermes_home()
-_env_file_env = os.environ.get("HMK_ENV_FILE")
+_env_file_env = os.environ.get("DMK_ENV_FILE")
 HERMES_ENV_PATH = (
     Path(_env_file_env).expanduser() if _env_file_env
     else ((HERMES_HOME / ".env") if HERMES_HOME else None)
 )
-WORKSPACE_ROOT = Path(os.environ.get("HMK_WORKSPACE_ROOT", str(Path.cwd()))).expanduser()
+WORKSPACE_ROOT = Path(os.environ.get("DMK_WORKSPACE_ROOT", str(Path.cwd()))).expanduser()
 
 
 def _require_config(purpose: str = "this operation"):
-    """Hard-fail if HMK_AGENT_MEMORY_BASE / HMK_DB_PATH cannot be resolved.
+    """Hard-fail if DMK_AGENT_MEMORY_BASE / DMK_DB_PATH cannot be resolved.
 
     Called by any command that reads/writes the library DB. Prevents silent
     fallback to a shared default path that would clobber another agent.
     """
     if BASE_DIR is None or DB_PATH is None:
         sys.stderr.write(
-            f"ERROR: memoryctl needs HMK_AGENT_MEMORY_BASE (canonical) or\n"
-            f"       AGENT_MEMORY_BASE / HMK_BASE_DIR / HMK_DB_PATH in the\n"
+            f"ERROR: memoryctl needs DMK_AGENT_MEMORY_BASE (canonical) or\n"
+            f"       AGENT_MEMORY_BASE / DMK_BASE_DIR / DMK_DB_PATH in the\n"
             f"       environment for {purpose}. Load your agent's .env before\n"
-            f"       running — the 'hmk' wrapper does this automatically.\n"
-            f"       See hermes-memory-kit v3.0 docs/migration-v3.md.\n"
+            f"       running — the 'dmk' wrapper does this automatically.\n"
+            f"       A caller still set up for v3 is converted as docs/dmk-naming.md says.\n"
         )
         sys.exit(2)
-LEGACY_ROOT = os.environ.get("HMK_LEGACY_ROOT", "").strip()
+LEGACY_ROOT = os.environ.get("DMK_LEGACY_ROOT", "").strip()
 
 # corpus_policy module (v3.9.0) — selective embedding + secret scan
 try:
@@ -106,7 +105,7 @@ class EmbeddingBackendError(RuntimeError):
     """Raised when the selected embedding backend cannot serve a request.
 
     This is deliberately an Exception, not SystemExit: memoryctl is imported
-    as a library by the hmk-memory plugin, and a missing optional backend must
+    as a library by the dmk-memory plugin, and a missing optional backend must
     never terminate the Hermes gateway process.
     """
 
@@ -137,7 +136,7 @@ PROJECT_QUERY_TERMS = {
     "embedding",
     "embeddings",
 }
-BIBLIOTECA_PREFIX = os.environ.get("HMK_LIBRARY_CORPUS_PREFIX", "").strip()
+BIBLIOTECA_PREFIX = os.environ.get("DMK_LIBRARY_CORPUS_PREFIX", "").strip()
 META_PATH_PREFIXES = [str(WORKSPACE_ROOT / "docs")]
 if BASE_DIR is not None:
     META_PATH_PREFIXES.append(str(BASE_DIR))
@@ -229,7 +228,7 @@ def _filter_clauses_and_params(shelves=None, exclude_shelves=None,
         params.extend(et_in)
     return clauses, params
 
-BOOTSTRAP_DOCS_ENV = os.environ.get("HMK_BOOTSTRAP_DOCS_JSON", "").strip()
+BOOTSTRAP_DOCS_ENV = os.environ.get("DMK_BOOTSTRAP_DOCS_JSON", "").strip()
 
 
 def now_ts():
@@ -261,7 +260,7 @@ def load_bootstrap_docs():
     return docs
 
 
-_READ_CONNECTION = ContextVar('hmk_read_connection', default=None)
+_READ_CONNECTION = ContextVar('dmk_read_connection', default=None)
 
 
 class _ReadConnection:
@@ -642,7 +641,7 @@ def _attach_daimon_origin(row):
         "active": "daimon_active",
     }
     if row.get("daimon_projection_id") is None:
-        row["origin"] = {"kind": row.get("source_kind") or "hmk-native"}
+        row["origin"] = {"kind": row.get("source_kind") or "dmk-native"}
         source_metadata = json.loads(row.get("source_metadata_json") or "{}")
         if source_metadata:
             row["origin"]["source"] = source_metadata
@@ -1050,8 +1049,8 @@ def cosine_similarity(a, b):
 def read_env_key(name):
     if name in os.environ:
         return os.environ[name]
-    # v3.0: HERMES_ENV_PATH may be None if neither HMK_ENV_FILE nor
-    # HMK_HERMES_HOME / HERMES_HOME are set. In that case, fall back to
+    # v3.0: HERMES_ENV_PATH may be None if neither DMK_ENV_FILE nor
+    # DMK_HERMES_HOME / HERMES_HOME are set. In that case, fall back to
     # env-only lookup (above) and return None.
     if HERMES_ENV_PATH is not None and HERMES_ENV_PATH.exists():
         for line in HERMES_ENV_PATH.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1457,7 +1456,7 @@ def is_project_query(query):
 
 
 def source_domain_prior(query, row):
-    if os.environ.get("HMK_RETRIEVAL_PROFILE", "general") != "research" or is_project_query(query):
+    if os.environ.get("DMK_RETRIEVAL_PROFILE", "general") != "research" or is_project_query(query):
         return 0.0
 
     row_data = dict(row)
@@ -2896,7 +2895,7 @@ def _parse_plugin_yaml(path: Path) -> dict:
 
 def _doctor_hermes_home() -> Path | None:
     """Resolve HERMES_HOME from env cascade. Returns None if not set."""
-    for key in ("HMK_HERMES_HOME", "HERMES_HOME"):
+    for key in ("DMK_HERMES_HOME", "HERMES_HOME"):
         v = os.environ.get(key)
         if v:
             return Path(v)
@@ -2933,7 +2932,7 @@ def doctor() -> dict:
         out["ok"] = False
         out["issues"].append({
             "kind": "no_hermes_home",
-            "detail": "HMK_HERMES_HOME / HERMES_HOME not set or directory does not exist",
+            "detail": "DMK_HERMES_HOME / HERMES_HOME not set or directory does not exist",
             "dirs": [],
         })
         return out

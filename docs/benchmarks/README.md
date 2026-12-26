@@ -35,9 +35,9 @@ Globally:
 
 Reports include chapter IDs, scores, and partial corpus content. **They are NOT meant to be committed to any public repo.**
 
-**Default output directory**: `$HOME/hmk-benchmarks/<timestamp>-<provider>/report.{json,md}` — outside any workspace or repo. Safe by design.
+**Default output directory**: `$HOME/dmk-benchmarks/<timestamp>-<provider>/report.{json,md}` — outside any workspace or repo. Safe by design.
 
-**Your real queries file** should live there too (e.g. `$HOME/hmk-benchmarks/queries.txt`) so it's not tracked anywhere. Copy-edit from `queries.example.txt` in this dir.
+**Your real queries file** should live there too (e.g. `$HOME/dmk-benchmarks/queries.txt`) so it's not tracked anywhere. Copy-edit from `queries.example.txt` in this dir.
 
 ## Migration note for existing workspaces
 
@@ -56,8 +56,8 @@ Your workspace `.env` must have:
 
 ```
 # Always needed
-HMK_BASE_DIR=./agent-memory
-HMK_DB_PATH=./agent-memory/library.db
+DMK_BASE_DIR=./agent-memory
+DMK_DB_PATH=./agent-memory/library.db
 
 # For the provider(s) you're benchmarking:
 NVIDIA_API_KEY=...
@@ -74,8 +74,8 @@ The harness's preflight is provider-aware: it only requires keys for the provide
 ### Step 1 — Set up a queries file
 
 ```bash
-mkdir -p $HOME/hmk-benchmarks
-cp /path/to/hermes-memory-kit/docs/benchmarks/queries.example.txt $HOME/hmk-benchmarks/queries.txt
+mkdir -p $HOME/dmk-benchmarks
+cp /path/to/hermes-memory-kit/docs/benchmarks/queries.example.txt $HOME/dmk-benchmarks/queries.txt
 # Edit with your real queries. Ideally annotate some with expected IDs.
 ```
 
@@ -83,11 +83,11 @@ cp /path/to/hermes-memory-kit/docs/benchmarks/queries.example.txt $HOME/hmk-benc
 
 ```bash
 cd /path/to/your-workspace
-./scripts/hmk embed_benchmark.py \
-    --queries $HOME/hmk-benchmarks/queries.txt \
+./scripts/dmk embed_benchmark.py \
+    --queries $HOME/dmk-benchmarks/queries.txt \
     --provider nvidia \
     --model "nvidia/llama-3.2-nemoretriever-300m-embed-v1"
-# Outputs: $HOME/hmk-benchmarks/<ts>-nvidia/report.{json,md}
+# Outputs: $HOME/dmk-benchmarks/<ts>-nvidia/report.{json,md}
 ```
 
 ### Step 3 — Re-embed with Google @ 768
@@ -95,13 +95,13 @@ cd /path/to/your-workspace
 Before embedding, **clear any prior Google set** (guards against stale dimensions from earlier runs — the PK doesn't include dims):
 
 ```bash
-./scripts/hmk embed_clear.py --provider google --model gemini-embedding-001 --confirm
+./scripts/dmk embed_clear.py --provider google --model gemini-embedding-001 --confirm
 ```
 
 Then backfill, forcing full recompute via `--all`:
 
 ```bash
-./scripts/hmk memoryctl.py embed-backfill \
+./scripts/dmk memoryctl.py embed-backfill \
     --provider google \
     --model gemini-embedding-001 \
     --batch-size 8 \
@@ -111,7 +111,7 @@ Then backfill, forcing full recompute via `--all`:
 Verify the actual stored dimensionality:
 
 ```bash
-./scripts/hmk embed_verify.py --provider google
+./scripts/dmk embed_verify.py --provider google
 # expected row: google | gemini-embedding-001 | 768 | 211 (or your chapter count)
 ```
 
@@ -120,20 +120,20 @@ If `dims != 768`, your `.env` doesn't have `HERMES_EMBED_GOOGLE_OUTPUT_DIMS=768`
 ### Step 4 — Run Google benchmark
 
 ```bash
-./scripts/hmk embed_benchmark.py \
-    --queries $HOME/hmk-benchmarks/queries.txt \
+./scripts/dmk embed_benchmark.py \
+    --queries $HOME/dmk-benchmarks/queries.txt \
     --provider google \
     --model gemini-embedding-001
-# Outputs: $HOME/hmk-benchmarks/<ts>-google/report.{json,md}
+# Outputs: $HOME/dmk-benchmarks/<ts>-google/report.{json,md}
 ```
 
 ### Step 5 — Compare
 
 ```bash
-./scripts/hmk embed_benchmark_compare.py \
-    --a $HOME/hmk-benchmarks/<ts>-nvidia \
-    --b $HOME/hmk-benchmarks/<ts>-google
-# Outputs: $HOME/hmk-benchmarks/comparison-<ts>.md
+./scripts/dmk embed_benchmark_compare.py \
+    --a $HOME/dmk-benchmarks/<ts>-nvidia \
+    --b $HOME/dmk-benchmarks/<ts>-google
+# Outputs: $HOME/dmk-benchmarks/comparison-<ts>.md
 ```
 
 Open the comparison markdown. It has three sections:
@@ -158,7 +158,7 @@ If you switch and later want NVIDIA back, just set `HERMES_EMBED_PROVIDER=nvidia
 If you want to fully remove the Google set from your DB:
 
 ```bash
-./scripts/hmk embed_clear.py --provider google --model gemini-embedding-001 --confirm
+./scripts/dmk embed_clear.py --provider google --model gemini-embedding-001 --confirm
 ```
 
 ## Cost reference

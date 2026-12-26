@@ -37,7 +37,7 @@ def render(profile_path, interpreter, environment_file, *, calendar=None):
     command = ' '.join(quoted(x,expand_environment=True) for x in (interpreter,Path(__file__).with_name('memory_runtime.py'),
                                           'run','--profile',profile_path))
     service = f'''[Unit]
-Description=Finite HMK capture, reconciliation and index worker
+Description=Finite DMK capture, reconciliation and index worker
 
 [Service]
 Type=oneshot
@@ -54,17 +54,17 @@ Nice=10
 # A completed oneshot is normally inactive. Inspect Result and ExecMainStatus.
 # Keep journals and canonical memories when reverting this configuration.
 '''
-    result={'hmk-memory-worker.service':service}
+    result={'dmk-memory-worker.service':service}
     if calendar is not None:
         if not calendar.strip() or any(c in calendar for c in '\r\n\x00%'):
             raise ValueError('explicit single-line systemd calendar required')
-        result['hmk-memory-worker.timer']=f'''[Unit]
-Description=Selected daily HMK batch invocation
+        result['dmk-memory-worker.timer']=f'''[Unit]
+Description=Selected daily DMK batch invocation
 
 [Timer]
 OnCalendar={calendar}
 Persistent=true
-Unit=hmk-memory-worker.service
+Unit=dmk-memory-worker.service
 
 [Install]
 WantedBy=timers.target

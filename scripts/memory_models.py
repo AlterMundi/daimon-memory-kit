@@ -52,7 +52,7 @@ def authorize_retry(request_path, reason, *, automatic=None):
         )
     path.parent.mkdir(exist_ok=True)
     value = dict(
-        schema="hmk.dispatch-retry/v1",
+        schema="dmk.dispatch-retry/v1",
         request_sha256=key,
         prior_receipt_sha256=digest(receipt),
         reason=reason,
@@ -72,7 +72,7 @@ def dispatch_directory(directory, key, *, create=True):
         receipt = json.loads((directory / "dispatches" / f"{key}.json").read_text())
         expected = "retry-" + digest([key, digest(receipt)])
         if (
-            decision.get("schema") != "hmk.dispatch-retry/v1"
+            decision.get("schema") != "dmk.dispatch-retry/v1"
             or decision.get("request_sha256") != key
             or decision.get("prior_receipt_sha256") != digest(receipt)
             or decision.get("attempt_directory") != expected
@@ -95,8 +95,8 @@ PERMANENT_NATIVE_ERRORS = frozenset({
     "sessionBudgetExceeded", "usageLimitExceeded", "sandboxError",
 })
 BOUNDED_FORMATS = frozenset({
-    "hmk-selected-bounded-memory-operation/v1",
-    "hmk-fictional-bounded-memory-operation/v1",
+    "dmk-selected-bounded-memory-operation/v1",
+    "dmk-fictional-bounded-memory-operation/v1",
 })
 TERMINAL_RETRY_RULE = "provider_terminal_failure_without_output/v1"
 UNSENT_RETRY_RULE = "failed_before_provider_reservation/v1"
@@ -386,9 +386,9 @@ class Models:
                 raise ValueError("native review catalog changed during invocation")
             value.update(
                 format=(
-                    "hmk-fictional-receiving-request/v1"
+                    "dmk-fictional-receiving-request/v1"
                     if fictional
-                    else "hmk-selected-receiving-request/v1"
+                    else "dmk-selected-receiving-request/v1"
                 ),
                 source_scope=self.scope,
                 model=policy["review"]["model"],
@@ -403,7 +403,7 @@ class Models:
             )
             audience = "fictional" if fictional else "selected"
             value.update(
-                format=f"hmk-{audience}-{operation}/v1",
+                format=f"dmk-{audience}-{operation}/v1",
                 source_scope=self.scope,
                 fictional=fictional,
                 model=generation["model"],

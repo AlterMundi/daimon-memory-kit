@@ -63,7 +63,7 @@ def turn(name,text):
 @pytest.fixture
 def context(tmp_path):
     root=tmp_path/'sources';root.mkdir()
-    b=dict(schema='hmk.codex-hook-binding/v2',subject='fixture:ilex',source_instance='fixture:desk',source_root=str(root),allowed_cwds=['/work'],inbox=str(tmp_path/'inbox.sqlite'),max_source_bytes=2048,sessions_started_at_or_after='2026-10-13T00:00:00Z')
+    b=dict(schema='dmk.codex-hook-binding/v2',subject='fixture:ilex',source_instance='fixture:desk',source_root=str(root),allowed_cwds=['/work'],inbox=str(tmp_path/'inbox.sqlite'),max_source_bytes=2048,sessions_started_at_or_after='2026-10-13T00:00:00Z')
     f=root/'old.jsonl';f.write_bytes(line('session_meta',dict(id='old',cwd='/old',timestamp='2026-01-01T00:00:00Z'))+turn('past','Do not import this old story.'))
     e=dict(hook_event_name='Stop',session_id='old',cwd='/work',transcript_path=str(f))
     activate(b,tmp_path/'before.sqlite')
@@ -238,7 +238,7 @@ def test_partial_record_and_oversized_single_record_are_visible(context):
 
 def test_legacy_pending_stream_is_preserved(tmp_path):
     root=tmp_path/'sources';root.mkdir();f=root/'session.jsonl'
-    b=dict(schema='hmk.codex-hook-binding/v2',subject='fixture:ilex',source_instance='fixture:desk',source_root=str(root),allowed_cwds=['/work'],inbox=str(tmp_path/'inbox.sqlite'),max_source_bytes=2048,sessions_started_at_or_after='2026-10-13T00:00:00Z')
+    b=dict(schema='dmk.codex-hook-binding/v2',subject='fixture:ilex',source_instance='fixture:desk',source_root=str(root),allowed_cwds=['/work'],inbox=str(tmp_path/'inbox.sqlite'),max_source_bytes=2048,sessions_started_at_or_after='2026-10-13T00:00:00Z')
     f.write_bytes(line('session_meta',dict(id='existing',cwd='/work',timestamp='2026-10-14T00:00:00Z'))+turn('before','Already selected.'))
     e=dict(hook_event_name='Stop',session_id='existing',cwd='/work',transcript_path=str(f));prior=capture(b,e)
     activate(b,tmp_path/'before.sqlite');append(f,turn('after','New turn.'));assert capture(b,e)['capture_complete']
@@ -249,7 +249,7 @@ def test_legacy_pending_stream_is_preserved(tmp_path):
 def test_existing_producer_accepts_segments_without_duplicate_learning(context,tmp_path,monkeypatch):
     from portable_producer import process_once
     b,f,e=context;append(f,turn('new','Mara proposed a better clamp, still untested.'));capture(b,e)
-    monkeypatch.setenv('HMK_AGENT_MEMORY_BASE',str(tmp_path/'canon'));monkeypatch.setenv('HMK_DB_PATH',str(tmp_path/'canon/library.db'))
+    monkeypatch.setenv('DMK_AGENT_MEMORY_BASE',str(tmp_path/'canon'));monkeypatch.setenv('DMK_DB_PATH',str(tmp_path/'canon/library.db'))
     spec=importlib.util.spec_from_file_location('forward_test_memory',SCRIPTS/'memoryctl.py');memory=importlib.util.module_from_spec(spec);spec.loader.exec_module(memory);memory.init_db()
     calls=[]
     def propose(request,path):
@@ -287,7 +287,7 @@ def test_explicit_history_drains_one_existing_session_in_bounded_windows(tmp_pat
     root = tmp_path/'sources'
     root.mkdir()
     selected = '01234567-89ab-cdef-0123-456789abcdef'
-    binding = dict(schema='hmk.codex-hook-binding/v2', subject='fixture:ilex',
+    binding = dict(schema='dmk.codex-hook-binding/v2', subject='fixture:ilex',
                    source_instance='fixture:desk', source_root=str(root),
                    allowed_cwds=['/work'], inbox=str(tmp_path/'inbox.sqlite'),
                    max_source_bytes=1024, sessions_started_at_or_after='2026-10-13T00:00:00Z')

@@ -1,4 +1,4 @@
-"""Finite resumable capture processing through existing HMK selection writers.
+"""Finite resumable capture processing through existing DMK selection writers.
 
 The caller owns invocation and the stateless proposer. No timer, listener,
 provider credential discovery, source scan or native memory is activated here.
@@ -22,7 +22,7 @@ import snapshot_store
 from state_files import (ABSENT, HEAD, REGISTRY, StateUnreadable, capture_cursor, read_state,  # noqa: F401
                          _count, set_aside_selection)
 
-SCHEMA = 'hmk.portable-producer/v1'
+SCHEMA = 'dmk.portable-producer/v1'
 # The predecessor uses the same frozen inputs, source IDs, decision validation,
 # dispatch protocol and commit path. Only window sizing and lookup preflight
 # changed. Preserve its fingerprint in jobs and their eventual artifacts.

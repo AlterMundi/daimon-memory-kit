@@ -13,8 +13,8 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(tmp_path / "canon"))
-    monkeypatch.setenv("HMK_DB_PATH", str(tmp_path / "canon/library.db"))
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(tmp_path / "canon"))
+    monkeypatch.setenv("DMK_DB_PATH", str(tmp_path / "canon/library.db"))
     spec = importlib.util.spec_from_file_location(
         "candidate_memory_fixture", SCRIPTS / "memoryctl.py"
     )

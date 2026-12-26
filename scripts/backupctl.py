@@ -40,7 +40,7 @@ def operate(configuration, command, *, operation=None, reason=None, destination=
     database=Path(configuration['database'])
     if not database.is_absolute() or not database.is_file():
         raise ValueError('existing absolute database required')
-    bound=os.environ.get('HMK_DB_PATH')
+    bound=os.environ.get('DMK_DB_PATH')
     if bound and Path(bound).resolve()!=database.resolve():
         raise ValueError('manual backup database differs from receiving binding')
     p=policy(configuration['snapshots'])

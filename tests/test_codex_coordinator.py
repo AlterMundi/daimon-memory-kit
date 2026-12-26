@@ -120,7 +120,7 @@ def test_later_native_writer_drift_blocks_activation_without_losing_either_work(
         c.renew(mc, tmp_path/'journal', 'drift', writers_stopped=True)
     assert pending.read_text() == 'An unquiesced writer added a later outcome.'
     assert count(mc) == 2
-    assert (tmp_path/'journal/drift/next-0/hmk-projection.json').exists()
+    assert (tmp_path/'journal/drift/next-0/dmk-projection.json').exists()
 
 
 def test_foreign_binding_and_changed_replay_are_refused(setup, tmp_path):

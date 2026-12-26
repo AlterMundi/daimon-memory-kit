@@ -28,6 +28,6 @@ def test_wiki_authority_remains_separate_without_an_obsidian_exporter() -> None:
     policy = json.loads(POLICY.read_text(encoding="utf-8"))
     by_id = {item["id"]: item for item in policy["artifact_classes"]}
     assert by_id["wiki-curated-knowledge"]["authority"]["store"] == "llm-wiki"
-    assert by_id["hmk-native-memory"]["authority"]["store"] == "hmk"
-    assert "hmk-projection-output" not in by_id
-    assert by_id["hmk-native-memory"]["replicas"] == []
+    assert by_id["dmk-native-memory"]["authority"]["store"] == "dmk"
+    assert "dmk-projection-output" not in by_id
+    assert by_id["dmk-native-memory"]["replicas"] == []

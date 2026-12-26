@@ -1,4 +1,4 @@
-"""Source-scoped navigation through HMK's existing lexical/hybrid retrieval.
+"""Source-scoped navigation through DMK's existing lexical/hybrid retrieval.
 
 Search is bounded evidence navigation, not an inventory or proof of absence.
 Callers read originals before using a hit as factual support. No corpus mutation.

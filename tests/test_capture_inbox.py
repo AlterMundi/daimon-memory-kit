@@ -15,7 +15,7 @@ from codex_hook_capture import capture
 @pytest.fixture
 def bound(tmp_path):
     root = tmp_path/'sources';root.mkdir()
-    binding = dict(schema='hmk.codex-hook-binding/v1', subject='fixture:ilex',
+    binding = dict(schema='dmk.codex-hook-binding/v1', subject='fixture:ilex',
         source_instance='fixture:desk', source_root=str(root), allowed_cwds=['/work'],
         inbox=str(tmp_path/'inbox.sqlite'), max_source_bytes=1048576)
     source = root/'session.jsonl'
@@ -130,7 +130,7 @@ def test_scope_session_and_binding_mismatch_do_not_redirect_capture(bound,tmp_pa
 ])
 def test_forward_only_scope_uses_session_creation_not_hook_time(bound,created,expected):
     binding,source,event=bound
-    binding.update(schema='hmk.codex-hook-binding/v2',
+    binding.update(schema='dmk.codex-hook-binding/v2',
                    sessions_started_at_or_after='2026-10-13T00:00:00Z')
     source.write_text(json.dumps(dict(type='session_meta',
         payload=dict(id='session-a',timestamp=created,cwd='/work')))+'\n')
@@ -150,7 +150,7 @@ def test_forward_only_scope_uses_session_creation_not_hook_time(bound,created,ex
 
 def test_scoped_unselected_or_unverifiable_event_does_not_journal_payload(bound):
     binding,source,event=bound
-    binding.update(schema='hmk.codex-hook-binding/v2',
+    binding.update(schema='dmk.codex-hook-binding/v2',
                    sessions_started_at_or_after='2026-10-13T00:00:00Z')
     assert capture(binding,{**event,'cwd':'/private'})['skipped']
     source.write_text(json.dumps(dict(type='session_meta',payload=dict(
@@ -169,7 +169,7 @@ def test_scoped_unselected_or_unverifiable_event_does_not_journal_payload(bound)
 ])
 def test_oversized_session_checks_verified_scope_before_size(bound, cwd, created, reason):
     binding, source, event = bound
-    binding.update(schema='hmk.codex-hook-binding/v2', max_source_bytes=4096,
+    binding.update(schema='dmk.codex-hook-binding/v2', max_source_bytes=4096,
                    sessions_started_at_or_after='2026-10-13T00:00:00Z')
     header = json.dumps(dict(type='session_meta', payload=dict(
         id=event['session_id'], cwd=cwd, timestamp=created))).encode() + b'\n'
@@ -186,7 +186,7 @@ def test_oversized_session_checks_verified_scope_before_size(bound, cwd, created
 
 def test_oversized_exclusion_does_not_accept_mismatched_or_unbounded_header(bound):
     binding, source, event = bound
-    binding.update(schema='hmk.codex-hook-binding/v2', max_source_bytes=4096,
+    binding.update(schema='dmk.codex-hook-binding/v2', max_source_bytes=4096,
                    sessions_started_at_or_after='2026-10-13T00:00:00Z')
     source.write_text(json.dumps(dict(type='session_meta',payload=dict(
         id='different-session',cwd='/private',timestamp='2026-10-12T00:00:00Z')))+'\n'+'x'*8192)
@@ -201,7 +201,7 @@ def test_oversized_exclusion_does_not_accept_mismatched_or_unbounded_header(boun
 def test_exact_session_does_not_read_or_journal_another_session_in_same_cwd(bound):
     binding, path, event = bound
     selected = '01234567-89ab-cdef-0123-456789abcdef'
-    binding.update(schema='hmk.codex-hook-binding/v2', selected_session_id=selected,
+    binding.update(schema='dmk.codex-hook-binding/v2', selected_session_id=selected,
                    sessions_started_at_or_after='2026-01-01T00:00:00Z')
     # The other event deliberately supplies an unusable transcript path.
     denied = capture(binding, dict(event, transcript_path='/outside/the/source/root'))

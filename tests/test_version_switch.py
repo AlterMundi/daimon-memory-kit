@@ -33,6 +33,8 @@ from tests.test_account_reconciliation import client, prepare
 from tests.test_memory_runtime import configuration
 from tests.test_portable_producer import setup  # noqa: F401
 
+import version_switch
+
 REPO = Path(__file__).resolve().parents[1]
 SUPPORT = Path(__file__).with_name('version_switch_support')
 V3_18_1 = 'a8533d6936fa41c9793a7670149f7f6b616a3aa8'
@@ -47,7 +49,19 @@ def runtime(tmp_path_factory):
                              check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(root / 'v3.18.1', filter='data')
+    # What is tested is the switch between two releases that share a store. A v3 store is never continued by
+    # v4 (docs/dmk-naming.md), so the earlier release speaks today's names here.
+    former = 'h' + 'mk'
+    for path in (root / 'v3.18.1' / 'scripts').iterdir():
+        text = path.read_text()
+        path.write_text(text.replace(former, 'dmk').replace(former.upper(), 'DMK'))
     shutil.copytree(REPO / 'scripts', root / NEW / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+    # The new release knows the earlier one by the hash of its code, which those names changed.
+    code = 'import portable_producer; print(portable_producer._code_hash())'
+    fingerprint = subprocess.run([sys.executable, '-B', '-c', code], cwd=root / 'v3.18.1' / 'scripts', check=True,
+                                 capture_output=True, text=True).stdout.strip()
+    module = root / NEW / 'scripts' / 'version_switch.py'
+    module.write_text(module.read_text().replace(version_switch.V3_18_CAPTURE, fingerprint))
     return root
 
 
@@ -60,7 +74,7 @@ def point(runtime, current):
 
 def environment(home):
     return dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), HOME=str(home), PYTHONPATH=str(SUPPORT),
-                HMK_TEST_DEEPSEEK_KEY='fixture-key', PYTHONDONTWRITEBYTECODE='1')
+                DMK_TEST_DEEPSEEK_KEY='fixture-key', PYTHONDONTWRITEBYTECODE='1')
 
 
 def command(argv, home):
@@ -80,7 +94,7 @@ def body(setup, tmp_path, monkeypatch, runtime, systemd_units):  # noqa: F811
     profile = tmp_path / 'worker.json'
     home = tmp_path / 'home'
     home.mkdir()
-    systemd_units({'hmk-memory-worker.service': [worker(runtime, profile)]})
+    systemd_units({'dmk-memory-worker.service': [worker(runtime, profile)]})
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setattr(dmk_release, 'verify_tree', lambda dest, tag: {'tag': tag})
     b = dict(setup=setup, memory=memory, inbox=inbox, state=state, context=context, propose=propose,
@@ -186,7 +200,7 @@ def test_the_same_pending_work_refuses_both_ways_however_the_worker_is_named(bod
     b = body
     leave(b, 'capture', 'answered')
     if discovery == '--profile=PATH':
-        b['units']({'hmk-memory-worker.service': [worker(b['runtime'], b['profile'], '=')]})
+        b['units']({'dmk-memory-worker.service': [worker(b['runtime'], b['profile'], '=')]})
     explicit = {}
     if discovery == 'explicit only':  # no unit names this worker; an explicit profile adds it
         b['units']({'unrelated.service': [['/bin/sh', '-c', 'echo "unterminated \\']]})
@@ -223,6 +237,26 @@ def test_discovery_reads_the_effective_command_and_refuses_what_it_cannot_resolv
     systemd_units(unreachable=True)
     with pytest.raises(dmk_release.ReleaseError, match='could not ask the user.s service manager'):
         dmk_release.worker_profiles(root)
+
+
+def test_a_worker_pinned_to_a_tag_is_not_switched_and_a_link_is_not_a_pin(systemd_units, tmp_path):
+    root = tmp_path / 'dmk'
+    runtime = root / 'runtime'
+    for tag in ('v3.24.0', 'v4.0.0'):
+        (runtime / tag / 'scripts').mkdir(parents=True)
+        (runtime / tag / 'scripts/memory_runtime.py').write_text('')
+    (runtime / 'current').symlink_to('v4.0.0')
+    (runtime / 'v9.9.9').symlink_to('v4.0.0')  # named like a tag, and a link
+    profile = tmp_path / 'worker.json'
+    profile.write_text('{}')
+
+    def found(where):
+        script = str(runtime / where / 'scripts/memory_runtime.py')
+        systemd_units({'w.service': [['/usr/bin/python3', script, 'run', '--profile', str(profile)]]})
+        return dmk_release.worker_profiles(root)
+    assert found('v3.24.0') == {}
+    for where in ('current', 'v9.9.9', 'v3.24.0/../current'):
+        assert found(where) == {profile: 'w.service'}, where
 
 
 @pytest.mark.parametrize('case,reason', [
@@ -298,8 +332,8 @@ def test_the_check_never_writes_even_with_odd_paths(tmp_path, monkeypatch, write
     import version_switch
     from capture_inbox import Inbox
     base = tmp_path / 'odd #?% dir'
-    monkeypatch.setenv('HMK_AGENT_MEMORY_BASE', str(base / 'canon'))
-    monkeypatch.setenv('HMK_DB_PATH', str(base / 'canon' / 'library #1?%.db'))
+    monkeypatch.setenv('DMK_AGENT_MEMORY_BASE', str(base / 'canon'))
+    monkeypatch.setenv('DMK_DB_PATH', str(base / 'canon' / 'library #1?%.db'))
     spec = importlib.util.spec_from_file_location('odd_memory', REPO / 'scripts' / 'memoryctl.py')
     memory = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(memory)
@@ -373,7 +407,7 @@ def test_a_running_writer_refuses_and_the_locks_cover_the_whole_switch(body, mon
     with open(inbox + '.worker.lock', 'a+b') as running:
         fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
         message = refused(b, NEW)
-    assert 'a writer is running' in message and 'systemctl --user stop hmk-memory-worker.service first' in message
+    assert 'a writer is running' in message and 'systemctl --user stop dmk-memory-worker.service first' in message
     check, point_link = dmk_release.switch_check, dmk_release._point
     seen = []
 

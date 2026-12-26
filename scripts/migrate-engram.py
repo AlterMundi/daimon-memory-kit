@@ -23,9 +23,9 @@ Shelf to engram_type mapping (heuristic taxonomy applied as a UPDATE pass):
 Verified standalone backup written to <db>.bak.preengram.<time_ns> before DDL.
 
 Env vars (cascade, first match wins):
-    HMK_DB_PATH                 # explicit path to library.db
+    DMK_DB_PATH                 # explicit path to library.db
     HERMES_DB_PATH              # legacy
-    HMK_AGENT_MEMORY_BASE       # if set, uses <base>/library.db
+    DMK_AGENT_MEMORY_BASE       # if set, uses <base>/library.db
     HERMES_AGENT_MEMORY_BASE    # legacy alias
     AGENT_MEMORY_BASE           # legacy alias
 """
@@ -40,19 +40,19 @@ from sqlite_snapshot import verified_snapshot
 
 
 def resolve_db_path() -> str:
-    direct = os.environ.get("HMK_DB_PATH") or os.environ.get("HERMES_DB_PATH")
+    direct = os.environ.get("DMK_DB_PATH") or os.environ.get("HERMES_DB_PATH")
     if direct:
         return direct
     base = (
-        os.environ.get("HMK_AGENT_MEMORY_BASE")
+        os.environ.get("DMK_AGENT_MEMORY_BASE")
         or os.environ.get("HERMES_AGENT_MEMORY_BASE")
         or os.environ.get("AGENT_MEMORY_BASE")
     )
     if base:
         return os.path.join(base, "library.db")
     print(
-        "ERROR: cannot resolve library.db path. Set HMK_DB_PATH or "
-        "HMK_AGENT_MEMORY_BASE.",
+        "ERROR: cannot resolve library.db path. Set DMK_DB_PATH or "
+        "DMK_AGENT_MEMORY_BASE.",
         file=sys.stderr,
     )
     sys.exit(2)

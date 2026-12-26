@@ -27,7 +27,7 @@ Codex's separate native memory store and learner remain disabled. This route is
 bounded lexical retrieval; existing manual hybrid retrieval and curation remain.
 
 Reuse the earlier [isolated deep-recall qualification](https://github.com/AlterMundi/daimon-memory-kit/blob/pre-refactor-2026-11-28/research/agent-memory-2026-10-06/pilots/2026-10-12-codex-deep-recall.md)
-and all stage evidence. See the [current continuation](codex-hmk-provider-plan.md)
+and all stage evidence. See the [current continuation](codex-provider-plan.md)
 and HMK #11: investigate a demonstrated everyday retrieval/capture gap next,
 without reopening valid comparisons or Telecodex's separate `/merge` work.
 
@@ -105,7 +105,7 @@ incorporation → rebuilt projection behavior with fictional sources. Stage 5's
 bounded exit is complete, with owning checks and merged deliveries. A complete
 external provider remains an optional route, with its full read/write/lifecycle
 parity requirements; it is not the architectural objective.
-See the [projection plan and provider contract](codex-hmk-provider-plan.md).
+See the [projection plan and provider contract](codex-provider-plan.md).
 No two independently maintained authorities for the same experience, automatic
 admission or live memory activation follows from this direction. Automatic use
 through the native context path belongs initially to an explicitly selected test
@@ -272,7 +272,7 @@ decide what deserves retention.
 | 2. Qualify durable organization and consolidation | Self-contained episodes, linked current accounts and evidence-supported understanding, using existing native records/links before adding schema | Three consolidation passes plus replay preserve every required meaning; corrections reconcile dependent accounts; old encounters remain discoverable; storage, model and recall costs are reported | [HMK #13](https://github.com/nicoechaniz/hermes-memory-kit/issues/13), [mechanism review](experience-consolidation-mechanisms.md) |
 | 3. Close portable preservation and Matrix boundaries | Qualify the existing Matrix archive producer with a preservation profile for HMK originals, accepted Matrix history and exact content, selected assets and native learned artifacts | Available history and verified bytes survive transport/restore; missing history/content is explicit; source identities and corrections are retained; Matrix/HMK target versions are actually qualified | [Matrix receiving #263](https://github.com/AlterMundi/daimon-matrix/issues/263), reusing [export PR #261](https://github.com/AlterMundi/daimon-matrix/pull/261), [portability review](lifelong-memory-portability-review.md#another-architecture-portable-being-history-and-harness-native-projections) |
 | 4. Qualify receiving continuity | Fresh authorized receiving contexts over the same fictional being, followed by a bounded receiving check on the existing deployment | Recall does not require the source session or original body's skills; the receiver can recognize its affairs and route work to an appropriately capable body; recovery and rollback work | [Matrix #263](https://github.com/AlterMundi/daimon-matrix/issues/263), [HMK #13](https://github.com/nicoechaniz/hermes-memory-kit/issues/13), [native integration #11](https://github.com/nicoechaniz/hermes-memory-kit/issues/11) |
-| 5. Qualify canonical memory and native projections | Resolve native integration seams, then implement a bounded Codex projection and new-learning return cycle; a complete provider is an optional implementation route | An actual fresh native receiver uses projected memory; new learning retains its origin; correction, replay, expiry, source-free reconstruction and rollback pass without two authorities or loss of canonical originals. Direct-provider parity is claimed only if independently completed | [HMK #11](https://github.com/nicoechaniz/hermes-memory-kit/issues/11), [projection plan and optional provider contract](codex-hmk-provider-plan.md); #12 remains lifecycle context, not a required hook implementation |
+| 5. Qualify canonical memory and native projections | Resolve native integration seams, then implement a bounded Codex projection and new-learning return cycle; a complete provider is an optional implementation route | An actual fresh native receiver uses projected memory; new learning retains its origin; correction, replay, expiry, source-free reconstruction and rollback pass without two authorities or loss of canonical originals. Direct-provider parity is claimed only if independently completed | [HMK #11](https://github.com/nicoechaniz/hermes-memory-kit/issues/11), [projection plan and optional provider contract](codex-provider-plan.md); #12 remains lifecycle context, not a required hook implementation |
 | 6. Roll out qualified integration | The smallest supported receiving configuration, shared guidance, observed receipts and a tested rollback | Published changes are adopted and verified in each selected body; quality/cost and remaining limitations are visible; no unsupported event coverage or automatic cross-being pooling is claimed | Owning implementation PRs linked from #11/#12/#13 and Matrix #263 |
 
 Stage 1 is complete with the scope and evidence recorded in the

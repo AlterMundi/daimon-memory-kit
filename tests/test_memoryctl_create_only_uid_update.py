@@ -24,8 +24,8 @@ MEMORYCTL = SCRIPTS / "memoryctl.py"
 
 
 def _load(monkeypatch, base: Path):
-    monkeypatch.setenv("HMK_AGENT_MEMORY_BASE", str(base))
-    monkeypatch.delenv("HMK_DB_PATH", raising=False)
+    monkeypatch.setenv("DMK_AGENT_MEMORY_BASE", str(base))
+    monkeypatch.delenv("DMK_DB_PATH", raising=False)
     name = "memoryctl_create_only_under_test"
     sys.modules.pop(name, None)
     spec = iu.spec_from_file_location(name, MEMORYCTL)
@@ -45,7 +45,7 @@ def mc(tmp_path, monkeypatch):
 
 
 def _env(mc):
-    return {**os.environ, "HMK_DB_PATH": str(mc.DB_PATH), "PYTHONPATH": str(SCRIPTS)}
+    return {**os.environ, "DMK_DB_PATH": str(mc.DB_PATH), "PYTHONPATH": str(SCRIPTS)}
 
 
 def _cli(mc, *argv):

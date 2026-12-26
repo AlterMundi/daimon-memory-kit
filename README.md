@@ -87,7 +87,7 @@ Portable archives, Matrix projections and harness projections remain supported.
 
 - [Integrated operation and receiving evidence](docs/integrated-memory-plan.md)
 - [Durable recall roadmap](docs/durable-recall-plan.md)
-- [Canonical memory and harness projection roadmap](docs/codex-hmk-provider-plan.md)
+- [Canonical memory and harness projection roadmap](docs/codex-provider-plan.md)
 - [Finite worker and recovery](docs/memory-worker.md)
 - [Capture and selection](docs/foreground-capture.md)
 - [Architecture](docs/architecture.md)
@@ -98,13 +98,11 @@ original studies and evidence.
 Evidence distinguishes implemented, qualified and deployed behavior. A successful
 export or matching record alone does not prove conversational continuity.
 
-## Compatibility
+## Names
 
-DMK is the current project name. Existing `hmk` commands, `HMK_*` environment
-variables, `hmk-memory` plugin IDs, `hmk_recall` calls and versioned `hmk.*` schemas
-remain supported. These identifiers still address the same memory, not a second
-system. Existing database paths and captured-source identities do not change.
-See [the naming and receiving update](docs/dmk-naming.md).
+From v4.0.0 DMK answers only to its own name: the `dmk` command, `DMK_*` variables, the `dmk-memory`
+plugin, `dmk_recall` and `dmk.*` schemas. An installation of v3 is converted once, at its update, and its
+memory stays where it is. See [names and the update from v3](docs/dmk-naming.md).
 
 ## Contributing
 

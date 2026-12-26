@@ -375,6 +375,18 @@ def _unit_path(name: str) -> str:
     return SYSTEMD[1] + "/unit/" + "".join(c if c.isascii() and c.isalnum() else f"_{ord(c):02x}" for c in name)
 
 
+def _pinned(root: Path, script: str) -> bool:
+    """Whether the path itself names an installed tag's own tree, with no link on the way from it."""
+    for runtime in {root.absolute() / "runtime", root.resolve() / "runtime"}:
+        try:
+            tag = Path(script).relative_to(runtime).parts[0]
+        except ValueError:
+            continue
+        if TAG_RE.fullmatch(tag):
+            return os.path.realpath(script) == str(runtime.resolve() / os.path.relpath(script, runtime))
+    return False
+
+
 def _worker_profile(root: Path, argv: list[str]) -> Path | str | None:
     """The profile of a `<root>/.../memory_runtime.py run` command; a reason when it cannot be
     resolved; None only when the command is provably not a worker of this install."""
@@ -386,6 +398,8 @@ def _worker_profile(root: Path, argv: list[str]) -> Path | str | None:
             return "its memory_runtime.py path is not an absolute path before the command runs"
         if not any(Path(p).is_relative_to(r) for p in (os.path.abspath(word), os.path.realpath(word)) for r in roots):
             continue  # a provably different install
+        if _pinned(root, word):
+            return None  # it runs that release whatever `current` names, so this switch never reaches it
         rest = argv[at + 1:]
         if "run" not in rest:
             return None
@@ -408,7 +422,8 @@ def _worker_profile(root: Path, argv: list[str]) -> Path | str | None:
 
 def worker_profiles(root: Path) -> dict[Path, str]:
     """The worker profiles configured for this install, each with the user service that runs it:
-    every service whose effective ExecStart runs this root's `memory_runtime.py run`. Refuses if
+    every service whose effective ExecStart runs this root's `memory_runtime.py run` through a
+    selection link. One pinned to a tag's own tree keeps its version, so it is not one. Refuses if
     the service manager cannot be asked, or a worker's script or profile cannot be resolved: only
     a proven absence counts as none."""
     if shutil.which(BUSCTL[0]) is None and shutil.which("systemctl") is None:

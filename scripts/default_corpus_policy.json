@@ -1,5 +1,5 @@
 {
-  "_comment": "Default HMK corpus policy — shipped with the kit. Override via HMK_CORPUS_POLICY env var.",
+  "_comment": "Default DMK corpus policy — shipped with the kit. Override via DMK_CORPUS_POLICY env var.",
   "version": 1,
   "source_classification": {
     "code": [".py", ".sh", ".bash", ".zsh", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".c", ".cc", ".cpp", ".h", ".hpp", ".cu", ".cuh"],

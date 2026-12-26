@@ -1,5 +1,8 @@
 # DMK rename status and Oliva reconciliation
 
+**Closed as a status page on 2026-12-26.** It is kept as dated evidence of the first rename. The names it calls
+deliberate were retired in v4.0.0: see [names, and the update from v3](dmk-naming.md).
+
 Read-only observation on 2026-12-03, with the status table updated after the
 2026-12-06 selection of `v3.10.0`. The Oliva sections below describe 2026-12-03;
 see "Oliva: 2026-12-14" for the current step.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare blind receiving packets and exchange responses without model dispatch.
 
-freeze replays already recorded question-derived plans through the selected HMK
+freeze replays already recorded question-derived plans through the selected DMK
 reader. receive sees only those frozen packets, never a corpus/rubric/database.
 Every model request requires a separately authorized external dispatcher. This
 module starts no Codex session, subagent, timer, hook or memory integration.
@@ -133,7 +133,7 @@ class FileExchange:
     def __call__(self,model,messages,trace):
         schema=narrative.response_schema(trace.phase,messages)
         effort = self.review_effort if trace.phase == 'narrative_review' else self.effort
-        request=dict(format='hmk-fictional-receiving-request/v1',model=model,phase=trace.phase,
+        request=dict(format='dmk-fictional-receiving-request/v1',model=model,phase=trace.phase,
             reasoning_effort=effort,messages=messages,response_schema=schema,
             external_dispatch_required=True,fresh_context=True,tools_allowed=False,
             native_memory_allowed=False)

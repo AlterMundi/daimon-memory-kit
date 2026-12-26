@@ -707,11 +707,11 @@ def pool_owner(profile):
 
     The pool is resolved once, here, to an absolute path, and that path is what
     the answer keeps: the binding is checked by the reader's own validation
-    (hmk_mcp.load_binding: an owner-local regular file whose pools have
+    (dmk_mcp.load_binding: an owner-local regular file whose pools have
     unique absolute databases), and the binding and registry are named by
     absolute paths. Nothing is resolved later against a working directory.
     """
-    from hmk_mcp import load_binding  # the reader's binding validation, imported only here
+    from dmk_mcp import load_binding  # the reader's binding validation, imported only here
     dmk = profile.get('routing', {}).get('dmk', {})
     if 'binding' not in dmk or 'labels' not in dmk:
         raise Unattributable('routing.dmk needs a binding and a labels registry')
@@ -2368,8 +2368,8 @@ def writer_command(dmk):
     return [sys.executable, '-B', path], None
 
 
-POOL_DB_VARS = ('HMK_DB_PATH', 'HERMES_DB_PATH')
-POOL_BASE_VARS = ('HMK_AGENT_MEMORY_BASE', 'AGENT_MEMORY_BASE', 'HMK_BASE_DIR', 'HERMES_AGENT_MEMORY_BASE')
+POOL_DB_VARS = ('DMK_DB_PATH', 'HERMES_DB_PATH')
+POOL_BASE_VARS = ('DMK_AGENT_MEMORY_BASE', 'AGENT_MEMORY_BASE', 'DMK_BASE_DIR', 'HERMES_AGENT_MEMORY_BASE')
 
 
 def pool_env(effect):
@@ -2378,7 +2378,7 @@ def pool_env(effect):
     names a pool (#142), every pool variable is set to that one pool and no inherited vault
     stays. The database was resolved to an absolute path at acceptance."""
     database = absolute_path(effect['database'], 'state answer pool.database')
-    env = {k: v for k, v in os.environ.items() if k != 'HMK_VAULT_DIR'}
+    env = {k: v for k, v in os.environ.items() if k != 'DMK_VAULT_DIR'}
     env.update({k: database for k in POOL_DB_VARS})
     env.update({k: os.path.dirname(database) for k in POOL_BASE_VARS})
     return env

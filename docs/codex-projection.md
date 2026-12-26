@@ -12,7 +12,7 @@ For example, a fictional selection:
 
 ```json
 {
-  "schema": "hmk.codex-projection.selection/v1",
+  "schema": "dmk.codex-projection.selection/v1",
   "being_ref": "fixture:being:Ilex",
   "body_ref": "fixture:body:voice",
   "records": [{
@@ -57,7 +57,7 @@ an active view and can be removed after inspecting the stopped operation.
 
 The view contains `memory_summary.md`, `MEMORY.md`, linked current-head originals
 under `rollout_summaries/`, inert full original sidecars, and a content-hashed
-`hmk-projection.json` manifest. Registry snippets are cropped navigation aids;
+`dmk-projection.json` manifest. Registry snippets are cropped navigation aids;
 linked originals are complete. DMK UUIDs are not presented as original Codex
 rollout identities. Historical revisions, links and canonical artifacts remain
 in the DMK database; this selected view is not their portable backup.
@@ -75,7 +75,7 @@ removed externally supplied rollout summaries and rewrote summary/registry files
 `verify` detects those changes; canonical DMK is unchanged. Do not use that setting
 alone to protect a projection. Stock ephemeral receivers skip that startup path;
 durable external-view use needs the separately qualified Codex startup-processing
-control described in the [integration plan](codex-hmk-provider-plan.md). Explicit
+control described in the [integration plan](codex-provider-plan.md). Explicit
 notes and reset remain distinct operations, not implied read-only behavior.
 
 Accepted Matrix projection records are refused by this generic projector: use

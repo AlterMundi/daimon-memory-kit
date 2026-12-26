@@ -19,7 +19,7 @@ def native(monkeypatch):
 
 
 def inputs(native, path, model="gpt-6.1-sol"):
-    request = dict(format='hmk-fictional-receiving-request/v1', model=model,
+    request = dict(format='dmk-fictional-receiving-request/v1', model=model,
         phase='narrative_review' if model == 'gpt-6.2-sol' else 'narrative_generation', reasoning_effort='low', fresh_context=True,
         tools_allowed=False, native_memory_allowed=False,
         messages=[dict(role='system', content='Fictional JSON only.'),
@@ -128,7 +128,7 @@ def test_unsupported_model_or_tool_capable_catalog_never_dispatches(native, tmp_
 
 def test_selected_context_requires_explicit_scope_and_keeps_isolation(native, tmp_path):
     _path, request, catalog = inputs(native, tmp_path)
-    request['format'] = 'hmk-selected-receiving-request/v1'
+    request['format'] = 'dmk-selected-receiving-request/v1'
     with pytest.raises(ValueError, match='explicit isolated'):
         native.command(request, catalog, tmp_path, tmp_path)
     request['source_scope'] = 'human-authorized-selected-context'
@@ -146,7 +146,7 @@ def test_selected_context_requires_explicit_scope_and_keeps_isolation(native, tm
     data = json.loads(receipt.read_text())
     assert data['source_scope'] == 'human-authorized-selected-context'
     assert not data['native_memory_allowed'] and not data['tools_allowed']
-    request['format'] = 'hmk-fictional-receiving-request/v1'
+    request['format'] = 'dmk-fictional-receiving-request/v1'
     with pytest.raises(ValueError, match='explicit isolated'):
         native.command(request, catalog, tmp_path, tmp_path)
 
@@ -171,7 +171,7 @@ def test_bounded_dispatch_persists_terminal_code_without_replaying(native, tmp_p
     import bounded_native_turn
 
     _, request, catalog = inputs(native, tmp_path, "gpt-6.2-sol")
-    request.update(format="hmk-fictional-bounded-memory-operation/v1",
+    request.update(format="dmk-fictional-bounded-memory-operation/v1",
                    phase="capture", output_token_limit=12000, fictional=True, source_scope="fictional")
     path = tmp_path / (native.exchange.pilot.digest(request) + ".json")
     native.exchange.pilot.save(path, request)

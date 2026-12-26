@@ -375,7 +375,7 @@ def enroll(profile, root):
     path = Path(transcript)
     if path.resolve() != path or not path.is_relative_to(source):
         raise ValueError('native source is outside its owner journal')
-    binding = dict(schema='hmk.codex-hook-binding/v2', subject=profile['being_ref'],
+    binding = dict(schema='dmk.codex-hook-binding/v2', subject=profile['being_ref'],
                    source_instance=profile['body_ref'], source_root=str(source),
                    allowed_cwds=[cwd], inbox=str(root/'capture.sqlite'),
                    max_source_bytes=32*1024*1024, selected_session_id=session,
@@ -831,7 +831,7 @@ def run(profile, root, *, worker_settings=None, retry=None):
         return dict(state='blocked', reason_code='observation_unreadable', alert_id=alert)
     if source['capture_complete'] and not (claude and claude['remaining']):
         alerts.resolve(operation)
-    status = dict(schema='hmk.worker-status/v1', state='complete', observed=True,
+    status = dict(schema='dmk.worker-status/v1', state='complete', observed=True,
                   owner='paired-sleep', updated_ns=time.time_ns(), phases={})
     # Reuse the owning DMK outbox and exact received-result reconciliation.
     from memory_runtime import run_sleep_triage

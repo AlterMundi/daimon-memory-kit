@@ -269,7 +269,7 @@ def main():
     parser.add_argument('--recover',action='store_true')
     parser.add_argument('--reason');parser.add_argument('--name');parser.add_argument('--destination',type=Path)
     args=parser.parse_args();v=json.loads(args.profile.read_text())
-    bound=os.environ.get('HMK_DB_PATH')
+    bound=os.environ.get('DMK_DB_PATH')
     if bound and Path(bound).resolve()!=Path(v['database']).resolve():
         raise ValueError('receiving database binding differs')
     pool=Baselines(v['database'],v['snapshots'])

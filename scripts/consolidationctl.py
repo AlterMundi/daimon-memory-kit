@@ -70,7 +70,7 @@ def reconciliation_plan(memory=mc, *, limit=32):
                 if reason:
                     item['blockers'].append(dict(record_uid=uid,reason=reason,status=status))
             (blocked if item['blockers'] else ready).append(item)
-    return dict(schema='hmk.reconciliation-plan/v1',state='pending' if ready or blocked else 'idle',
+    return dict(schema='dmk.reconciliation-plan/v1',state='pending' if ready or blocked else 'idle',
                 ready=ready[:limit],blocked=blocked[:limit],
                 ready_count=len(ready),blocked_count=len(blocked),
                 interpretation='Version currency only; full-source semantic assessment is required before writing.')
@@ -100,7 +100,7 @@ def preview(chapter_ids, memory=mc, *, profile='episodes'):
             raise ValueError('reconcile derived support before using it for consolidation')
         supports.append(dict(snapshot(row), source_kind=row['source_kind'])
                         if profile == 'native' else snapshot(row))
-    return {'schema': 'hmk-dream-preview/v2' if profile == 'native' else 'hmk-dream-preview/v1', 'supports': supports,
+    return {'schema': 'dmk-dream-preview/v2' if profile == 'native' else 'dmk-dream-preview/v1', 'supports': supports,
             'fingerprint': digest(supports), 'input_count': len(supports),
             'independence': 'Input count does not establish independent corroboration.'}
 
@@ -112,7 +112,7 @@ def apply(manifest, decision, *, stream_id, sequence, event_id, selection_versio
     The selecting body must inspect all supplied inputs, preserve uncertainty
     and evaluate the output against the capture/recall pilot contract.
     """
-    if (not isinstance(manifest, dict) or manifest.get('schema') not in {'hmk-dream-preview/v1', 'hmk-dream-preview/v2'}
+    if (not isinstance(manifest, dict) or manifest.get('schema') not in {'dmk-dream-preview/v1', 'dmk-dream-preview/v2'}
             or not isinstance(manifest.get('supports'), list) or not manifest['supports']
             or manifest.get('fingerprint') != digest(manifest['supports'])):
         raise ValueError('invalid evidence manifest')
@@ -128,7 +128,7 @@ def apply(manifest, decision, *, stream_id, sequence, event_id, selection_versio
     if len(set(keys)) != len(keys):
         raise ValueError('consolidation record keys must be distinct')
     if supports_by_record is None:
-        if manifest['schema'] == 'hmk-dream-preview/v2':
+        if manifest['schema'] == 'dmk-dream-preview/v2':
             raise ValueError('native consolidation needs explicit supports for every record')
         supports_by_record = {key: ids for key in keys}
     if not isinstance(supports_by_record, dict) or set(supports_by_record) != set(keys):
@@ -146,7 +146,7 @@ def apply(manifest, decision, *, stream_id, sequence, event_id, selection_versio
         if record.get('operation') == 'add' and record.get('shelf') not in {'library','plans','mc-social','mc-skills','mc-places'}:
             raise ValueError('generic dream proposals target knowledge/procedure shelves')
         selected = supports_by_record[record['key']]
-        if (manifest['schema'] == 'hmk-dream-preview/v2' and
+        if (manifest['schema'] == 'dmk-dream-preview/v2' and
                 record.get('operation') == 'update' and record.get('chapter_id') in selected):
             raise ValueError('a derived account cannot support its own update')
         metadata = dict(record.get('metadata') or {})
@@ -155,7 +155,7 @@ def apply(manifest, decision, *, stream_id, sequence, event_id, selection_versio
         metadata.setdefault('mode', 'inferred')
         metadata['evidence'] = [f"mem:{entry['record_uid']}@{entry['revision']}" for entry in supports if entry['id'] in selected]
         records.append(dict(record, metadata=metadata, engram_type=record.get('engram_type','semantic')))
-    if manifest['schema'] == 'hmk-dream-preview/v2':
+    if manifest['schema'] == 'dmk-dream-preview/v2':
         referenced = {cid for selected in supports_by_record.values() for cid in selected}
         if any(record.get('operation') == 'update' and record.get('chapter_id') in referenced
                for record in records):
@@ -175,7 +175,7 @@ def apply(manifest, decision, *, stream_id, sequence, event_id, selection_versio
     def validate(con):
         for entry in supports:
             row = con.execute('SELECT c.*,b.source_kind FROM chapters c JOIN books b ON b.id=c.book_id WHERE c.id=?', (entry['id'],)).fetchone()
-            native = manifest['schema'] == 'hmk-dream-preview/v2'
+            native = manifest['schema'] == 'dmk-dream-preview/v2'
             current = (dict(snapshot(row), source_kind=row['source_kind']) if native else snapshot(row)) if row else None
             if (not row or current != entry or
                     (not native and row['engram_type'] != 'episodic') or

@@ -20,7 +20,7 @@ def probe(monkeypatch):
 
 
 def request(probe, root, **changes):
-    value = dict(format='hmk-fictional-receiving-request/v1', model='deepseek-flash',
+    value = dict(format='dmk-fictional-receiving-request/v1', model='deepseek-flash',
         phase='narrative_generation', reasoning_effort='low', fresh_context=True,
         tools_allowed=False, native_memory_allowed=False,
         messages=[dict(role='system', content='Fictional JSON output.'),

@@ -13,7 +13,7 @@ capture are outside this delivery.
 
 ## Entry and ownership
 
-The one entry is a client-hosted `hmk_recall` dynamic tool, advertised through an
+The one entry is a client-hosted `dmk_recall` dynamic tool, advertised through an
 optional `deep_recall` member of the existing projection selection. The native
 summary still contains navigation, not a cropped factual answer. The host binds
 the database, selected record UIDs/revisions, applicability and output budget.
@@ -23,7 +23,7 @@ The canon is not mounted inside the receiving process.
 Codex's experimental [dynamic-tool contract](https://learn.chatgpt.com/docs/app-server#dynamic-tool-calls-experimental)
 uses `dynamicTools` on `thread/start` and `item/tool/call` requests answered by the
 client. The inspected source and qualified build are the existing
-`0.160.0-hmk.1` fork; this is not a claim about every Codex release or the ordinary
+`0.160.0` fork that carries it; this is not a claim about every Codex release or the ordinary
 interactive CLI. Resumption retains the native tool declaration; the client must
 rebind the same host service and verify freshness before every turn.
 
@@ -35,7 +35,7 @@ With `scripts/` on the Python import path:
 import codex_projection as projection
 from deep_recall import Reader, route_descriptor, tool_spec
 
-# Both selections are explicit, authorized hmk.codex-projection.selection/v1
+# Both selections are explicit, authorized dmk.codex-projection.selection/v1
 # documents.
 # The view can contain fewer records than the deeper selected corpus.
 reader = Reader(database, deep_selection, max_bytes=12000)

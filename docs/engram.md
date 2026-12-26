@@ -47,7 +47,7 @@ manually after the fact.
 ## Running the migration
 
 ```bash
-HMK_DB_PATH=/path/to/library.db \
+DMK_DB_PATH=/path/to/library.db \
   python3 scripts/migrate-engram.py
 ```
 
@@ -123,16 +123,16 @@ Each new chapter is tagged `engram-backfill`, `<fact_type>`, and
 `src-chapter-<source_id>` so you can audit or undo a run with a single
 SQL `DELETE WHERE tags_json LIKE '%engram-backfill%'`.
 
-The default prompt is generic; set `HMK_AGENT_NAME` and `HMK_DOMAIN_DESC`
+The default prompt is generic; set `DMK_AGENT_NAME` and `DMK_DOMAIN_DESC`
 to specialize it, or pass `--prompt-file` for a fully custom template.
 
 Recommended first run:
 
 ```bash
-HMK_DB_PATH=/path/to/library.db \
-HMK_HERMES_HOME=/path/to/hermes-home \
-HMK_AGENT_NAME=onaiclaw \
-HMK_DOMAIN_DESC="plays Minecraft alongside human commanders" \
+DMK_DB_PATH=/path/to/library.db \
+DMK_HERMES_HOME=/path/to/hermes-home \
+DMK_AGENT_NAME=onaiclaw \
+DMK_DOMAIN_DESC="plays Minecraft alongside human commanders" \
   python3 scripts/backfill-semantic.py --limit 5 --dry-run
 ```
 
