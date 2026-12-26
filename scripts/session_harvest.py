@@ -106,6 +106,18 @@ End with one block, exactly:
 <harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","title":"optional, for dmk: a short title saying what this memory is about, in the language of the text","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
 QUESTIONNAIRE = QUESTIONNAIRE.replace('{scope}', dmk_scope.SCOPE)  # the one scope text, never a copy
 
+EARLIER = ('\n{count} turn(s) of that time, the last one of {until}, were lived in an earlier session of this same conversation, '
+           'which this one may not hold. They count as what happened here: read them with your `history` tool, when you '
+           'have it, before you answer.')
+
+
+def question(being, asked):
+    """The text of one question, from its plan or its pending record."""
+    text, earlier = QUESTIONNAIRE.format(being=being, since=asked['since']), asked.get('earlier')
+    head, nothing, rest = text.partition('session still holds it (a history it was handed): leave it out.')
+    return head + nothing + (EARLIER.format(**earlier) if earlier else '') + rest
+
+
 SECRET_PATTERNS = [
     re.compile(p) for p in (
         r'-----BEGIN [A-Z ]*PRIVATE KEY-----',
@@ -480,8 +492,9 @@ def core_entry_sessions(cfg, spec, name, notes):
 
 
 def core_conversation_of(key):
-    """'core:<entry>:<chat:thread>~<n>' carries its conversation key."""
-    match = re.fullmatch(r'core:[A-Za-z0-9_.-]+:(.+)~\d+', str(key))
+    """'core:<entry>:<chat:thread>~<session>' carries its conversation key. The core numbers a session
+    (`~2`); one that came from another engine is `~seeded-<n>` or `~archived-<n>`."""
+    match = re.fullmatch(r'core:[A-Za-z0-9_.-]+:(.+)~(?:[a-z]+-)?\d+', str(key))
     return match.group(1) if match else None
 
 
@@ -1007,11 +1020,15 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
         first = 'through_turn' not in cursor
         since = cursor.get('through_at') or first_since(session, cursors, lookback)
         through_turn, through_at = delta[-1]
+        # What an ended session of it lived and nobody asked: only this one is left to answer.
+        past = sorted(at for s in sessions if first and s['conversation'] == session['conversation'] and s is not session
+                      for _, at in s['turns'] if parse_time(since) < parse_time(at) <= parse_time(through_at))
         candidates.append(dict(
             record, destination=session['destination'], busy_now=session['busy'], new_turns=len(delta),
             harness=recorded_harness(session, delta),
             since_turn=since_turn, since=since, through_turn=through_turn, through_at=through_at,
             **(dict(first=True) if first else {}),
+            **(dict(earlier=dict(count=len(past), until=past[-1])) if past else {}),
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
     # The one order: the Topic whose oldest unasked turn has waited longest, in whole days, which is the
@@ -1028,7 +1045,7 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
                             reason='over the per-night session budget; next night'))
     blocked = quota['state'] == 'insufficient'
     for item in selected:
-        item['text'] = QUESTIONNAIRE.format(being=profile['being'], since=item['since'])
+        item['text'] = question(profile['being'], item)
     result = dict(schema=PLAN_SCHEMA, being=profile['being'], mode=profile['mode'],
                   planned_at=now.isoformat(), quota=quota,
                   requests=[] if blocked else selected,
@@ -1054,6 +1071,7 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
                                             through_turn=item['through_turn'],
                                             through_at=item['through_at'], planned_at=now.isoformat(),
                                             **(dict(first=True) if item.get('first') else {}),
+                                            **(dict(earlier=item['earlier']) if item.get('earlier') else {}),
                                             **(dict(wake=wake, wakes=[wake]) if wake else {}))
         checkpoint(cursor_path, state)
     return result
@@ -1617,7 +1635,7 @@ def ingress_item(profile, request, *, now=None):
     dedup = harvest_dedup(request)
     return dict(request_id=request, entry=name, session_id=key, conversation=pending['destination'], dedup=dedup,
                 payload=dict(module=HARVEST_MODULE, dedup=dedup,
-                             text=QUESTIONNAIRE.format(being=profile['being'], since=pending['since'])))
+                             text=question(profile['being'], pending)))
 
 
 # The phases in which the core never sends an original to a turn again by itself (daimon-core
