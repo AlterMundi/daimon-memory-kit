@@ -150,7 +150,7 @@ derived from the saved requests and answers. There is one incident for each:
   for the owner;
 - an answer file that cannot be read. It is left as it is, and the sleep and
   `consolidate` go on with the others;
-- a [recovery](#recovery-what-was-lived-before) that stopped for the same reason in two sleeps running, or
+- a [recovery](#recovery-what-was-lived-before) that stopped in two sleeps running, or
   whose state cannot be read.
 
 They are written to the capture worker's own outbox, the one the alerts observer
@@ -334,8 +334,9 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    return are checked before each part. Only an answer about a part counts against it, and two that are
    not usable leave it out. Anything else (a limit of the account, the provider, the time, the catalog, the
    login, a sleep that was cut) ends the lane for that night: the part keeps its text and its count and goes
-   to the end of the line, and the report says why. The same reason in two sleeps running opens one
-   `recovery` alert, which closes when a sleep is not stopped.
+   to the end of the line, and the report says why and names the part. A lane that stopped in two sleeps
+   running, for whatever reasons, opens one `recovery` alert that names them and the parts, and closes
+   when a sleep is not stopped.
    What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is never read. A Topic that is
    not asked any more gives its other parts to the sleep, once no question about them waits; whoever
    answers first, a part has one answer.
@@ -343,9 +344,10 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    as any other. The accepted answer is the mark that its part was read, and only then its file is
    deleted. A possible duplicate is held, as in every first answer.
 5. **What was left out can come back**: `harvest_recovery.py again <name> --config <sueno.json>`, with the name
-   that the report gives between `[ ]`, or the key of a conversation for all its parts. A part that is left out
-   keeps its text for that; if somebody deleted it, it is made again from the stores.
-   `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` is the contrary. Neither runs while a sleep does.
+   that the report gives between `[ ]`, or the key of a conversation for all its parts. The text of a
+   part that is left out, or of a conversation in `not_harvested`, is deleted once the stores give the very same
+   one again, and `again` makes it anew. If they do not, it is kept and the report says so.
+   `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` leaves one part out, and no other. Neither runs while a sleep does.
 
 The record keeps apart who lived it and who read it: `lived-in`, `lived-by` (or `not known`)
 and `read-by` in its evidence, and the same in its text. `source_instance` is the body that read and

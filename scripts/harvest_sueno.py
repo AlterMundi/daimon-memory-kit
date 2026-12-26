@@ -363,8 +363,7 @@ def askable_parts(cfg, profile, carried, wake, log):
     """The parts of the recovery that a Topic can be asked now (`askable`). What goes wrong with them is said, and
     the night asks its other questions."""
     try:
-        state = recovery(cfg).load(profile) if recovery(cfg) else None
-        return recovery(cfg).askable(profile, state, carried, wake['id']) if state else ([], [])
+        return recovery(cfg).askable(cfg, profile, carried, wake['id']) if recovery(cfg) else ([], [])
     except Exception as error:  # noqa: BLE001
         log.append(f'recovery: its parts could not be read ({type(error).__name__}: {error})')
         return [], []
