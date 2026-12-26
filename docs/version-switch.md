@@ -28,6 +28,9 @@ hooks) are not excluded: stopping them is the operator's step before select (ins
 step 1). The check does not promise to detect their changes. Nor do the locks stop a worker
 already launched between its own start check and its run.
 
+A worker whose command names an installed tag's own tree (`runtime/v3.24.0/…`), and not `current`,
+keeps its version: the switch does not reach it, so select does not check it or take its locks.
+
 **It changes no database content, job or cursor, and only a proven absence counts as nothing.**
 Database and inbox are opened by URI built from the path, so `#`, `?`, `%` and spaces stay part
 of the name, as ordinary read-only connections (`mode=ro`, `query_only`), with both streams read

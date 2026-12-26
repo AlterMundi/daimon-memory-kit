@@ -12,6 +12,7 @@
   being verified, with the same records and texts. daimon-matrix has to speak v2 to write new ones.
 - A capture store of v3 is not continued: v4 starts its own. What was learned stays in the library.
 - Alerts have new incident identifiers. Resolve the open ones before updating.
+- `select` leaves alone a worker pinned to a tag's own tree, so a v3 worker can go on with v3 while the rest is on v4.
 - `tests/test_retired_name.py` fails if the name comes back.
 
 ## [3.24.0] — 2026-12-24

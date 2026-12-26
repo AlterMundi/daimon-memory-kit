@@ -239,6 +239,26 @@ def test_discovery_reads_the_effective_command_and_refuses_what_it_cannot_resolv
         dmk_release.worker_profiles(root)
 
 
+def test_a_worker_pinned_to_a_tag_is_not_switched_and_a_link_is_not_a_pin(systemd_units, tmp_path):
+    root = tmp_path / 'dmk'
+    runtime = root / 'runtime'
+    for tag in ('v3.24.0', 'v4.0.0'):
+        (runtime / tag / 'scripts').mkdir(parents=True)
+        (runtime / tag / 'scripts/memory_runtime.py').write_text('')
+    (runtime / 'current').symlink_to('v4.0.0')
+    (runtime / 'v9.9.9').symlink_to('v4.0.0')  # named like a tag, and a link
+    profile = tmp_path / 'worker.json'
+    profile.write_text('{}')
+
+    def found(where):
+        script = str(runtime / where / 'scripts/memory_runtime.py')
+        systemd_units({'w.service': [['/usr/bin/python3', script, 'run', '--profile', str(profile)]]})
+        return dmk_release.worker_profiles(root)
+    assert found('v3.24.0') == {}
+    for where in ('current', 'v9.9.9', 'v3.24.0/../current'):
+        assert found(where) == {profile: 'w.service'}, where
+
+
 @pytest.mark.parametrize('case,reason', [
     ('null job', '1 capture item(s) unknown, of unknown origin'),
     ('job beyond the cursor', 'unexplained capture work beyond the next sequence'),
