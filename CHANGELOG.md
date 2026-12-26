@@ -8,9 +8,12 @@
 - Recovery, off without its `recovery` block in `sueno.json`: what a being lived before its Topics were asked is
   read once, from what the person and the daimon wrote to each other. `harvest_recovery.py export` makes the
   parts, read-only. A Topic that is asked today answers for itself, in an ordinary place; the sleep reads the
-  others, at most three parts each night, apart from its questions, and stops at the first refusal of the account.
+  others, at most three parts each night, apart from its questions, and stops at the first refusal. Only an answer
+  about a part counts against it; the same reason stopping two sleeps running is one alert. Nothing's text is
+  deleted before it was read, and what was left out is put back with `harvest_recovery.py again`.
   Accepting, comparing, writing and telling are the same as ever. Each record says who lived it, who read and
-  wrote it, and who said it when it was not the person.
+  wrote it, and who said it when it was not the person. `not_harvested` in `sueno.json` names what is not to be read.
+- `consolidate --apply --drop` also gives up an item that can never be applied, not only a possible duplicate.
 
 ## [3.24.0] — 2026-12-24
 

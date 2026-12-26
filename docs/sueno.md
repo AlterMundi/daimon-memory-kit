@@ -149,13 +149,15 @@ derived from the saved requests and answers. There is one incident for each:
 - an accepted answer with items that are not applied, including the ones held
   for the owner;
 - an answer file that cannot be read. It is left as it is, and the sleep and
-  `consolidate` go on with the others.
+  `consolidate` go on with the others;
+- a [recovery](#recovery-what-was-lived-before) that stopped for the same reason in two sleeps running, or
+  whose state cannot be read.
 
 They are written to the capture worker's own outbox, the one the alerts observer
 already reads: `alerts_worker_profile` names the worker's profile. An incident
 closes when its reason ends, at the next of those runs. A closed incident is never
 reopened; a reason that returns opens a new one. An incident carries the request
-ID, dates, counts and a reason from a closed list, never a title or any text of
+ID, dates, counts and a fixed reason code, never a title or any text of
 an answer. Without the key, or if the outbox cannot be written, the night report
 says so and the sleep goes on.
 
@@ -309,37 +311,53 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
              "leave_out": {"<chat>:<thread>": "why"}, "first_question": {"<chat>:<thread>": "when"}}
 ```
 
-1. **Export**, by hand and once: `harvest_recovery.py export --config <sueno.json>` says the
+1. **Export**, by hand: `harvest_recovery.py export --config <sueno.json>` says the
    counts, and `--apply` writes. It reads the Gateway store and, for a Topic that is asked today, its
    own core until its first question, both read-only. It takes only what the person and
    the daimon wrote to each other: no tools, commands, notices or messages between
    Topics. An answer is found by the store's own link from the message to it. Secret-like
    values are withheld. Each part has at most 120 000 characters and is a 0600 file in
    `<state_dir>/recovery/parts`; `recovery.json`, beside it, has no text. An old question that
-   kept no start stops the export, until `first_question` says where it began.
+   kept no start stops the export, until `first_question` says where it began. Made again, it adds what
+   no part has yet: what was written since, and what a Topic lived in its core when the first export
+   could not read it, which the report of each night names until then.
 2. **A Topic that is asked today answers for itself.** It gets an ordinary request that
    names the file, in one of the ordinary places: one, when the sleep has two or more, and those
-   that nobody else needs. Its own cursor does not move. After two questions with no usable answer the
-   part is left out.
+   that nobody else needs. A Topic with several parts is asked by turns about a part and about what
+   it lives now. Its own cursor does not move. "Nothing new" counts as an answer only with the code
+   of the file's last line. After two answers that are not usable the part is left out; a question that was
+   refused, or that nobody answered, counts nothing.
 3. **The sleep reads the others**, at most three parts each night, after its questions are
    on their way. It uses the isolated native turn that DMK already has for the capture worker
    (`codex_memory_provider`), with the program, catalog and credential of `review` in
    `alerts_worker_profile`: no tools, no kept session, no Topic, no goal. STOP and the person's
-   return are checked before each part. The first refusal of the account or the provider ends
-   the lane for that night, and nothing counts against its part. A part that fails twice by itself
-   is left out.
+   return are checked before each part. Only an answer about a part counts against it, and two that are
+   not usable leave it out. Anything else (a limit of the account, the provider, the time, the catalog, the
+   login, a sleep that was cut) ends the lane for that night: the part keeps its text and its count and goes
+   to the end of the line, and the report says why. The same reason in two sleeps running opens one
+   `recovery` alert, which closes when a sleep is not stopped.
+   What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is never read. A Topic that is
+   not asked any more gives its other parts to the sleep, once no question about them waits; whoever
+   answers first, a part has one answer.
 4. **Then there is one path.** The answer is accepted, compared with the memory, written and told
-   as any other. The accepted answer is the mark that its part was read, and its file is deleted
-   then. A possible duplicate is held, as in every first answer.
+   as any other. The accepted answer is the mark that its part was read, and only then its file is
+   deleted. A possible duplicate is held, as in every first answer.
+5. **What was left out can come back**: `harvest_recovery.py again <name> --config <sueno.json>`, with the name
+   that the report gives between `[ ]`, or the key of a conversation for all its parts. A part that is left out
+   keeps its text for that; if somebody deleted it, it is made again from the stores.
+   `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` is the contrary. Neither runs while a sleep does.
 
 The record keeps apart who lived it and who read it: `lived-in`, `lived-by` (or `not known`)
 and `read-by` in its evidence, and the same in its text. `source_instance` is the body that read and
-wrote. What somebody other than the person said has `said_by`.
+wrote. What somebody other than the person said has `said_by`. Project notes, proposals and experiment
+logs say the same, with the days when it was lived.
 
-A Topic that wakes later is asked from its first turn in the core, so never about what was recovered;
-and a conversation is exported only once. The report of each night says how many parts are read, how
-many are left and what was written, and at the end `recovery ended`, once, with everything that was
-left out and why.
+A Topic that wakes later is asked from its first turn in the core, so never about what was recovered. The
+report of each night says how many parts are read, how many are left and what was written, and at the
+end `recovery ended`, with everything that was left out and why, what was written after the export, and
+the items that are still not written. One that can never be applied does not hold the end:
+`session_harvest.py consolidate --apply --drop <request>#<item>` gives it up. The end is said once, and again if a
+later export or `again` brings more.
 
 To stop it, take the block out of `sueno.json`: the marks and the parts stay. To give it up,
 delete `<state_dir>/recovery` too.

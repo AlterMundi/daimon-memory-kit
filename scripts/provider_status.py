@@ -102,7 +102,8 @@ def stopped_notice(stopped):
 HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': ('selection', 'timeout'),
                     'unapplied': ('consolidation', 'response_incomplete'),
                     'edge': ('selection', 'dispatch_unresolved'),
-                    'damaged': ('consolidation', 'response_incomplete')}
+                    'damaged': ('consolidation', 'response_incomplete'),
+                    'recovery': ('selection', 'provider_error')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -124,7 +125,8 @@ def harvest_notice(harvest):
         cause = harvest.get('cause')
         if (state not in HARVEST_PROBLEMS or not SAFE_REQUEST.fullmatch(request or '')
                 or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
-                or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)):
+                or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)
+                or (state == 'recovery') != bool(SAFE_TYPE.fullmatch(harvest.get('reason') or ''))):
             return None
     except (KeyError, TypeError):
         return None
@@ -133,6 +135,13 @@ def harvest_notice(harvest):
                 'The night report names each item and why. If sueno.json sets consolidate_in_sleep, each sleep '
                 'tries again. To write or decide by hand: session_harvest.py consolidate, then with --apply '
                 '--sueno-config.')
+    if state == 'recovery':
+        return (f'The recovery of what was lived before is stopped: {harvest["reason"]}, in {count} sleep(s) running, since '
+                f'{since}.',
+                'Nothing is lost: each part keeps its text, and each sleep tries again. A limit of the account ends with its '
+                'quota. Otherwise look at the reader (`review` in the worker profile: program, catalog, credential) or, for '
+                'state_unreadable, at recovery/recovery.json in the harvest state. If one part alone is always refused, '
+                'harvest_recovery.py leave-out gives it up. It closes by itself when a sleep is not stopped.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):

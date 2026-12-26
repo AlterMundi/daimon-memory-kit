@@ -1083,12 +1083,14 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
                 count=10 ** 6, cause='held')
     for state in HARVEST_PROBLEMS:
         for cause in HARVEST_CAUSES if state in ('waiting', 'expired') else [None]:
-            summary, action = harvest_notice(dict(good, state=state, cause=cause, until='2026-12-27T00:00:00Z'))
+            summary, action = harvest_notice(dict(good, state=state, cause=cause, until='2026-12-27T00:00:00Z',
+                                                  **(dict(reason='R' * 40) if state == 'recovery' else {})))
             assert len(summary) <= 280 and len(action) <= 500, (state, cause, len(summary))
     assert {code for _, code in HARVEST_PROBLEMS.values()} <= ALERTS_PROBLEM_CODES
     for bad in (dict(state='other'), dict(request='a title'), dict(since='yesterday'), dict(count='3'),
                 dict(cause='any text'), dict(request=None), dict(state='edge', cause=None),
-                dict(state='edge', cause=None, until='a title')):
+                dict(state='edge', cause=None, until='a title'), dict(state='recovery', cause=None),
+                dict(state='recovery', cause=None, reason='a title')):
         assert harvest_notice(dict(good, **bad)) is None
 
 
