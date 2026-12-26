@@ -6,7 +6,8 @@
   lists --drop FILE...       remove HMK_*, and the old recall tool, when nothing reads them any more.
   bindings FILE...           the memory binding's schema. Do it in the same act that selects v4.
   projections --database DB --preimage FILE
-                             give Daimon projections their v2 identifiers.
+                             give Daimon projections their v2 identifiers, in the same act too.
+  projections --undo ...     put back the identifiers that the pre-image kept.
   restore FILE...            put back the copy that `lists` or `bindings` kept (FILE.before-dmk*).
 
 Nothing is changed without --apply. The capture store is not converted: its binding is part of the
@@ -32,6 +33,7 @@ OLD, NEW = 'HMK_', 'DMK_'
 BINDING = ('hmk.deep-recall.binding/v1', 'dmk.deep-recall.binding/v1')
 TOOL = ('hmk_recall', 'dmk_recall')
 ASSIGNMENT = re.compile(r'^(\s*(?:export\s+)?)HMK_([A-Z0-9_]+=.*)$', re.S)
+ANY_ASSIGNMENT = re.compile(r'\b(HMK|DMK)_([A-Z0-9_]+)\s*=')
 OLD_NAMESPACE = 'hmk:daimon-namespace:v1:'
 SUFFIX = '.before-dmk'
 
@@ -86,9 +88,15 @@ def document(text, change):
     try:
         value = json.loads(text)
     except ValueError:
-        return '\n'.join(change(text.split('\n')))
-    changed = change(value)
-    return text if changed == value else json.dumps(changed, indent=2, ensure_ascii=False) + '\n'
+        out = '\n'.join(change(text.split('\n')))
+    else:
+        changed = change(value)
+        out = text if changed == value else json.dumps(changed, indent=2, ensure_ascii=False) + '\n'
+    # A form that `change` does not know (TOML, `Environment=` of a unit, a line of shell) is said, not passed over.
+    names = {prefix: {name for found, name in ANY_ASSIGNMENT.findall(out) if found == prefix} for prefix in ('HMK', 'DMK')}
+    if left := names['HMK'] - (names['DMK'] if change is added else set()):
+        raise ValueError(f"not converted: {', '.join(sorted(OLD + name for name in left))}; change this file by hand")
+    return out
 
 
 def binding(text):
@@ -129,7 +137,10 @@ def convert(paths, change, *, suffix, apply):
     for name in paths:
         path, info = private(name)
         before = path.read_bytes()
-        after = change(before.decode()).encode()
+        try:
+            after = change(before.decode()).encode()
+        except ValueError as error:
+            raise ValueError(f'{path}: {error}') from error
         work.append((path, info, before, after))
     if apply:
         for path, info, before, after in work:
@@ -218,6 +229,58 @@ def projections(database, preimage, *, apply):
         con.close()
 
 
+def projections_back(database, preimage, *, apply):
+    """The identifiers of before, for the way back to v3. Only over the rows that the conversion left: if
+    v4 projected in between, nothing is changed. v3 recalls v2 rows either way; it cannot verify or renew them."""
+    import daimon_projection as projection
+    path = Path(database).resolve(strict=True)
+    kept = json.loads(private(preimage)[0].read_text())
+    if kept['database'] != str(path):
+        raise ValueError('this pre-image is of another database')
+    con = sqlite3.connect(path.as_uri() + ('?mode=rw' if apply else '?mode=ro'), uri=True, timeout=30,
+                          isolation_level=None)
+    con.row_factory = sqlite3.Row
+    ids = ('projection_id', 'namespace_id', 'current_manifest_hash')
+
+    def same(row, before):
+        return {k: v for k, v in dict(row).items() if k not in ids} == {k: v for k, v in before.items() if k not in ids}
+    try:
+        con.execute('BEGIN IMMEDIATE' if apply else 'BEGIN')
+        con.execute('PRAGMA defer_foreign_keys=ON')
+        count = 0
+        for item in kept['namespaces']:
+            old, rows = item['namespace'], item['projections']
+            renamed = projection.namespace_id({key: old[key] for key in (
+                'source_instance', 'subject_me_id', 'projector_id', 'projector_version')})
+            find = 'SELECT * FROM daimon_projection_namespaces WHERE namespace_id=?'
+            space, before = (con.execute(find, (name,)).fetchone() for name in (renamed, old['namespace_id']))
+            if before is not None and space is None:
+                continue  # it is already back
+            now = con.execute('SELECT * FROM daimon_projections WHERE namespace_id=? ORDER BY memory_id', (renamed,)).fetchall()
+            if (before is not None or space is None or not same(space, old) or len(now) != len(rows)
+                    or not all(same(a, b) for a, b in zip(now, rows))):
+                raise ValueError('a projection changed after the conversion; nothing was changed. v3 still recalls it')
+            count += 1
+            if not apply:
+                continue
+            for row, was in zip(now, rows):
+                con.execute('UPDATE daimon_projections SET projection_id=?, namespace_id=? WHERE projection_id=?',
+                            (was['projection_id'], old['namespace_id'], row['projection_id']))
+                con.execute("UPDATE books SET slug=? WHERE source_kind='daimon-projection' AND id="
+                            '(SELECT book_id FROM chapters WHERE id=?)',
+                            ('daimon-' + was['projection_id'].rsplit(':', 1)[-1].lower(), was['chapter_id']))
+            con.execute('UPDATE daimon_projection_namespaces SET namespace_id=?, current_manifest_hash=? WHERE namespace_id=?',
+                        (old['namespace_id'], old['current_manifest_hash'], renamed))
+        con.execute('COMMIT' if apply else 'ROLLBACK')
+        return dict(namespaces=count, applied=bool(apply and count))
+    except BaseException:
+        if con.in_transaction:
+            con.execute('ROLLBACK')
+        raise
+    finally:
+        con.close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -231,12 +294,13 @@ def main(argv=None):
     command = commands.add_parser('projections')
     command.add_argument('--database', required=True)
     command.add_argument('--preimage', required=True, help='new private file for the rows as they were')
+    command.add_argument('--undo', action='store_true', help='put them back from that file')
     command.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
     suffix = SUFFIX + ('-drop' if getattr(args, 'drop', False) else '')
     try:
         if args.command == 'projections':
-            result = projections(args.database, args.preimage, apply=args.apply)
+            result = (projections_back if args.undo else projections)(args.database, args.preimage, apply=args.apply)
         elif args.command == 'restore':
             result = restore(args.files, suffix=suffix, apply=args.apply)
         elif args.command == 'bindings':

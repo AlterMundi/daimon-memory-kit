@@ -23,14 +23,21 @@ v4 does not read `HMK_*` nor a v3 binding. It refuses, writes nothing and goes t
 releases can use the same `library.db` at the same time. Records travel between them in both directions
 (`tests/test_legacy_names.py`), so bodies and beings can update on different days.
 
-`legacy_convert.py` says what it would change, changes it with `--apply`, and keeps a copy of each file.
+`legacy_convert.py` says what it would change, changes it with `--apply`, and keeps a copy of each file. A file
+with the old variables in a form that it does not know, such as TOML or `Environment=` in a unit, is an error: change it by hand.
 
 1. **Any day before.** `legacy_convert.py lists --apply FILE...` adds `DMK_*` beside `HMK_*` in MCP lists,
    env files and wrappers. v3 ignores the added names. Each reader and writer has to start again
    once to have them. The program that starts them has to accept both binding schemas.
-2. **At rest, in one act.** `bindings --apply FILE...`, select v4, then
-   `projections --database DB --preimage NEW_FILE --apply`. To go back: select v3 and `restore --apply FILE...`.
-   v3 recalls the converted projections as before.
+   A binding can also be read by a program that runs a kit pinned to a version before v4. That reader does not accept
+   a converted binding: give it a copy of its own, or move it to the selected kit, before step 2.
+2. **At rest, in one act.** Select v4, `bindings --apply FILE...`, then for the database of each binding
+   `projections --database DB --preimage NEW_FILE --apply`. This is the only moment to convert the projections. Without it
+   v4 recalls them, but it cannot verify or renew them. Pin to its v3 directory whatever still runs the old capture: its worker, and
+   the kit that an alerts observer reads, because v4 computes other incident identifiers.
+   To go back: `projections --undo --database DB --preimage FILE --apply`, select v3 and `restore --apply FILE...`. The undo refuses if
+   v4 has projected since. That does not stop the way back: v3 recalls those projections, and cannot verify or renew them.
+   If step 4 was done, undo it first with `restore --drop --apply FILE...`.
 3. **The capture store is not converted.** Its binding is part of the identity of every stream it wrote. Let the v3
    worker finish what it has, then give v4 a new private state directory and inbox, with the units and
    profiles rendered by v4. Capture starts at its own activation baseline, and everything already learned stays in the library.

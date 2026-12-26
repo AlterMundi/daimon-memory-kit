@@ -282,6 +282,28 @@ print(json.dumps(p.ProjectionAPI("pool:x").verify(dict(schema=p.VERIFY_SCHEMA,
     assert json.loads((tmp_path / 'rows.json').read_text())['namespaces'][0]['projections'] == before['daimon_projections']
     # Nothing is left to do, and the pre-image is not written over.
     assert convert.main([*command, '--apply']) == 0 and rows(base) == after
+    # The way back, once and again, and forward again.
+    assert convert.main([*command, '--undo']) == 0 and rows(base) == after
+    assert convert.main([*command, '--undo', '--apply']) == 0 and rows(base) == before
+    assert convert.main([*command, '--undo', '--apply']) == 0 and rows(base) == before
+    again = [*command[:-1], str(tmp_path / 'again.json')]
+    assert convert.main([*again, '--apply']) == 0 and rows(base) == after
+    with sqlite3.connect(base / 'library.db') as con:  # v4 went on working with it
+        con.execute('UPDATE daimon_projections SET updated_at=updated_at || ?', ('x',))
+    con.close()
+    later = rows(base)
+    assert convert.main([*again, '--undo', '--apply']) == 2 and rows(base) == later
+
+
+@pytest.mark.parametrize('text', ['[env]\nHMK_DB_PATH = "/x"\n', '[Service]\nEnvironment=HMK_DB_PATH=/x\n',
+                                  'cd /x && HMK_DB_PATH=/x run\n', '{"args": ["-c", "HMK_DB_PATH=/x run; true"], "a": "env HMK_B=1"}'])
+@pytest.mark.parametrize('drop', [[], ['--drop']])
+def test_a_form_that_it_does_not_know_is_an_error(tmp_path, capsys, text, drop):
+    path = tmp_path / 'file'
+    path.write_text(text)
+    path.chmod(0o600)
+    assert convert.main(['lists', *drop, '--apply', str(path)]) == 2
+    assert 'HMK_' in capsys.readouterr().err and path.read_text() == text
 
 
 def test_a_projection_that_does_not_verify_stops_the_conversion(tmp_path, old):

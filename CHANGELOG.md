@@ -10,6 +10,7 @@
   use the same library at the same time and exchange records both ways.
 - Daimon projections have the `dmk` v2 domain and API 2.0.0. The rows of v1 are rebuilt in place, after
   being verified, with the same records and texts. daimon-matrix has to speak v2 to write new ones.
+  `legacy_convert.py projections --undo` puts the former identifiers back.
 - A capture store of v3 is not continued: v4 starts its own. What was learned stays in the library.
 - Alerts have new incident identifiers. Resolve the open ones before updating.
 - `select` leaves alone a worker pinned to a tag's own tree, so a v3 worker can go on with v3 while the rest is on v4.
