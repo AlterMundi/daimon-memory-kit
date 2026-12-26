@@ -480,8 +480,9 @@ def core_entry_sessions(cfg, spec, name, notes):
 
 
 def core_conversation_of(key):
-    """'core:<entry>:<chat:thread>~<n>' carries its conversation key."""
-    match = re.fullmatch(r'core:[A-Za-z0-9_.-]+:(.+)~\d+', str(key))
+    """'core:<entry>:<chat:thread>~<session>' carries its conversation key. The core numbers a session
+    (`~2`); one that came from another engine is `~seeded-<n>` or `~archived-<n>`."""
+    match = re.fullmatch(r'core:[A-Za-z0-9_.-]+:(.+)~(?:[a-z]+-)?\d+', str(key))
     return match.group(1) if match else None
 
 

@@ -427,6 +427,35 @@ def test_a_refused_question_whose_session_ended_never_silences_the_night(alone, 
     assert len(s.rows()) == 1
 
 
+def test_a_topic_that_came_from_another_engine_keeps_what_it_was_asked(alone):
+    """The core calls its session `~seeded-<n>`. Its answered turns were taken as never asked about: it waited
+    since its first one, ahead of every other Topic, and was asked the same again by its next session."""
+    s = alone
+    clear_turns(s.tmp, 'corecodex')
+    lived(s.tmp, 'corecodex', 3, 2)
+    store = core_store(s.profile)
+    with closing(sqlite3.connect(store)) as con:
+        con.execute("UPDATE docs SET id=replace(id, '100:2~1', '100:2~seeded-7'), "
+                    "body=replace(body, '100:2~1', '100:2~seeded-7')")
+        con.commit()
+    rid = s.by_topic(s.night())['100:2']
+    put_docs(store, harvest_original(rid), *answering_turn(f'o-{rid[:12]}', TWO, session='100:2~seeded-7'))
+    s.night()
+    assert len(s.rows()) == 2
+
+    def topic():
+        state = harvest.load_cursors(harvest.state_paths(s.profile)[1])
+        sessions = harvest.read_sessions(s.profile)[0]
+        return harvest.standing(s.profile, state, sessions, s.at)['100:2'], sessions, state
+    now = topic()[0]
+    assert now['unasked'] == [] and now['since'] is None and 'edge' not in s.told()
+    renew(s, 2, old='seeded-7')
+    now, sessions, state = topic()
+    fresh = next(x for x in sessions if x['core_session'] == '100:2~2')
+    covered = json.loads(s.file(rid).read_text())['through_at']
+    assert harvest.first_since(fresh, state['sessions'], now['start']) == covered
+
+
 @pytest.mark.parametrize('where', ['standing', 'line'])
 def test_the_fault_of_one_topic_is_named_and_the_others_are_told(alone, monkeypatch, where):
     s = alone

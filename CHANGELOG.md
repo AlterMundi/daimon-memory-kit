@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- A Topic that came from another engine keeps what it was asked. Its session is named `~seeded-<n>`, and the
+  harvest took that name for no conversation: once its answer was accepted, all its turns counted as never
+  asked about, it went ahead of the others in every sleep, and its next session was asked the same again.
+
 ## [3.24.0] — 2026-12-24
 
 - The sleep writes by itself what it collects, with `"consolidate_in_sleep": true` in `sueno.json`. It is
