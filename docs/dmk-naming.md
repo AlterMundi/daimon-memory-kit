@@ -1,43 +1,44 @@
-# DaimonMemoryKit naming and receiving update
+# Names, and the update from v3
 
-Current rollout status and the remaining Oliva reconciliation:
-[dmk-rename-status.md](dmk-rename-status.md).
+The project is **DaimonMemoryKit (DMK)**, https://github.com/AlterMundi/daimon-memory-kit. Its former name,
+Hermes Memory Kit or HMK, was retired in v4.0.0. The compatibility window that this page used to give is over.
 
-The maintained project is **DaimonMemoryKit (DMK)** at
-https://github.com/AlterMundi/daimon-memory-kit. The shared skill is
-`daimon-memory-kit`; use `dmk` and `dmk_recall` for new integrations.
+## The rule
 
-Use DMK names in new user-facing documentation, install commands and tool
-selection. The workspace CLI executes through `scripts/dmk`; `scripts/hmk`
-forwards to the same entry point. Keep the legacy CLI, MCP alias, environment and plugin configuration
-compatible through the first public preview and at least its next two releases.
-Review observed receiving use before proposing the removal of any entry point.
-Versioned schemas, archived data and signed identifiers retain their existing
-meaning and spelling across that window.
+- What is written has the DMK name: commands, variables, tools, schemas, units, files, identifiers, messages.
+- What was written before keeps its name where changing it would break a digest, a lineage shared with
+  others or somebody's history. Only `scripts/legacy_names.py` knows those names, and only readers import it:
+  recall calls in past transcripts, `hmk-native-sync:` and `hmk-snapshot:` lineage, and past learning
+  artifacts. `hmk-portable-blocks/v1` in the metadata of past records is passed on and never compared.
+- Memories, revisions, past receipts, old issue and PR links and dated reviews are not rewritten.
+- `tests/test_retired_name.py` fails if the name comes back outside its list of exceptions, or if an
+  exception is no longer needed.
 
-Compatibility identifiers remain deliberate: `hmk`, `HMK_*`, `hmk-memory`,
-`hmk_recall`, versioned `hmk.*` schemas, existing service names, immutable release
-paths and source bindings. They do not create a parallel memory system. Changing
-these identifiers requires a compatible implementation, not text substitution.
+There is one projection domain, `dmk:daimon-…:v2:`. Projections can be rebuilt from their own rows, and no signed
+document depends on their former identifiers, so v1 is converted and not kept, not even to verify.
 
-Keep historical memories, signed projections, original receipts, prior issue/PR
-URLs and archived releases unchanged. Add an attributed naming decision so older
-HMK references remain understandable. Update active instructions and tool help.
-Do not rewrite a participant's past words or renumber another repository's issues.
+## Updating an installation from v3
 
-The Obsidian exporter and generated vault templates are removed from this version.
-`--with-wiki-templates` remains an explicitly ignored compatibility option. No
-existing notes, independently authored Wiki sources or memory databases are deleted.
-The portable archive and native/Matrix projections are separate and remain intact.
+v4 does not read `HMK_*` nor a v3 binding. It refuses, writes nothing and goes to no other pool. Both
+releases can use the same `library.db` at the same time. Records travel between them in both directions
+(`tests/test_legacy_names.py`), so bodies and beings can update on different days.
 
-Receiving updates preserve preimages outside skill discovery. Install the new
-shared skill from its pinned package, then retire the old skill directory to that
-backup. Preserve edited receiving instructions and update only naming references.
-The MCP alias uses the same binding, pools, read-only annotations and implementation.
-New/resumed harness processes pick up configured changes; already-running sessions
-may retain their original tool names, which remain compatible. No global Stop is
-needed and no new capture scope, scheduler or native memory provider is enabled.
+`legacy_convert.py` says what it would change, changes it with `--apply`, and keeps a copy of each file.
 
+1. **Any day before.** `legacy_convert.py lists --apply FILE...` adds `DMK_*` beside `HMK_*` in MCP lists,
+   env files and wrappers. v3 ignores the added names. Each reader and writer has to start again
+   once to have them. The program that starts them has to accept both binding schemas.
+2. **At rest, in one act.** `bindings --apply FILE...`, select v4, then
+   `projections --database DB --preimage NEW_FILE --apply`. To go back: select v3 and `restore --apply FILE...`.
+   v3 recalls the converted projections as before.
+3. **The capture store is not converted.** Its binding is part of the identity of every stream it wrote. Let the v3
+   worker finish what it has, then give v4 a new private state directory and inbox, with the units and
+   profiles rendered by v4. Capture starts at its own activation baseline, and everything already learned stays in the library.
+   Alerts start empty too: resolve the open ones first.
+4. **When nothing reads the old names.** `lists --drop --apply FILE...` removes them. It refuses if a `HMK_*`
+   has no equal `DMK_*`. Then remove the `hmk` command.
+
+The conversion module is deleted when the last installation has updated.
 
 ## Receiving adoption — 2026-10-15
 

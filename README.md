@@ -98,13 +98,11 @@ original studies and evidence.
 Evidence distinguishes implemented, qualified and deployed behavior. A successful
 export or matching record alone does not prove conversational continuity.
 
-## Compatibility
+## Names
 
-DMK is the current project name. Existing `dmk` commands, `DMK_*` environment
-variables, `dmk-memory` plugin IDs, `dmk_recall` calls and versioned `dmk.*` schemas
-remain supported. These identifiers still address the same memory, not a second
-system. Existing database paths and captured-source identities do not change.
-See [the naming and receiving update](docs/dmk-naming.md).
+From v4.0.0 DMK answers only to its own name: the `dmk` command, `DMK_*` variables, the `dmk-memory`
+plugin, `dmk_recall` and `dmk.*` schemas. An installation of v3 is converted once, at its update, and its
+memory stays where it is. See [names and the update from v3](docs/dmk-naming.md).
 
 ## Contributing
 

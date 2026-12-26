@@ -23,7 +23,7 @@ POOL_NAMES = (
     "DMK_BASE_DIR", "HERMES_AGENT_MEMORY_BASE", "DMK_VAULT_DIR", "DMK_ENV_FILE",
     "DMK_WORKSPACE_ROOT", "DMK_HERMES_HOME", "HERMES_HOME",
 )
-LAUNCHERS = ("dmk", "dmk")
+LAUNCHERS = ("dmk",)
 
 
 def clean_env(**extra: str) -> dict[str, str]:
@@ -474,7 +474,7 @@ def test_a_bootstrapped_workspace_is_one_its_own_launchers_accept(tmp_path, pare
         done = write(workspace / "scripts" / launcher, clean_env(), f"via-{launcher}",
                      cwd=elsewhere)
         assert done.returncode == 0, done.stderr
-    assert titles(pool) == ["via-dmk", "via-dmk"]
+    assert titles(pool) == ["via-dmk"]
     assert present(elsewhere) == []
 
 

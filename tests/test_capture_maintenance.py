@@ -69,6 +69,6 @@ def test_mixed_native_content_preserves_attribution_bytes_and_unknowns():
 def test_unknown_native_content_still_blocks_and_recall_alias_is_context():
     raw=(json.dumps(dict(type='response_item',payload=dict(type='message',role='user',content=[dict(type='future_kind')])) )+'\n').encode()
     assert codex_sources(raw,source='fixture')['unsupported']
-    for alias in ['dmk_recall','mcp__dmk__dmk_recall','dmk_recall']:
+    for alias in ['dmk_recall','mcp__dmk__dmk_recall']:
         raw=(json.dumps(dict(type='response_item',payload=dict(type='function_call',call_id='r',name=alias,arguments='{}')))+'\n').encode()
         assert codex_sources(raw,source='fixture')['sources'][0]['status']=='earlier_context'

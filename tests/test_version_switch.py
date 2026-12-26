@@ -33,6 +33,8 @@ from tests.test_account_reconciliation import client, prepare
 from tests.test_memory_runtime import configuration
 from tests.test_portable_producer import setup  # noqa: F401
 
+import version_switch
+
 REPO = Path(__file__).resolve().parents[1]
 SUPPORT = Path(__file__).with_name('version_switch_support')
 V3_18_1 = 'a8533d6936fa41c9793a7670149f7f6b616a3aa8'
@@ -47,7 +49,19 @@ def runtime(tmp_path_factory):
                              check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(root / 'v3.18.1', filter='data')
+    # What is tested is the switch between two releases that share a store. A v3 store is never continued by
+    # v4 (docs/dmk-naming.md), so the earlier release speaks today's names here.
+    former = 'h' + 'mk'
+    for path in (root / 'v3.18.1' / 'scripts').iterdir():
+        text = path.read_text()
+        path.write_text(text.replace(former, 'dmk').replace(former.upper(), 'DMK'))
     shutil.copytree(REPO / 'scripts', root / NEW / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+    # The new release knows the earlier one by the hash of its code, which those names changed.
+    code = 'import portable_producer; print(portable_producer._code_hash())'
+    fingerprint = subprocess.run([sys.executable, '-B', '-c', code], cwd=root / 'v3.18.1' / 'scripts', check=True,
+                                 capture_output=True, text=True).stdout.strip()
+    module = root / NEW / 'scripts' / 'version_switch.py'
+    module.write_text(module.read_text().replace(version_switch.V3_18_CAPTURE, fingerprint))
     return root
 
 

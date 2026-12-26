@@ -141,6 +141,5 @@ corrections, history, multi-pool failure, readonly behavior and pool boundaries.
 
 A finite operator client can call the same adapter without starting MCP: `dmk_mcp.py --binding OWNER_BINDING --request-stdin`, with one bounded JSON recall request on stdin. The same owner-local binding, pool selection, revision guards and response budget apply. Paths cannot come from the request; request sizes and fields are bounded. This introduces no persistent process, reader activation, memory write, observer or model call.
 
-Compatibility: `dmk_mcp.py`, `dmk_recall`, the MCP server key `dmk`, and the
-`dmk.deep-recall.binding/v1` schema remain supported. They use the same pools
-and implementation; changing the display name does not migrate memory.
+The server is `dmk_mcp.py`, its one tool `dmk_recall` and its binding `dmk.deep-recall.binding/v1`. A
+binding of v3 is refused until it is converted ([names](dmk-naming.md)); converting it does not touch memory.

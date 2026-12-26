@@ -389,6 +389,7 @@ def test_rebuild_is_atomic_deterministic_scoped_and_preserves_native(runtime):
         _entry(memory_label="a", head_label="rebuild-a", sequence=4, text="alpha rebuild"),
         _entry(memory_label="b", head_label="rebuild-b", sequence=7, text="beta rebuild"),
     ]
+    entries.sort(key=lambda entry: entry["memory_id"])
     rebuild_request = _rebuild_request(
         projection,
         entries,
@@ -601,7 +602,7 @@ def test_closed_canonical_boundary_rejects_unknown_versions_and_malformed_input(
     unknown_operation["operation"] = "replace"
     mutations.append((unknown_operation, "unsupported_projection_operation"))
     unknown_api = copy.deepcopy(request)
-    unknown_api["target"]["api_version"] = "2.0.0"
+    unknown_api["target"]["api_version"] = "1.0.0"
     mutations.append((unknown_api, "unsupported_projection_target"))
     unknown_projector = copy.deepcopy(request)
     unknown_projector["projector"]["version"] = "next"
@@ -703,7 +704,7 @@ def test_projection_schema_migration_is_atomic_recoverable_and_version_guarded(r
 def test_public_vectors_reproduce_and_execute_byte_for_byte(runtime, tmp_path):
     _memoryctl, projection, _api, _base = runtime
     api = projection.ProjectionAPI("dmk:vector-instance")
-    vector_root = ROOT / "vectors" / "daimon-projection" / "v1"
+    vector_root = ROOT / "vectors" / "daimon-projection" / "v2"
     index = json.loads((vector_root / "index.json").read_text())
     for name, expected in index["files"].items():
         assert hashlib.sha256((vector_root / name).read_bytes()).hexdigest() == expected
@@ -787,7 +788,7 @@ def test_concurrent_conflicting_writers_have_one_winner(runtime):
 
 
 def test_schema_documents_are_closed_and_resolve_local_references():
-    schema_root = ROOT / "schemas" / "daimon-projection" / "v1"
+    schema_root = ROOT / "schemas" / "daimon-projection" / "v2"
     documents = {path.name: json.loads(path.read_text()) for path in schema_root.glob("*.json")}
     expected = {
         "common.schema.json", "request.schema.json", "receipt.schema.json",

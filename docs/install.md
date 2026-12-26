@@ -53,7 +53,7 @@ Paths you can set:
 
 ## Running the tooling
 
-Use `dmk`; `dmk` remains a compatible alias with the same `DMK_*` configuration:
+Use `dmk`, with the `DMK_*` configuration:
 
 ```bash
 ./scripts/dmk memoryctl.py init

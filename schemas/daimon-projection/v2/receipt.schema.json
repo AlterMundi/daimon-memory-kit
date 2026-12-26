@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hermes-memory-kit.local/schemas/daimon-projection/v1/receipt.schema.json",
+  "$id": "https://daimon-memory-kit.local/schemas/daimon-projection/v2/receipt.schema.json",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "receipt_id", "request_id", "idempotency_key", "request_hash", "operation", "outcome", "target", "namespace", "previous", "current"],
   "properties": {
-    "schema": {"const": "dmk.daimon-projection.receipt/v1"},
+    "schema": {"const": "dmk.daimon-projection.receipt/v2"},
     "receipt_id": {"$ref": "common.schema.json#/$defs/receipt_id"},
     "request_id": {"$ref": "common.schema.json#/$defs/uuid"},
     "idempotency_key": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},

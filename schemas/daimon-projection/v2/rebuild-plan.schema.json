@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hermes-memory-kit.local/schemas/daimon-projection/v1/rebuild-plan.schema.json",
+  "$id": "https://daimon-memory-kit.local/schemas/daimon-projection/v2/rebuild-plan.schema.json",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "plan_id", "request_id", "idempotency_key", "target", "namespace", "namespace_id", "source_checkpoint", "entries", "manifest_hash", "prior"],
   "properties": {
-    "schema": {"const": "dmk.daimon-projection.rebuild-plan/v1"},
+    "schema": {"const": "dmk.daimon-projection.rebuild-plan/v2"},
     "plan_id": {"$ref": "common.schema.json#/$defs/plan_id"},
     "request_id": {"$ref": "common.schema.json#/$defs/uuid"},
     "idempotency_key": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},

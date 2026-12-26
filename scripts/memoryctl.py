@@ -26,8 +26,7 @@ import native_records
 # BASE_DIR / DB_PATH / HERMES_HOME remain None and _require_config() hard-fails
 # any command that needs them. This prevents silent cross-agent pollution.
 #
-# Canonical var from v3.0: DMK_AGENT_MEMORY_BASE. DMK_BASE_DIR and
-# AGENT_MEMORY_BASE remain accepted for back-compat.
+# Canonical: DMK_AGENT_MEMORY_BASE. DMK_BASE_DIR and AGENT_MEMORY_BASE are also accepted.
 
 
 def _resolve_base_dir():
@@ -73,7 +72,7 @@ def _require_config(purpose: str = "this operation"):
             f"       AGENT_MEMORY_BASE / DMK_BASE_DIR / DMK_DB_PATH in the\n"
             f"       environment for {purpose}. Load your agent's .env before\n"
             f"       running — the 'dmk' wrapper does this automatically.\n"
-            f"       See hermes-memory-kit v3.0 docs/migration-v3.md.\n"
+            f"       A caller still set up for v3 is converted as docs/dmk-naming.md says.\n"
         )
         sys.exit(2)
 LEGACY_ROOT = os.environ.get("DMK_LEGACY_ROOT", "").strip()

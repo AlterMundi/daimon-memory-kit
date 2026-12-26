@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hermes-memory-kit.local/schemas/daimon-projection/v1/diagnostic.schema.json",
+  "$id": "https://daimon-memory-kit.local/schemas/daimon-projection/v2/diagnostic.schema.json",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "code"],
   "properties": {
-    "schema": {"const": "dmk.daimon-projection.diagnostic/v1"},
+    "schema": {"const": "dmk.daimon-projection.diagnostic/v2"},
     "code": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$"}
   }
 }

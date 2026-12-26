@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+### Breaking: the name HMK is retired
+
+- DMK answers only to its own name. Gone: every `HMK_*` variable (now `DMK_*`), the `hmk` command, the
+  `hmk_recall` tool and `hmk_mcp.py`, the `hmk-memory` plugin (now `dmk-memory`), the `hmk-memory-worker` units
+  (now `dmk-memory-worker`) and the `hmk.*` schemas (now `dmk.*`). v4 refuses a caller or a binding of v3; it
+  writes nothing and goes to no other pool.
+- An installation of v3 is converted once with `legacy_convert.py`, step by step in `docs/dmk-naming.md`. v3 and v4 can
+  use the same library at the same time and exchange records both ways.
+- Daimon projections have the `dmk` v2 domain and API 2.0.0. The rows of v1 are rebuilt in place, after
+  being verified, with the same records and texts. daimon-matrix has to speak v2 to write new ones.
+- A capture store of v3 is not continued: v4 starts its own. What was learned stays in the library.
+- Alerts have new incident identifiers. Resolve the open ones before updating.
+- `tests/test_retired_name.py` fails if the name comes back.
+
 ## [3.24.0] — 2026-12-24
 
 - The sleep writes by itself what it collects, with `"consolidate_in_sleep": true` in `sueno.json`. It is

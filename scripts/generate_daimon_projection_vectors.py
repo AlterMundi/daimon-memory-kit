@@ -212,7 +212,7 @@ def generate(output: Path) -> None:
             (output / name).write_bytes(wire)
             hashes[name] = hashlib.sha256(wire).hexdigest()
         index = {
-            "schema": "dmk.daimon-projection.vector-index/v1",
+            "schema": "dmk.daimon-projection.vector-index/v2",
             "api_version": api_module.API_VERSION,
             "schema_version": api_module.SCHEMA_VERSION,
             "files": hashes,
@@ -238,7 +238,7 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "vectors" / "daimon-projection" / "v1",
+        default=Path(__file__).resolve().parents[1] / "vectors" / "daimon-projection" / "v2",
     )
     args = parser.parse_args()
     generate(args.output.resolve())

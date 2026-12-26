@@ -9,6 +9,7 @@ import re
 from capture_inbox import sha, wire
 from capture_schema import decision_schema
 import dmk_scope
+from legacy_names import RECALL_TOOLS as OLD_RECALL_TOOLS
 from source_selection import source_decision
 
 
@@ -100,7 +101,7 @@ def codex_sources(snapshot, *, source, previous=None):
         is_recall = False
         is_instruction = instruction_context(payload)
         if kind in {'function_call', 'custom_tool_call'}:
-            is_recall = payload.get('name') in {'dmk_recall', 'dmk_recall', 'mcp__dmk__dmk_recall', 'mcp__dmk__dmk_recall', 'mcp__dmk__dmk_recall'}
+            is_recall = payload.get('name') in {'dmk_recall', 'mcp__dmk__dmk_recall', *OLD_RECALL_TOOLS}
             calls[payload.get('call_id')] = (source_id, is_recall)
         elif kind in {'function_call_output', 'custom_tool_call_output'}:
             call = calls.get(payload.get('call_id'))

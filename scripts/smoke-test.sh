@@ -14,9 +14,7 @@ python3 "$REPO/scripts/bootstrap_workspace.py" --workspace "$TMP/ws" --with-wiki
 echo "[2] dmk wrapper is executable (regression 1C)"
 test -x "$TMP/ws/scripts/dmk" || { echo "FAIL: dmk not executable"; exit 1; }
 
-test -x "$TMP/ws/scripts/dmk" || { echo "FAIL: dmk not executable"; exit 1; }
-
-echo "[3] init via dmk; read/write via compatible dmk"
+echo "[3] init, read and write through dmk"
 cd "$TMP/ws" && ./scripts/dmk memoryctl.py init >/dev/null
 
 echo "[4] add-text + search + pack"

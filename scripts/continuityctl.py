@@ -21,7 +21,7 @@ def _require(name: str, value):
         _sys.stderr.write(
             f"ERROR: continuityctl needs {name} resolvable from env.\n"
             "       Load your agent's .env before running. The 'dmk' wrapper\n"
-            "       does this automatically. See hermes-memory-kit v3.0 docs.\n"
+            "       does this automatically. See daimon-memory-kit v3.0 docs.\n"
         )
         _sys.exit(2)
     return value

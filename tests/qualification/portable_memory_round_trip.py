@@ -61,11 +61,11 @@ def run(matrix_root):
         assert report['complete_available_content']
         pool = stage/'payload/memory-001'
         assert preserve_memory.database_state(pool/'library.db') == fingerprint
-        for entry in ('dmk', 'dmk'):
+        for entry in ('dmk',):
             assert 'south studio' in cli(pool, entry, 'expand', '--id', str(first))
             assert 'north studio' in cli(pool, entry, 'history', '--id', str(first))
         print(json.dumps({'archive_bytes': packet.stat().st_size, 'schema': archive.ARCHIVE_SCHEMA,
-                          'database_history_and_links': 'verified', 'entry_points': ['dmk', 'dmk'],
+                          'database_history_and_links': 'verified', 'entry_points': ['dmk'],
                           'cloud_calls': 0}))
 
 

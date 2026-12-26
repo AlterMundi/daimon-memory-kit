@@ -31,24 +31,18 @@ and remove it from `plugins.disabled`. Do not replace a newer independently
 maintained install with this older vendor. Verify its session-isolation semantics
 and runtime compatibility before activation; bootstrap does not perform it.
 
-The `.env.template` retains canonical and legacy dialogue path aliases for existing
-opt-ins. These aliases do not install or activate hooks. No handoff/always-context
+The `.env.template` sets the canonical dialogue paths for existing
+opt-ins. They do not install or activate hooks. No handoff/always-context
 placeholder is generated. The DMK provider still needs `DMK_AGENT_MEMORY_BASE`.
 
 The plugin reads via cascade:
 
 ```
-HERMES_HANDOFF_PATH         (canonical) || DMK_DIALOGUE_HANDOFF_PATH (legacy)
-HERMES_ALWAYS_CONTEXT_PATH  (canonical) || DMK_ALWAYS_CONTEXT_PATH   (legacy)
-HERMES_SESSIONS_DIR         (canonical) || DMK_SESSIONS_DIR          (legacy)
+HERMES_HANDOFF_PATH, HERMES_ALWAYS_CONTEXT_PATH, HERMES_SESSIONS_DIR
 ```
 
-Or it derives from bases:
-
-```
-HERMES_AGENT_MEMORY_BASE  || AGENT_MEMORY_BASE / DMK_AGENT_MEMORY_BASE / DMK_BASE_DIR
-HERMES_HOME               || DMK_HERMES_HOME
-```
+Or it derives them from `HERMES_AGENT_MEMORY_BASE` and `HERMES_HOME`. The `.env.template` sets the first
+three and `HERMES_HOME`. Its own legacy fallbacks still read this project's former names; nothing here sets them.
 
 When matched on a legacy var, `logger.warning()` once per var (visible in gateway logs).
 

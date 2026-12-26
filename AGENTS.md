@@ -33,7 +33,7 @@ receipt establish the actual source scope and operation.
 - `templates/` holds bootstrap and harness integration files.
 - `tests/` holds regressions and fictional qualification drivers.
 - [Research archive](docs/research-archive.md) holds the route to original evidence.
-- [DMK naming](docs/dmk-naming.md) records supported compatibility identifiers.
+- [DMK naming](docs/dmk-naming.md) says which former names are still read, and how v3 is updated.
 - [Resource lifecycle](docs/resource-lifecycle.md) covers costs, storage and retention.
 
 ## What not to touch

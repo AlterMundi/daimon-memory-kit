@@ -192,12 +192,6 @@ def server(binding):
             expected_revision=expected_revision,
         )
 
-    app.tool(
-        name="dmk_recall",
-        description="Compatibility alias for dmk_recall; the same owner-bound DMK memory.",
-        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
-                                    idempotentHint=True, openWorldHint=False),
-    )(dmk_recall)
     return app
 
 

@@ -1,22 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hermes-memory-kit.local/schemas/daimon-projection/v1/common.schema.json",
+  "$id": "https://daimon-memory-kit.local/schemas/daimon-projection/v2/common.schema.json",
   "$defs": {
     "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[45][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
     "me_id": {"type": "string", "pattern": "^dm:being:v1:[A-Za-z0-9_-]{43}$"},
     "scoped": {"type": "string", "pattern": "^(?!.*\\.\\.)[a-z][a-z0-9.-]{1,31}:[A-Za-z0-9._:-]{1,160}$"},
-    "projection_id": {"type": "string", "pattern": "^dmk:daimon-projection:v1:[A-Za-z0-9_-]{43}$"},
-    "namespace_id": {"type": "string", "pattern": "^dmk:daimon-namespace:v1:[A-Za-z0-9_-]{43}$"},
-    "receipt_id": {"type": "string", "pattern": "^dmk:daimon-(?:rebuild-)?receipt:v1:[A-Za-z0-9_-]{43}$"},
-    "plan_id": {"type": "string", "pattern": "^dmk:daimon-rebuild-plan:v1:[A-Za-z0-9_-]{43}$"},
+    "projection_id": {"type": "string", "pattern": "^dmk:daimon-projection:v2:[A-Za-z0-9_-]{43}$"},
+    "namespace_id": {"type": "string", "pattern": "^dmk:daimon-namespace:v2:[A-Za-z0-9_-]{43}$"},
+    "receipt_id": {"type": "string", "pattern": "^dmk:daimon-(?:rebuild-)?receipt:v2:[A-Za-z0-9_-]{43}$"},
+    "plan_id": {"type": "string", "pattern": "^dmk:daimon-rebuild-plan:v2:[A-Za-z0-9_-]{43}$"},
     "target": {
       "type": "object",
       "additionalProperties": false,
       "required": ["instance_id", "api_version", "schema_version"],
       "properties": {
         "instance_id": {"$ref": "#/$defs/scoped"},
-        "api_version": {"const": "1.0.0"},
+        "api_version": {"const": "2.0.0"},
         "schema_version": {"const": 1}
       }
     },

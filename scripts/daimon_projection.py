@@ -19,18 +19,18 @@ from typing import Any, Final
 
 import memoryctl
 
-API_VERSION: Final = "1.0.0"
+API_VERSION: Final = "2.0.0"
 SCHEMA_VERSION: Final = 1
 ADAPTER_ID: Final = "dmk-daimon-projection"
-REQUEST_SCHEMA: Final = "dmk.daimon-projection.request/v1"
-RECEIPT_SCHEMA: Final = "dmk.daimon-projection.receipt/v1"
-INSPECT_SCHEMA: Final = "dmk.daimon-projection.inspect/v1"
-VERIFY_SCHEMA: Final = "dmk.daimon-projection.verify/v1"
-VERIFY_RESULT_SCHEMA: Final = "dmk.daimon-projection.verify-result/v1"
-REBUILD_REQUEST_SCHEMA: Final = "dmk.daimon-projection.rebuild-request/v1"
-REBUILD_PLAN_SCHEMA: Final = "dmk.daimon-projection.rebuild-plan/v1"
-REBUILD_APPLY_SCHEMA: Final = "dmk.daimon-projection.rebuild-apply/v1"
-REBUILD_RECEIPT_SCHEMA: Final = "dmk.daimon-projection.rebuild-receipt/v1"
+REQUEST_SCHEMA: Final = "dmk.daimon-projection.request/v2"
+RECEIPT_SCHEMA: Final = "dmk.daimon-projection.receipt/v2"
+INSPECT_SCHEMA: Final = "dmk.daimon-projection.inspect/v2"
+VERIFY_SCHEMA: Final = "dmk.daimon-projection.verify/v2"
+VERIFY_RESULT_SCHEMA: Final = "dmk.daimon-projection.verify-result/v2"
+REBUILD_REQUEST_SCHEMA: Final = "dmk.daimon-projection.rebuild-request/v2"
+REBUILD_PLAN_SCHEMA: Final = "dmk.daimon-projection.rebuild-plan/v2"
+REBUILD_APPLY_SCHEMA: Final = "dmk.daimon-projection.rebuild-apply/v2"
+REBUILD_RECEIPT_SCHEMA: Final = "dmk.daimon-projection.rebuild-receipt/v2"
 
 MAX_DOCUMENT_BYTES: Final = 17 * 1024 * 1024
 MAX_STATEMENT_BYTES: Final = 16 * 1024 * 1024
@@ -194,16 +194,16 @@ def namespace_identity(value: Mapping[str, Any]) -> dict[str, str]:
 
 def namespace_id(identity: Mapping[str, Any]) -> str:
     return _derived(
-        "dmk:daimon-namespace:v1:",
-        b"dmk/daimon-projection/namespace/v1\x00",
+        "dmk:daimon-namespace:v2:",
+        b"dmk/daimon-projection/namespace/v2\x00",
         identity,
     )
 
 
 def projection_id(namespace: str, memory_id: str) -> str:
     return _derived(
-        "dmk:daimon-projection:v1:",
-        b"dmk/daimon-projection/identity/v1\x00",
+        "dmk:daimon-projection:v2:",
+        b"dmk/daimon-projection/identity/v2\x00",
         {"namespace_id": namespace, "memory_id": memory_id},
     )
 
@@ -538,8 +538,8 @@ def validate_rebuild_plan(value: Any) -> dict[str, Any]:
         prior["source_checkpoint"] = _validate_checkpoint(prior["source_checkpoint"])
     body = {key: deepcopy(plan[key]) for key in plan if key != "plan_id"}
     expected_plan_id = _derived(
-        "dmk:daimon-rebuild-plan:v1:",
-        b"dmk/daimon-projection/rebuild-plan/v1\x00",
+        "dmk:daimon-rebuild-plan:v2:",
+        b"dmk/daimon-projection/rebuild-plan/v2\x00",
         body,
     )
     if plan["plan_id"] != expected_plan_id:
@@ -717,8 +717,8 @@ class ProjectionAPI:
         return {
             **body,
             "receipt_id": _derived(
-                "dmk:daimon-receipt:v1:",
-                b"dmk/daimon-projection/receipt/v1\x00",
+                "dmk:daimon-receipt:v2:",
+                b"dmk/daimon-projection/receipt/v2\x00",
                 body,
             ),
         }
@@ -1219,8 +1219,8 @@ class ProjectionAPI:
         plan = {
             **body,
             "plan_id": _derived(
-                "dmk:daimon-rebuild-plan:v1:",
-                b"dmk/daimon-projection/rebuild-plan/v1\x00",
+                "dmk:daimon-rebuild-plan:v2:",
+                b"dmk/daimon-projection/rebuild-plan/v2\x00",
                 body,
             ),
         }
@@ -1369,8 +1369,8 @@ class ProjectionAPI:
             receipt = {
                 **receipt_body,
                 "receipt_id": _derived(
-                    "dmk:daimon-rebuild-receipt:v1:",
-                    b"dmk/daimon-projection/rebuild-receipt/v1\x00",
+                    "dmk:daimon-rebuild-receipt:v2:",
+                    b"dmk/daimon-projection/rebuild-receipt/v2\x00",
                     receipt_body,
                 ),
             }
@@ -1407,7 +1407,7 @@ class ProjectionAPI:
             text = self._verified_text(con, projection)
             result["statement"]["text"] = text
             return {
-                "schema": "dmk.daimon-projection.inspect-result/v1",
+                "schema": "dmk.daimon-projection.inspect-result/v2",
                 "target": deepcopy(query["target"]),
                 "namespace": identity,
                 "projection": result,
@@ -1510,7 +1510,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.buffer.write(
             canonical_bytes(
                 {
-                    "schema": "dmk.daimon-projection.diagnostic/v1",
+                    "schema": "dmk.daimon-projection.diagnostic/v2",
                     "code": str(exception),
                 }
             )
@@ -1521,7 +1521,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.buffer.write(
             canonical_bytes(
                 {
-                    "schema": "dmk.daimon-projection.diagnostic/v1",
+                    "schema": "dmk.daimon-projection.diagnostic/v2",
                     "code": "projection_boundary_failed",
                 }
             )

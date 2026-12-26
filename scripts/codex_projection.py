@@ -21,6 +21,7 @@ import uuid
 
 import support_currency
 from capturectl import CaptureLedger, digest, wire
+from legacy_names import NATIVE_ARTIFACT
 from sqlite_snapshot import verified_snapshot
 
 SELECTION = 'dmk.codex-projection.selection/v1'
@@ -286,7 +287,7 @@ def publish(database, selection, root, *, writers_stopped=False, now=None):
         return manifest
 
 
-def learning_bundle(files, *, source_instance, subject, source_event_id, inherited_projection=None):
+def learning_bundle(files, *, source_instance, subject, source_event_id, inherited_projection=None, schema=ARTIFACT):
     """Preserve exact producer bytes; this is not a semantic novelty decision."""
     if not files or any(not isinstance(k, str) or not k for k in files):
         raise ValueError('explicit artifact members required')
@@ -298,7 +299,7 @@ def learning_bundle(files, *, source_instance, subject, source_event_id, inherit
         if path.is_absolute() or '..' in path.parts or not isinstance(data, bytes):
             raise ValueError('artifact names must be relative; contents must be exact bytes')
         members[name] = dict(sha256=sha(data), bytes=len(data), base64=base64.b64encode(data).decode())
-    bundle = dict(schema=ARTIFACT, source_instance=source_instance, subject=subject,
+    bundle = dict(schema=schema, source_instance=source_instance, subject=subject,
                   source_event_id=source_event_id, inherited_projection=inherited_projection,
                   members=members)
     bundle['artifact_id'] = digest(bundle)
@@ -307,7 +308,7 @@ def learning_bundle(files, *, source_instance, subject, source_event_id, inherit
 
 def restore_learning(bundle):
     unsigned = {k: v for k, v in bundle.items() if k != 'artifact_id'}
-    if bundle.get('schema') != ARTIFACT or digest(unsigned) != bundle.get('artifact_id'):
+    if bundle.get('schema') not in {ARTIFACT, NATIVE_ARTIFACT} or digest(unsigned) != bundle.get('artifact_id'):
         raise ValueError('artifact manifest integrity mismatch')
     restored = {}
     for name, member in bundle['members'].items():
@@ -318,7 +319,7 @@ def restore_learning(bundle):
     # Re-run producer envelope validation, including member names and attribution.
     if learning_bundle(restored, source_instance=bundle['source_instance'], subject=bundle['subject'],
                        source_event_id=bundle['source_event_id'],
-                       inherited_projection=bundle['inherited_projection']) != bundle:
+                       inherited_projection=bundle['inherited_projection'], schema=bundle['schema']) != bundle:
         raise ValueError('artifact envelope mismatch')
     return restored
 

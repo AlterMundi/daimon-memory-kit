@@ -23,7 +23,7 @@ The canon is not mounted inside the receiving process.
 Codex's experimental [dynamic-tool contract](https://learn.chatgpt.com/docs/app-server#dynamic-tool-calls-experimental)
 uses `dynamicTools` on `thread/start` and `item/tool/call` requests answered by the
 client. The inspected source and qualified build are the existing
-`0.160.0-dmk.1` fork; this is not a claim about every Codex release or the ordinary
+`0.160.0` fork that carries it; this is not a claim about every Codex release or the ordinary
 interactive CLI. Resumption retains the native tool declaration; the client must
 rebind the same host service and verify freshness before every turn.
 

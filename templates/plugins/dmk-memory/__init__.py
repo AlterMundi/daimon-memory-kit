@@ -1,4 +1,4 @@
-"""dmk-memory — long-term memory provider backed by hermes-memory-kit's library.db.
+"""dmk-memory — long-term memory provider backed by daimon-memory-kit's library.db.
 
 This plugin implements the Hermes Agent ``MemoryProvider`` ABC. On every API
 call the active provider receives the user's message via ``prefetch(query)``
@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 #   2. <hermes_home>/../scripts/memoryctl.py  (workspace layout)
 #   3. <hermes_home>/scripts/memoryctl.py     (root layout)
 #   4. importlib.import_module("memoryctl") — PYTHONPATH lookup (rare)
-# Deliberately no fallback to ~/hermes-memory-kit or /home/<user>/... — those
+# Deliberately no fallback to ~/daimon-memory-kit or /home/<user>/... — those
 # would be host-specific and break profile isolation.
 # ---------------------------------------------------------------------------
 def _import_memoryctl(hermes_home: Optional[str] = None):

@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import same_being_sync as sync  # noqa: E402 - resolve the selected source tree first
+from legacy_names import NATIVE_SYNC  # noqa: E402
 
 
 def load_memory(monkeypatch, path, name):
@@ -303,7 +304,7 @@ def test_legacy_generated_rows_cannot_be_reauthored_as_the_exporting_body(pools)
         "library",
         "old import",
         "old original",
-        source_path="dmk-native-sync:v1:" + "a" * 64,
+        source_path=NATIVE_SYNC + "a" * 64,
     )
     with pytest.raises(ValueError, match="existing selected sidecar adapter"):
         packet(source)
@@ -475,7 +476,7 @@ def legacy_fixture(source, target):
             "source:native-source",
         ],
         importance=original["importance"],
-        source_path="dmk-native-sync:v1:" + key,
+        source_path=NATIVE_SYNC + key,
         source_kind=original["book_source_kind"],
     )
     with target.connect() as con:

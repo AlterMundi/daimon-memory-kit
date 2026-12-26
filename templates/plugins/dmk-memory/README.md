@@ -1,7 +1,7 @@
 # dmk-memory
 
 Long-term memory provider for [Hermes Agent](https://github.com/NousResearch/hermes-agent),
-backed by [hermes-memory-kit](https://github.com/Mar-IA-no/hermes-memory-kit)'s
+backed by [daimon-memory-kit](https://github.com/AlterMundi/daimon-memory-kit)'s
 `library.db`.
 
 This plugin implements the formal `MemoryProvider` ABC. On every API call,

@@ -37,7 +37,7 @@ def test_real_stdio_protocol_and_readonly_annotation(setup, tmp_path):
                 initialized = await session.initialize()
                 assert "current human task" in initialized.instructions
                 listing = await session.list_tools()
-                assert [t.name for t in listing.tools] == ["dmk_recall", "dmk_recall"]
+                assert [t.name for t in listing.tools] == ["dmk_recall"]
                 assert listing.tools[0].annotations.readOnlyHint is True
                 for tool in listing.tools:
                     schema = tool.inputSchema["properties"]["pool"]

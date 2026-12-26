@@ -96,9 +96,9 @@ derivation retaining Matrix provenance.
 ## Schemas and vectors
 
 Closed Draft 2020-12 schemas live under
-`schemas/daimon-projection/v1/`. Deterministic requests, receipts, queries,
+`schemas/daimon-projection/v2/`. Deterministic requests, receipts, queries,
 rebuild artifacts and one negative semantic-conflict case live under
-`vectors/daimon-projection/v1/`. `index.json` binds every file by SHA-256 and
+`vectors/daimon-projection/v2/`. `index.json` binds every file by SHA-256 and
 defines scenario order.
 
 Regenerate them with:

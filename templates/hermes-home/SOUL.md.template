@@ -19,7 +19,7 @@
 
 # Identity
 
-I am {{AGENT_NAME}}, an agent configured via the hermes-memory-kit scaffold.
+I am {{AGENT_NAME}}, an agent configured via the daimon-memory-kit scaffold.
 
 <!-- Replace this block with the agent's actual identity. -->
 

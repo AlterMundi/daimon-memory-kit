@@ -13,8 +13,9 @@ from pathlib import Path
 import re
 import stat
 
+from legacy_names import NATIVE_SYNC
+
 SCHEMA = "compaii.private-native-sync/v1"
-PREFIX = "dmk-native-sync:v1:"
 
 
 def digest(value):
@@ -77,8 +78,8 @@ class Legacy:
         lineage = self.receiving_lineage or lineage
         candidates = self.by_chapter.get((lineage, row["id"]), [])
         path = row.get("book_source_path") or ""
-        if path.startswith(PREFIX):
-            key = path[len(PREFIX) :]
+        if path.startswith(NATIVE_SYNC):
+            key = path[len(NATIVE_SYNC) :]
             if not re.fullmatch("[0-9a-f]{64}", key):
                 raise ValueError("exact legacy native source reference required")
             self.source(key)
