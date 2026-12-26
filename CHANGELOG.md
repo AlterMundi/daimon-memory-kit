@@ -5,6 +5,12 @@
   asked about, it went ahead of the others in every sleep, and its next session was asked the same again.
 - The first question to a new session of a Topic says how many turns an ended session lived that nobody asked
   about, and until when, to be read with the `history` tool. They counted as asked, and no one held them.
+- Recovery, off without its `recovery` block in `sueno.json`: what a being lived before its Topics were asked is
+  read once, from what the person and the daimon wrote to each other. `harvest_recovery.py export` makes the
+  parts, read-only. A Topic that is asked today answers for itself, in an ordinary place; the sleep reads the
+  others, at most three parts each night, apart from its questions, and stops at the first refusal of the account.
+  Accepting, comparing, writing and telling are the same as ever. Each record says who lived it, who read and
+  wrote it, and who said it when it was not the person.
 
 ## [3.24.0] — 2026-12-24
 
