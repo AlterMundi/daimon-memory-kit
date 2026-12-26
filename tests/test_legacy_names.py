@@ -289,7 +289,7 @@ print(json.dumps(p.ProjectionAPI("pool:x").verify(dict(schema=p.VERIFY_SCHEMA,
     again = [*command[:-1], str(tmp_path / 'again.json')]
     assert convert.main([*again, '--apply']) == 0 and rows(base) == after
     with sqlite3.connect(base / 'library.db') as con:  # v4 went on working with it
-        con.execute('UPDATE daimon_projections SET updated_at=updated_at || ?', ('x',))
+        con.execute('UPDATE daimon_projections SET head_event_hash=?', ('9' * 64,))
     con.close()
     later = rows(base)
     assert convert.main([*again, '--undo', '--apply']) == 2 and rows(base) == later
