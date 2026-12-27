@@ -256,6 +256,22 @@ def test_an_unnamed_topic_is_not_asked_and_a_foreign_entry_is_a_note(core_profil
     assert 'CoreClaude' in {r['title'] for r in plan['requests']}
 
 
+@pytest.mark.parametrize('claude_args', [[], ['--state-dir', '/fixture/claude-state']])
+def test_a_topic_that_changed_of_harness_has_its_transcript_located(core_profile, tmp_path, claude_args):
+    """Its entry keeps in `adapter` the harness it began with; the current one is in `adapters`."""
+    path = entry_json(tmp_path, 'coreagy')
+    value = json.loads(path.read_text())
+    value.update(adapters=dict(antigravity=value['adapter'], codex=dict(args=['--state-dir', '/fixture/codex-state'])),
+                 adapter=dict(program='/fixture/claude', args=claude_args))
+    path.write_text(json.dumps(value))
+    core_profile['budget']['min_completed_turns'] = 1
+    plan = harvest.plan(core_profile, now=NOW)
+    asked = next(r for r in plan['requests'] if r['title'] == 'CoreAgy')
+    assert asked['transcript'] == str(tmp_path / 'agy-state' / 'agy-sdk' / 'app' / 'brain' / AGY_NATIVE
+                                      / '.system_generated' / 'logs' / 'transcript.jsonl')
+    assert plan['notes'] == []
+
+
 def test_missing_native_transcript_is_noted_but_does_not_block(core_profile):
     core_profile['inventory'][0]['transcript_roots']['claude'] = ['/nonexistent/projects']
     plan = harvest.plan(core_profile, now=NOW)
@@ -1492,6 +1508,8 @@ def path_input_mutators(core_profile, tmp_path):
         'entry.json flag_store': set_entry(codex_entry, lambda v, bad: v.update(flag_store=bad)),
         'entry.json adapter --state-dir':
             set_entry(agy_entry, lambda v, bad: v['adapter'].update(args=['--state-dir', bad])),
+        'entry.json adapters[] --state-dir':
+            set_entry(agy_entry, lambda v, bad: v.update(adapters=dict(codex=dict(args=['--state-dir', bad])))),
         'binding pools[].database': set_binding,
         'state answer pool.database': set_answer,
     }

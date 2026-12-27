@@ -500,7 +500,7 @@ For each registered new-core entry the harvest:
   |---|---|---|
   | `claude` | `transcript_roots.claude` | `<root>/*/<native_session>.jsonl` (newest copy when several roots have one) |
   | `codex` | `transcript_roots.codex` | `<root>/YYYY/MM/DD/rollout-*-<native_session>.jsonl` |
-  | `antigravity` | `transcript_roots.antigravity`, else `<--state-dir of the adapter>/agy-sdk/app/brain` | `<root>/<native_session>/.system_generated/logs/transcript.jsonl` |
+  | `antigravity` | `transcript_roots.antigravity`, else `<--state-dir>/agy-sdk/app/brain` of `adapters.antigravity` (a conversation that changed of harness) and of `adapter`, in `entry.json` | `<root>/<native_session>/.system_generated/logs/transcript.jsonl` |
 
 The title of a core session is the entry's `conversation.name` (set `title` on
 an entry to override it); it is shown in the report and never used to
