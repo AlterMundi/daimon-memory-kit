@@ -2,6 +2,7 @@
 sleep or by the Topic that lived it, and written on the path of every night. All of it is invented; no model runs."""
 import datetime as dt
 import json
+import re
 import sqlite3
 import stat
 import subprocess
@@ -126,6 +127,11 @@ def seen(doc, kind='everyone', **who):
     return dict(doc, audience=dict(kind=kind, **who))
 
 
+def mark(text, words):
+    """The mark of the message that has these words, in a given text."""
+    return re.findall(r'\[(e\d+)\]\n', text[:text.index(words)] + '[e0]\n')[-2:][0]
+
+
 def text_of(state, conversation='100:7'):
     return ''.join(Path(p['file']).read_text() for p in state['parts'] if p['conversation'] == conversation)
 
@@ -151,7 +157,7 @@ def test_only_what_the_person_and_the_daimon_wrote_is_exported(night):
     for word in ('command', '/status', 'another daimon', 'new core', 'kept back', 'too early', 'between Topics', 'nobody', 'hunter2'):
         assert word not in said
     assert said.index('question 0') < said.index('answer 0') < said.index('question 1')
-    assert '· Nic\n' in said and '· the daimon (fixture.codex@host)\n' in said
+    assert '· Nic · [e1]\n' in said and '· the daimon (fixture.codex@host) · [e2]\n' in said
 
 
 def test_the_old_store_is_only_read_and_the_parts_are_private(night):
@@ -241,6 +247,7 @@ def test_an_export_that_would_ask_twice_stops_until_somebody_says_where_the_firs
 
 def test_a_sleeping_topic_is_read_by_the_sleep_written_the_same_night_and_says_who_lived_it(night):
     s = night
+    s.reader = lambda text: LESSON.replace('{}', 'lesson1').replace('"kind"', '"from":["e1","e2"],"kind"', 1)
     s.export()
     live = s.by_topic(s.night())
     assert set(live) == {'100:1', '100:2'} and len(s.asked) == 1  # the two live Topics are asked as ever
@@ -264,7 +271,7 @@ def test_a_body_that_nobody_kept_is_not_known_and_an_author_stays_the_author(nig
     for n in range(3):
         s.old.message(9, f'of Ada {n}', NOW - 8 * DAY, origin=dict(type='user', sender_user=dict(first_name='Ada', id=9)))
     s.export()
-    s.reader = lambda text: SAID if 'of Ada' in text else 'nothing new'
+    s.reader = lambda text: SAID.replace('"kind"', f'"from":["{mark(text, "of Ada 1")}"],"kind"') if 'of Ada' in text else 'nothing new'
     s.night()
     assert 'These speak in it too: Ada.' in s.asked[1] and 'Nic, forwarding what Ada wrote' in s.asked[1]
     assert 'speak in it too' not in s.asked[0]
@@ -440,7 +447,7 @@ def test_a_live_topic_is_asked_about_its_own_file_in_one_of_the_three_places(nig
     [question] = [e['payload'] for e in s.journal() if e['dedup'] == f"harvest:{asked['100:1']}"]
     question = json.loads(question) if isinstance(question, str) else question
     assert parts['100:1']['file'] in question['text'] and 'dmk_recall' in question['text'] and 'then 0' not in question['text']
-    s.says(asked['100:1'], ONE_PRACTICE.format('from its own file'))
+    s.says(asked['100:1'], ONE_PRACTICE.format('from its own file').replace('"kind"', '"from":["e2"],"kind"'))
     before = harvest.load_cursors(harvest.state_paths(s.profile)[1])['sessions'].get('core:coreclaude:100:1~2')
     again = s.by_topic(s.night())
     raw, meta = s.memories()['from its own file']
@@ -1352,3 +1359,107 @@ def test_a_text_with_other_line_ends_is_the_one_that_was_made(night):
     assert recovery.whole(of(s, '100:7'))
     s.night()
     assert len(s.asked) == 1 and 'recovery ended' in last_sleep(s)
+
+
+# 4: each item by its own events.
+
+def items(*all_of_them):
+    return '<harvest>' + json.dumps(dict(items=[dict(dict(kind='lesson', destination='dmk', why_durable='w'), **one)
+                                                for one in all_of_them])) + '</harvest>'
+
+
+@pytest.mark.parametrize('reader', ['sleep', 'topic'])
+def test_each_item_says_only_the_bodies_and_the_authors_of_its_own_events(night, reader):
+    s, thread = night, 7 if reader == 'sleep' else 1
+    if reader == 'topic':
+        lived_there(s)  # by claude
+    s.old.message(thread, 'the second', NOW - 8 * DAY, answer='by another body', harness='agy')
+    s.old.message(thread, 'the third', NOW - 7 * DAY, answer='by nobody known', harness=None)
+    s.export()
+    first = 'fixture.codex@host' if reader == 'sleep' else 'fixture.claude@host'
+    text = text_of(s.state(), f'100:{thread}')
+    of_it = lambda *words: [mark(text, w) for w in words]  # noqa: E731
+    old, new = ('question 0', 'answer 0') if reader == 'sleep' else ('then 0', 'and 0')
+    answer = items(dict(text='walk slowly uphill', **{'from': of_it(old, new)}),
+                   dict(text='bread needs patience', **{'from': ['[%s]' % m for m in of_it('the second', 'by another body')]}),
+                   dict(text='rivers remember stones', **{'from': of_it(new, 'by another body')}),
+                   dict(text='lamps want oil', **{'from': of_it('the second')}), dict(text='gates creak nightly'),
+                   dict(text='snow muffles footsteps', **{'from': of_it(new) + ['e99']}),
+                   dict(text='foxes cross early', **{'from': of_it('by nobody known')}))
+    s.reader = lambda text: answer if reader == 'sleep' else 'nothing new'
+    asked = s.by_topic(s.night())
+    if reader == 'topic':
+        s.says(asked['100:1'], answer)
+        s.night()
+    found = {title: {e.split(':', 1)[0]: e.split(':', 1)[1] for e in meta['evidence']} for title, (_, meta) in s.memories().items()}
+    one_of = f'not known (one of: {first}, fixture.agy@host, a body that is not known)'
+    assert {title: e['lived-by'] for title, e in found.items()} == {
+        'walk slowly uphill': first, 'bread needs patience': 'fixture.agy@host', 'rivers remember stones': f'{first}, fixture.agy@host',
+        'lamps want oil': one_of, 'gates creak nightly': one_of, 'snow muffles footsteps': one_of, 'foxes cross early': one_of}
+    assert {title: e['said_by'] for title, e in found.items()} == {
+        'walk slowly uphill': 'Nic', 'bread needs patience': 'Nic', 'rivers remember stones': 'the daimon', 'lamps want oil': 'Nic',
+        'gates creak nightly': 'not known (one of: Nic)', 'snow muffles footsteps': 'not known (one of: Nic)',
+        'foxes cross early': 'the daimon'}
+    assert re.fullmatch(r'update:\d+ result:x\d+', found['walk slowly uphill']['events'])
+    assert found['gates creak nightly']['events'] == found['snow muffles footsteps']['events'] == 'not known'
+    assert {e['read-by'] for e in found.values()} == {'fixture.codex@host' if reader == 'sleep' else 'fixture.claude@host'}
+    raw = s.memories()['bread needs patience'][0]
+    assert 'by: fixture.agy@host. Read from its text, and written, by: ' in raw and first not in raw.split('Read from')[0]
+
+
+def test_an_author_that_is_not_known_is_never_the_paired_person(night):
+    s = night
+    s.old.topic(9, 'Quiet')
+    for n in range(3):
+        s.old.message(9, f'whose {n}', NOW - 6 * DAY, sender={'is_bot': False})
+    s.reader = lambda text: items(dict(text='tides keep time', said_by='Nic', **{'from': [mark(text, 'whose 0')]}),
+                                  dict(text='moss points north', **{'from': [mark(text, 'whose 0')]})) if 'whose' in text else 'nothing new'
+    state = s.export()
+    assert 'Nic' not in text_of(state, '100:9') and next(
+        p for p in state['parts'] if p['conversation'] == '100:9')['others'] == ['an author that is not known']
+    s.night()
+    said = {title: [e for e in meta['evidence'] if e.startswith('said')] for title, (_, meta) in s.memories().items()}
+    assert said == {'tides keep time': ['said_by:not known (one of: an author that is not known); its reader named Nic'],
+                    'moss points north': ['said_by:an author that is not known']}
+
+
+def test_somebody_with_the_name_of_the_person_is_somebody_else(night):
+    s = night
+    s.configure(recovery=dict(BLOCK, chats=['100', '-300']))
+    s.old.topic(4, 'Shared', chat=-300)
+    s.old.message(4, 'of the pair', NOW - 6 * DAY, chat=-300)
+    for n in range(2):
+        s.old.message(4, f'of the other {n}', NOW - 6 * DAY, chat=-300, sender=dict(id=222, is_bot=False, first_name='nic'))
+    s.old.message(4, 'handed on', NOW - 6 * DAY, chat=-300, origin=dict(type='user', sender_user=dict(first_name='Nic', id=9)))
+    s.reader = lambda text: items(
+        dict(text='kites need wind', **{'from': [mark(text, 'of the other 1')]}),
+        dict(text='wells need rope', said_by='Nic', **{'from': [mark(text, 'handed on')]}),
+        dict(text='doors need hinges', **{'from': [mark(text, 'of the pair')]})) if 'of the pair' in text else 'nothing new'
+    said = text_of(s.export(), '-300:4')
+    assert '· nic (another person of that name) · [e2]' in said and '· Nic, forwarding what Nic (another person of that name) wrote · [e4]' in said
+    s.night()
+    found = {title: [e for e in meta['evidence'] if e.startswith('said')] for title, (_, meta) in s.memories().items()}
+    assert found == {
+        'kites need wind': ['said-by-id:222', 'said_by:nic (another person of that name)'],
+        'wells need rope': ['said-by-id:9', 'said_by:Nic (another person of that name)'],
+        'doors need hinges': [f'said-by-id:{HUMAN}', 'said_by:Nic']}
+    assert all('read-by:fixture.codex@host' in meta['evidence'] for _, meta in s.memories().values())
+
+
+def test_the_core_keeps_who_wrote_it_when_that_is_no_number(night):
+    s = night
+    early(s)
+    at = int((NOW - 18 * DAY).timestamp() * 1000)
+    for n, author in enumerate(('tribe-member', None, '222')):
+        put_docs(core_store(s.profile),
+                 ('original', dict(id=f'o-who{n}', conversation='100:2', author=dict(kind='human', **({'id': author} if author else {})),
+                                   text=f'who {n}', audience=dict(kind='everyone'), receipts=dict(reception=at + 9 + n),
+                                   envelope=dict(raw=dict(message={'from': dict(id=HUMAN, first_name='Nic')})) if author else {})),
+                 ('turn', dict(id=f't-e{n + 60:010d}', session='100:2~1', conversation='100:2', originals=[f'o-who{n}'],
+                               state=dict(state='finished', at=at + 9 + n))))
+    s.export()
+    marks = {m['event']: m['by'] for m in of(s, '100:2')['marks'].values() if 'by' in m}
+    assert {key: (who['name'], who['id'], who['pair']) for key, who in marks.items() if key.startswith('o-who')} == {
+        'o-who0': ('somebody known only as tribe-member', 'tribe-member', False), 'o-who1': ('an author that is not known', None, False),
+        'o-who2': ('somebody whose name is not kept', '222', False)}
+    assert marks['o-early0'] == dict(name='Nic', called='Nic', id=str(HUMAN), pair=True)

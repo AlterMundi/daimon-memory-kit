@@ -150,20 +150,35 @@ def message_text(message, transcript=None):
     return text.strip()
 
 
+def writer(sender, human, person):
+    """Who wrote something, by their identity and never by a name: {name, called, id, pair}. `called` is their own name. Who
+    is not known is said so, and is not the paired person; nor is somebody of the same name."""
+    sid = sender.get('id')
+    if sid is not None and str(sid) == str(human):
+        return dict(name=person, called=person, id=str(sid), pair=True)
+    called = ' '.join(filter(None, (sender.get('first_name'), sender.get('last_name')))) or sender.get('title') or (
+        'an author that is not known' if sid is None else 'somebody whose name is not kept' if str(sid).lstrip('-').isdigit()
+        else f'somebody known only as {sid}')
+    called = ' '.join(called.split())  # one line: it goes in a heading
+    same = called.casefold() == person.casefold()
+    return dict(name=f'{called} (another person of that name)' if same else called, called=called,
+                id=None if sid is None else str(sid), pair=False)
+
+
 def message_event(at, message, human, person, transcript=None, text=None, origin=None):
-    """One message of a person as (when, None, its author, text, the author when it is somebody else), or None. An
+    """One message of a person as (when, None, its heading, text, its author as `writer` says it), or None. An
     answer of the daimon is (when, its harness or '', None, text, None)."""
     text = text if text is not None else message_text(message, transcript)
     if not text or text.startswith('/'):
         return None
-    sender = message.get('from') or {}
-    name = person if sender.get('id', human) == human else ' '.join(filter(None, (
-        sender.get('first_name'), sender.get('last_name')))) or 'somebody whose name is not kept'
-    other = None if name == person else name
-    if origin and (origin.get('sender_user') or {}).get('id') != human:
-        other = origin_name(origin)
-        name = f'{name}, forwarding what {other} wrote'
-    return at, None, name, text, other
+    who = writer(message.get('from') or {}, human, person)
+    heading = who['name']
+    if origin:
+        chat = origin.get('sender_chat') or origin.get('chat') or {}
+        wrote = writer(origin.get('sender_user') or dict(id=chat.get('id'), first_name=origin_name(origin)), human, person)
+        if wrote['id'] is None or wrote['id'] != who['id']:
+            who, heading = wrote, f"{heading}, forwarding what {wrote['name']} wrote"
+    return at, None, heading, text, who
 
 
 def check_owner(con, profile, since):
@@ -259,7 +274,7 @@ def gateway_conversations(con, human, person, since, chats):
         if (doc.get('client') or {}).get('surface') != PERSON_SURFACE:
             conversation['unknown'] += 1  # a client wrote it, and nothing says that it was the person
             continue
-        event = message_event(at, {}, human, person, text=text)
+        event = message_event(at, {'from': dict(id=human)}, human, person, text=text)
         if event:
             conversation['events'].append((*event, f'input:{iid}'))
             conversation['messages'] += 1
@@ -311,9 +326,9 @@ def core_conversation(database, key, title, human, person, since, before):
                     continue
                 seen.add(oid)
                 raw = (original.get('envelope') or {}).get('raw') or {}
-                message = raw.get('message') or {}
-                message = dict(message, **({'from': dict(message.get('from') or {}, id=int(original['author']['id']))}
-                                           if str(original['author'].get('id')).lstrip('-').isdigit() else {}))
+                message, author = raw.get('message') or {}, original['author'].get('id')
+                known = message.get('from') or {}  # its name, when it is of the author that the core kept
+                message = dict(message, **{'from': dict(known if str(known.get('id', author)) == str(author) else {}, id=author)})
                 event = message_event(when(received), message, human, person,
                                       text=(original.get('text') or '').strip() or None, origin=raw.get('forwarded_origin'))
                 if event:
@@ -331,28 +346,30 @@ def core_conversation(database, key, title, human, person, since, before):
 
 
 def cut(events, label, limit=PART_CHARS):
-    """The events in order, as parts of at most `limit` characters. A longer message goes on in the next part."""
+    """The events in order, as parts of at most `limit` characters. A longer message goes on in the next part. Each one has
+    a mark in its heading, and `marks` says what it is: its event, and who wrote it or the body that answered."""
     parts, limit = [], limit - len(THE_END) - 8
 
-    def add(block, at, body, other, message, event):
-        if not parts or parts[-1]['chars'] + len(block) > limit:
-            parts.append(dict(text=[], chars=0, since=at, lived=[], others=[], events=[], messages=0, answers=0))
+    def add(at, name, text, body, who, event):
+        size = len(name) + len(text) + 16  # with its mark
+        if not parts or parts[-1]['chars'] + size > limit:
+            parts.append(dict(text=[], chars=0, since=at, lived=[], others=[], events=[], marks={}, messages=0, answers=0))
         part = parts[-1]
-        part['text'].append(block)
-        part.update(chars=part['chars'] + len(block), through=at)
-        for name, value in (('lived', body), ('others', other), ('events', event)):
-            if value and value not in part[name]:
-                part[name].append(value)
-        part['messages' if message else 'answers'] += 1
-    for at, harness, name, text, other, event in sorted(events, key=lambda e: e[0]):
-        message = harness is None
-        body = None if message else label(harness)
-        name = name if message else f"the daimon ({body or 'body not known'})"
+        mark = f"e{len(part['marks']) + 1}"
+        part['marks'][mark] = dict(event=event, body=body) if who is None else dict(event=event, by=who)
+        part['text'].append(f'{name} · [{mark}]\n\n{text}\n\n')
+        part.update(chars=part['chars'] + len(part['text'][-1]), through=at)
+        for key, value in (('lived', body), ('others', who and not who['pair'] and who['name']), ('events', event)):
+            if value and value not in part[key]:
+                part[key].append(value)
+        part['answers' if who is None else 'messages'] += 1
+    for at, harness, name, text, who, event in sorted(events, key=lambda e: e[0]):
+        body = label(harness) if harness else None
         text = harvest.scrub(harvest.CONTROL.sub('', text))[0]
-        head = f'## {stamp(at)} · {name}\n\n'
-        room = limit - len(head) - 2
+        head = f"## {stamp(at)} · {name if who else 'the daimon (' + (body or 'body not known') + ')'}"
+        room = limit - len(head) - 16
         for start in range(0, len(text), room):
-            add(head + text[start:start + room] + '\n\n', at, body, other, message, event)
+            add(at, head, text[start:start + room], body, who, event)
     return parts
 
 
@@ -694,7 +711,7 @@ def ask(cfg, profile, chosen, wake, now):
     entry['pending_request'] = dict(
         request_id=rid, destination=part['conversation'], harness=None, since_turn=0, since=part['since'],
         through_turn=1, through_at=part['through'], planned_at=now.isoformat(), first=True, wake=wake, wakes=[wake],
-        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'file', 'code')})
+        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'marks', 'file', 'code')})
     checkpoint(path, state)
     mine = load(profile)
     mine.setdefault('last', {})[part['conversation']] = None
