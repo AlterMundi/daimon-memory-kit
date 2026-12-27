@@ -173,7 +173,7 @@ def permitted(cfg, profile, effect, record, do):
     """Do one effect about a request or an answer: about a recovered part, only through the permission in force."""
     if not recovered(record):
         return do()
-    import harvest_permission
+    import harvest_permission  # only now: it imports the planner of the selected runtime
     return harvest_permission.through(cfg, profile, effect, recovered(record), do)
 
 
@@ -244,6 +244,8 @@ def read(cfg, profile, harvest, rid, record):
         return permitted(cfg, profile, 'keep an answer', record,
                          lambda: harvest.collect_answer(profile, rid, now=sueno_watch.now()))
     except Exception as error:  # noqa: BLE001 - one unreadable record never stops the others
+        if getattr(error, 'stop', None) is not None:  # NotPermitted: what its Topic answered stays in its core
+            return dict(state='held', reason=str(error))
         return dict(state='unreadable', reason=f'{type(error).__name__}: {error}')
 
 

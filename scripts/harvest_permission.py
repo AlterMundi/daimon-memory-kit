@@ -28,11 +28,12 @@ OLD = ('update:', 'result:', 'turn:', 'input:')  # the events of the old store, 
 
 
 class NotPermitted(ValueError):
-    """It may not be done now. `stop`: for nobody. Otherwise only for this conversation, and nothing is held against it."""
+    """It may not be done now. `stop`: for nobody. Otherwise only for this conversation, and nothing is held against it.
+    `used`: a turn of the reader was spent before that."""
 
-    def __init__(self, why, stop=False):
+    def __init__(self, why, stop=False, used=False):
         super().__init__(why)
-        self.stop = stop
+        self.stop, self.used = stop, used
 
 
 def in_force(cfg):

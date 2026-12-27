@@ -801,10 +801,9 @@ def native_turn(cfg, text, place):
                              dict(role='user', content=text)])
     place.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = place / f'{digest(request)}.json'
-    checkpoint(path, request)
     try:
-        receipt = through(cfg, cfg['_profile'], 'call the reader', cfg['_reading'], lambda: codex_memory_provider.dispatch(
-            path, place, catalog, credential_file=credential, binary=binary, timeout=TURN_SECONDS))
+        receipt = through(cfg, cfg['_profile'], 'call the reader', cfg['_reading'], lambda: (checkpoint(path, request), codex_memory_provider.dispatch(
+            path, place, catalog, credential_file=credential, binary=binary, timeout=TURN_SECONDS))[1])
     except NotPermitted:
         raise
     except Exception as error:  # noqa: BLE001 - told apart here: was there an answer about this part?
@@ -849,7 +848,7 @@ def read_one(cfg, profile, part, wake, turn, place):
             profile, part, answer, harness=READER, now=sueno_watch.now(),
             answered_by=dict(sleep=wake, turn=f'recovery:{wake}')))
     except NotPermitted:
-        raise NotPermitted('it was excluded while it was read, and what its reader answered is not kept') from None
+        raise NotPermitted('it was excluded while it was read, and what its reader answered is not kept', used=True) from None
     except Exception as error:  # noqa: BLE001
         raise Refused('answer_not_kept', type(error).__name__) from None
 
@@ -905,8 +904,8 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         try:
             read_one(cfg, profile, part, wake, turn, place)
             read += 1
-        except NotPermitted as why:  # it comes back as it was: nothing was done with it
-            if not why.stop or not (place / 'dispatches').exists():
+        except NotPermitted as why:  # it goes back as it was, and it waits: nothing counts against it
+            if not why.used:
                 spent, tried = spent - 1, tried - 1
                 part.clear()
                 part.update(before)

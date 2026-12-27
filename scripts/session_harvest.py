@@ -2833,6 +2833,10 @@ def main(argv=None):
 
 
 def command(args, profile):
+    if args.command in ('ingest', 'ingress', 'collect'):
+        found = find_request(load_cursors(state_paths(profile)[1]), args.request_id)
+        if found and found[2].get('recovered'):  # by hand nobody reads the permission in force over it
+            raise ValueError('that request is about a recovered part: only a sleep sends it and takes its answer')
     if args.command == 'plan':
         result = plan(profile)
         print(json.dumps(dict(requests=len(result['requests']), skipped=len(result['skipped']),
