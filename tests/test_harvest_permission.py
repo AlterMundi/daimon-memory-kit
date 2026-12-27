@@ -360,6 +360,117 @@ def test_an_exclusion_that_arrives_in_the_night_leaves_the_files_shut_from_then_
     assert admissions == [] and len(s.asked) == (reader == 'sleep')
 
 
+def shut(s, part):
+    """Exclude everything, and note from then on what opens the file of a part."""
+    def away():
+        s.configure(not_harvested=dict(AWAY, **{'100:8': 'it moves'}))
+        WATCHED.append(part['file'][:-len('.txt')])
+    OPENED.clear()
+    return away
+
+
+@pytest.mark.parametrize('path', ['the sleep takes it up', 'a topic is chosen', 'the night is told', 'an export looks at another',
+                                  'an export gives it again', 'it is put back', 'a question is made ready'])
+def test_an_exclusion_after_a_part_was_chosen_leaves_its_file_shut(native, admissions, monkeypatch, path):  # noqa: F811
+    """Each path that opens a file, with the exclusion written between the choice of the part and the opening."""
+    s, conversation = native, '100:7'
+    s.reply = 'nothing new'
+    if path in ('a topic is chosen', 'a question is made ready'):
+        conversation = '100:1'
+        lived_there(s)
+    if path.startswith('an export'):
+        conversation = '100:8'
+        s.asleep(8)
+    s.export()
+    part, before = of(s, conversation), Path(of(s, conversation)['file']).read_bytes()
+    if path == 'an export gives it again':
+        before = b'damaged'
+        Path(part['file']).write_bytes(before)
+    cfg, profile, _ = harvest_sueno.load(s.cfg)
+    if path == 'it is put back':
+        recovery.leave_out(cfg, profile, part['id'][:8], 'no')
+    away = shut(s, part)
+    module, name, when, do = {
+        'the sleep takes it up': (recovery, 'save', lambda _, state: any(p.get('begun') for p in state['parts']), s.night),
+        'a topic is chosen': (harvest, 'eligibility', lambda *_: True, lambda: recovery.askable(cfg, profile, set(), 'a-wake')),
+        'the night is told': (harvest, 'eligibility', lambda *_: True, lambda: recovery.told(cfg, profile)),
+        'an export looks at another': (recovery, 'code_of', lambda *_: True, s.export),
+        'an export gives it again': (recovery, 'cut', lambda *_: True, s.export),
+        'it is put back': (permission, 'excluded', lambda *_: True, lambda: recovery.again(cfg, profile, part['id'][:8])),
+        'a question is made ready': (harvest, 'pending_requests', lambda *_: bool(harvest_pending(s)), s.night)}[path]
+    left = after(monkeypatch, module, name, away, when)
+    try:
+        if path in ('an export gives it again', 'it is put back'):
+            with pytest.raises(permission.NotPermitted if path.startswith('an') else ValueError):
+                do()
+        else:
+            do()
+        assert left == [] and OPENED == []
+    finally:
+        WATCHED.clear()
+    assert s.wire == [] and admissions == [] and Path(part['file']).read_bytes() == before
+    assert not any(of(s, conversation).get(key) for key in ('tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
+
+
+def harvest_pending(s):
+    """The questions about a part that are written and wait to be sent."""
+    path = harvest.state_paths(s.profile)[1]
+    return path.exists() and [e for e in json.loads(path.read_text())['sessions'].values() if (e.get('pending_request') or {}).get('recovered')]
+
+
+@pytest.mark.parametrize('way', ['excluded', 'off'])
+def test_a_question_whose_file_was_not_looked_at_waits_and_is_checked_when_it_is_tried_again(night, admissions, monkeypatch, way):  # noqa: F811
+    s, was = night, recovery.ask
+    s.reader = lambda text: 'nothing new'
+    lived_there(s)
+    s.export()
+    path = Path(of(s)['file'])
+    whole = path.read_bytes()
+    block = json.loads(Path(s.cfg).read_text())['recovery']
+
+    def cut_and_away(*args):
+        rid = was(*args)
+        path.write_bytes(whole[:90])
+        s.configure(**(dict(not_harvested=AWAY) if way == 'excluded' else dict(recovery=None)))
+        return rid
+    monkeypatch.setattr(recovery, 'ask', cut_and_away)
+    left = after(monkeypatch, harvest_sueno, 'flag', lambda: s.configure(not_harvested={}, recovery=block),
+                 lambda cfg, *args: args[:2] == ('owner', '100:1'))
+    s.night()
+    monkeypatch.setattr(recovery, 'ask', was)
+    assert admissions == [] and [rid for rid, (_, r) in s.pending().items() if r.get('recovered')]
+    left.clear()
+    s.configure(not_harvested={}, recovery=block)
+    answer_the_others(s)
+    s.sh('night')
+    s.night()
+    assert admissions == [] and path.read_bytes() == whole[:90]
+    s.export()
+    assert path.read_bytes() == whole
+    for _ in range(4):
+        if not admissions:
+            answer_the_others(s)
+            s.night()
+    assert admissions == ['100:1']
+
+
+def test_a_request_that_waits_is_the_same_after_an_export_that_adds_a_part(native, monkeypatch):  # noqa: F811
+    s, requests, dispatch = native, [], codex_memory_provider.dispatch
+    monkeypatch.setattr(codex_memory_provider, 'dispatch', lambda path, *args, **how: (
+        requests.append((path, path.read_bytes())), dispatch(path, *args, **how))[1])
+    s.reply = 'nothing new'
+    s.export()
+    module, name, when = BOUNDARIES['the reservation is written']
+    after(monkeypatch, module, name, lambda: CHANGES['excluded'][0](s), when)
+    s.night()
+    assert len(requests) == 1 and s.wire == []
+    s.configure(not_harvested={})
+    s.old.message(7, 'written later', NOW - 1 * DAY)
+    assert len(s.export()['parts']) == 2
+    s.night()
+    assert len(requests) == 3 and requests[1] == requests[0] and len(s.wire) == 2
+
+
 def test_an_export_that_gives_fewer_parts_than_were_cut_says_so_and_the_others_wait(night):  # noqa: F811
     s = night
     s.old.message(7, 'a question with a long answer', NOW - 9 * DAY, answer='a word ' * (125_000 // 7))
