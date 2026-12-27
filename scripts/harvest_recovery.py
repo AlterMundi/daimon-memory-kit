@@ -95,15 +95,19 @@ def settings(cfg):
     block = cfg.get('recovery')
     if block is None:
         return None
-    if not isinstance(block, dict) or set(block) - {'since', 'person', 'leave_out', 'first_question'} or not all(
+    if not isinstance(block, dict) or set(block) - {'since', 'person', 'chats', 'leave_out', 'first_question'} or not all(
             isinstance(block.get(key), str) and block[key].strip() for key in ('since', 'person')):
-        raise ValueError('recovery needs `since` and `person` (the name of who writes), and may have `leave_out`')
+        raise ValueError('recovery needs `since`, `person` (the name of who writes) and `chats`, and may have `leave_out`')
+    chats = block.get('chats')
+    if not isinstance(chats, list) or not chats or not all(
+            isinstance(c, str) and c.lstrip('-').isdigit() for c in chats):
+        raise ValueError('recovery chats is ["<chat>"]: the chats of the old store that may be read. No other one is')
     out, first = block.get('leave_out', {}), block.get('first_question', {})
     if not isinstance(out, dict) or not all(isinstance(why, str) and why.strip() for why in out.values()):
         raise ValueError('recovery leave_out is {"<chat>:<thread>": why}')
     if not isinstance(first, dict):
         raise ValueError('recovery first_question is {"<chat>:<thread>": when}')
-    return dict(since=harvest.parse_time(block['since']), person=block['person'].strip(), leave_out=out,
+    return dict(since=harvest.parse_time(block['since']), person=block['person'].strip(), chats=sorted(set(chats)), leave_out=out,
                 first_question={key: harvest.parse_time(at) for key, at in first.items()})
 
 
@@ -160,76 +164,96 @@ def message_event(at, message, human, person, transcript=None, text=None, origin
     return at, None, name, text, other
 
 
-def gateway_conversations(con, human, person, since):
-    """{conversation: {title, events, messages, unknown}} from the Gateway store: each message of a person, and
-    each answer that reached it, by the store's own link from one to the other. Each event ends with its own id."""
-    names = {(chat, thread): (title, sid) for sid, chat, thread, title in con.execute(
-        'SELECT id, chat_id, thread_id, session_title FROM sessions')}
+def check_owner(con, profile, since):
+    """Refuse the old store unless its own turns say that it is of this being, and of no other: by the being's reference
+    in the owner's binding. The name of a pool authorizes nothing."""
+    mine = harvest.pool_owner(profile)['being_ref']
+    if {ref for (ref,) in con.execute(
+            "SELECT DISTINCT json_extract(execution_body, '$.beingRef') FROM turns WHERE COALESCE(completed_at, started_at) >= ? "
+            "AND json_extract(execution_body, '$.beingRef') IS NOT NULL", (since.isoformat(),))} != {mine}:
+        raise ValueError('the turns of the old store do not say that it is of this being and of no other: nothing of it is read')
+
+
+def gateway_conversations(con, human, person, since, chats):
+    """({conversation: {title, events, messages, unknown}}, how many messages are of other chats) from the Gateway store: each
+    message of a person in the authorized `chats`, and each answer that reached it there, by the store's own link from one
+    to the other. What is of another chat, person or conversation is left out by its ids: its text is never read.
+    Each event ends with its own id."""
+    places = {sid: (chat, thread or 0) for sid, chat, thread in con.execute('SELECT id, chat_id, thread_id FROM sessions')}
+    among = f"IN ({','.join('?' * len(chats))})"
+    names = {(chat, thread or 0): title for chat, thread, title in con.execute(
+        f'SELECT chat_id, thread_id, session_title FROM sessions WHERE CAST(chat_id AS TEXT) {among}', chats)}
     found = {}
 
     def of(chat, thread):
-        key = f'{chat}:{thread or 0}'
-        title = names.get((chat, thread or 0), (None, None))[0]
-        return found.setdefault(key, dict(title=title or ('General' if not thread else f'thread {thread}'), events=[],
-                                          messages=0, unknown=0))
-    requests, results, sent = defaultdict(list), {}, defaultdict(list)
+        title = names.get((chat, thread or 0))
+        return found.setdefault(f'{chat}:{thread or 0}', dict(
+            title=title or ('General' if not thread else f'thread {thread}'), events=[], messages=0, unknown=0))
+    requests, sent = defaultdict(list), defaultdict(list)
     for rid, source in con.execute('SELECT id, input_id FROM interaction_requests'):
         requests[source].append(rid)
-    for request, result in con.execute(
-            "SELECT request_id, result_id FROM interaction_deliveries WHERE phase IN ('delivered','uncertain')"):
-        sent[request].append(result)
-    turns = {tid: (harness, harvest.parse_time(done or started), text or '') for tid, harness, started, done, text
-             in con.execute('SELECT id, execution_harness, started_at, completed_at, assistant_text FROM turns '
-                            'WHERE COALESCE(completed_at, started_at) >= ? AND private_handoff = 0', (since.isoformat(),))}
-    for result, turn, body in con.execute('SELECT id, local_turn, body FROM interaction_results'):
-        if turn in turns:
-            results[result] = (turn, body)
+    for request, result, reader, chat, thread, internal in con.execute(
+            "SELECT request_id, result_id, human_id, json_extract(doc, '$.origin.chat_id'), json_extract(doc, '$.origin.thread_id'), "
+            "json_extract(doc, '$.internal') FROM interaction_deliveries WHERE phase IN ('delivered','uncertain')"):
+        sent[request].append((result, None if internal else (reader, (chat, thread or 0))))
+    turns = {tid: (harness, harvest.parse_time(done or started), (writer, places.get(sid))) for
+             tid, sid, writer, harness, started, done in con.execute(
+                 'SELECT id, session_id, from_user_id, execution_harness, started_at, completed_at FROM turns '
+                 'WHERE COALESCE(completed_at, started_at) >= ? AND private_handoff = 0', (since.isoformat(),))}
+    of_turn = dict(con.execute('SELECT id, local_turn FROM interaction_results'))
     told = set()  # an answer to several messages is one answer
 
-    def answers(conversation, source, turn, at):
-        own = [(('result', result), *results[result]) for request in requests.get(source, []) for result in sent[request]
-               if result in results and results[result][1].strip()]
-        if not own and turn in turns and turns[turn][2].strip():
-            own = [(('turn', turn), turn, turns[turn][2])]
-        for key, number, text in own:
-            if key not in told:
+    def answers(conversation, place, sender, source, turn, at):
+        """Of this message: each answer that was sent to who wrote it, or to the paired person, where it was written."""
+        allowed = {(who, place) for who in (human, sender) if who is not None}
+        ways = [way for request in requests.get(source, []) for way in sent[request]]
+        own = [(f'result:{result}', of_turn.get(result), 'SELECT body FROM interaction_results WHERE id=?', result)
+               for result, to in ways if to in allowed]
+        if not ways and turn in turns and turns[turn][2] in allowed:
+            own = [(f'turn:{turn}', turn, 'SELECT assistant_text FROM turns WHERE id=?', turn)]
+        for key, number, body, which in own:
+            text = con.execute(body, (which,)).fetchone()[0] if number in turns and key not in told else None
+            if (text or '').strip():
                 told.add(key)
                 harness, when, _ = turns[number]
-                conversation['events'].append((max(when, at), harness or '', None, text.strip(), None, f'{key[0]}:{key[1]}'))
+                conversation['events'].append((max(when, at), harness or '', None, text.strip(), None, key))
     sources = dict(con.execute('SELECT update_id, id FROM interaction_sources WHERE update_id IS NOT NULL'))
-    voices = dict(con.execute("SELECT update_id, text FROM interaction_voice_inputs WHERE phase='committed'"))
-    texts = defaultdict(list)
+    texts, chat_of = defaultdict(list), "CAST(json_extract(u.payload_json, '$.message.chat.id') AS TEXT)"
+    written = ("FROM incoming_updates u LEFT JOIN original_ingress_order o ON o.channel='telegram' AND o.event_id=CAST(u.update_id AS TEXT) "
+               "WHERE COALESCE(o.captured_at, u.updated_at) >= ? AND u.status != 'journaled' "  # `journaled`: the new core received it
+               "AND COALESCE(json_extract(u.payload_json, '$.message.from.is_bot'), 0) = 0 "  # of other bots
+               "AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id=u.turn_id AND t.private_handoff=1) AND " + chat_of)
+    outside = con.execute(f'SELECT COUNT(*) {written} NOT {among}', (since.isoformat(), *chats)).fetchone()[0]
     for update, payload, turn, at, origin in con.execute(
-            "SELECT u.update_id, u.payload_json, u.turn_id, COALESCE(o.captured_at, u.updated_at), u.forwarded_origin_json FROM incoming_updates u "
-            "LEFT JOIN original_ingress_order o ON o.channel='telegram' AND o.event_id=CAST(u.update_id AS TEXT) "
-            "WHERE COALESCE(o.captured_at, u.updated_at) >= ? AND u.status != 'journaled' ORDER BY u.update_id",
-            (since.isoformat(),)):  # `journaled`: the new core received it
-        message = json.loads(payload).get('message') or {}
-        if not message or (message.get('from') or {}).get('is_bot'):
-            continue  # what other bots wrote is not the person's conversation
-        at = harvest.parse_time(at)
+            f'SELECT u.update_id, u.payload_json, u.turn_id, COALESCE(o.captured_at, u.updated_at), u.forwarded_origin_json {written} {among} '
+            'ORDER BY u.update_id', (since.isoformat(), *chats)):
+        message, at = json.loads(payload)['message'], harvest.parse_time(at)
         if at < since:
             continue
-        event = message_event(at, message, human, person, voices.get(update),
-                              origin=json.loads(origin) if origin else None)
+        sender = (message.get('from') or {}).get('id')
+        heard = con.execute("SELECT text FROM interaction_voice_inputs WHERE phase='committed' AND update_id=? AND human_id=?",
+                            (update, sender)).fetchone()
+        event = message_event(at, message, human, person, heard and heard[0], origin=json.loads(origin) if origin else None)
         if event is None:
             continue
-        conversation = of(message['chat']['id'], message.get('message_thread_id'))
+        place = message['chat']['id'], message.get('message_thread_id') or 0
+        conversation = of(*place)
         conversation['events'].append((*event, f'update:{update}'))
         conversation['messages'] += 1
-        texts[message['chat']['id'], message.get('message_thread_id') or 0, message_text(message)].append(at)
-        answers(conversation, sources.get(update), turn, at)
+        texts[(*place, message_text(message))].append(at)
+        answers(conversation, place, sender, sources.get(update), turn, at)
     inputs = {event: source for source, event in con.execute(
         "SELECT id, event_id FROM interaction_sources WHERE channel='conversation'")}
     for iid, turn, doc, at in con.execute(
-            'SELECT id, local_turn, doc, created_at FROM conversation_inputs WHERE human_id=? AND created_at >= ?',
-            (human, since.isoformat())):
+            'SELECT id, local_turn, doc, created_at FROM conversation_inputs c WHERE human_id=? AND created_at >= ? '
+            'AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id=c.local_turn AND t.private_handoff=1) '
+            f"AND CAST(json_extract(doc, '$.entry.chat_id') AS TEXT) {among}", (human, since.isoformat(), *chats)):
         doc = json.loads(doc)
-        text, entry, at = (doc.get('text') or '').strip(), doc.get('entry') or {}, harvest.parse_time(at)
-        if not text or 'chat_id' not in entry or any(
-                abs(at - other) < COPY for other in texts.get((entry['chat_id'], entry.get('thread_id') or 0, text), ())):
+        text, place, at = (doc.get('text') or '').strip(), (doc['entry']['chat_id'], doc['entry'].get('thread_id') or 0), \
+            harvest.parse_time(at)
+        if not text or any(abs(at - other) < COPY for other in texts.get((*place, text), ())):
             continue  # the Gateway's own copy of a Telegram message, read above. The same words later, or elsewhere, are others
-        conversation = of(entry['chat_id'], entry.get('thread_id'))
+        conversation = of(*place)
         if (doc.get('client') or {}).get('surface') != PERSON_SURFACE:
             conversation['unknown'] += 1  # a client wrote it, and nothing says that it was the person
             continue
@@ -237,12 +261,29 @@ def gateway_conversations(con, human, person, since):
         if event:
             conversation['events'].append((*event, f'input:{iid}'))
             conversation['messages'] += 1
-            answers(conversation, inputs.get(iid), turn, at)
-    return found
+            answers(conversation, place, human, inputs.get(iid), turn, at)
+    return found, outside
+
+
+# Who may see it, by the rule of the core itself: everyone there, or only the paired person. Another person's, and what is
+# for another conversation, is not read.
+SEEN = ("(json_extract(body, '$.audience.kind')='everyone' OR json_extract(body, '$.audience.kind')='human' "
+        "AND CAST(json_extract(body, '$.audience.id') AS TEXT)=?)")
+
+
+def answered_here(delivery, key, mine):
+    """Whether a delivery answers one of `mine` in this conversation. What was written in the app is answered in the
+    place of the same chat where it was written."""
+    to = delivery.get('destination') or {}
+    where = str(to.get('conversation'))
+    return bool(to.get('surface') not in (None, 'internal') and (
+        where == key or to['surface'] == 'web' and where.split(':')[0] == key.split(':')[0])
+        and set(delivery.get('covers') or mine) & set(mine))
 
 
 def core_conversation(database, key, title, human, person, since, before):
-    """The same, for one Topic of the new core, from its own store: from `since` until its first question."""
+    """The same, for one Topic of the new core, from its own store: from `since` until its first question. Each original and
+    each delivery by its own audience, and an answer only where the message was written."""
     low, high = since.timestamp() * 1000, before.timestamp() * 1000
     events, messages, seen = [], 0, set()
 
@@ -251,8 +292,10 @@ def core_conversation(database, key, title, human, person, since, before):
     with closing(harvest.open_core_readonly(database)) as con:
         docs = {kind: [json.loads(body) for (body,) in con.execute(
             "SELECT body FROM docs WHERE kind=? AND json_extract(body, '$.conversation')=?", (kind, key))]
-            for kind in ('original', 'turn', 'session')}
-        said = {o['id']: o for o in docs['original'] if (o.get('author') or {}).get('kind') == 'human'}
+            for kind in ('turn', 'session')}
+        said = {oid: json.loads(body) for oid, body in con.execute(
+            "SELECT id, body FROM docs WHERE kind='original' AND json_extract(body, '$.conversation')=? "
+            f"AND json_extract(body, '$.author.kind')='human' AND {SEEN}", (key, str(human)))}
         harness = {s['id']: s.get('harness') for s in docs['session']}
         for turn in docs['turn']:
             at = (turn.get('state') or {}).get('at')
@@ -275,10 +318,11 @@ def core_conversation(database, key, title, human, person, since, before):
                     events.append((*event, oid))
                     messages += 1
             parts = [json.loads(body) for (body,) in con.execute(
-                "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn')=?", (turn['id'],))]
-            text = '\n\n'.join(p['text'].strip() for p in sorted(parts, key=lambda p: p.get('part') or 0) if p.get('kind') == 'answer'
-                               and (p.get('destination') or {}).get('surface') != 'internal'
-                               and (p.get('state') or {}).get('state') in ('published', 'uncertain') and p.get('text'))
+                "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn')=? "
+                f"AND json_extract(body, '$.kind')='answer' AND {SEEN}", (turn['id'], str(human)))
+                if answered_here(json.loads(body), key, mine)]
+            text = '\n\n'.join(p['text'].strip() for p in sorted(parts, key=lambda p: p.get('part') or 0)
+                               if (p.get('state') or {}).get('state') in ('published', 'uncertain') and p.get('text'))
             if text:
                 events.append((when(at), harness.get(turn.get('session')) or '', None, text, None, turn['id']))
     return dict(title=title, events=events, messages=messages, unknown=0)
@@ -312,14 +356,16 @@ def cut(events, label, limit=PART_CHARS):
 
 def gather(cfg, profile, wanted=(), cores=None):
     """(the conversations with all their events, the Topics that the harvest asks, what cannot be read now, where the core of
-    each one that was read is). `cores`: the ones of parts that were made, for a Topic that is not asked any more."""
+    each one that was read is, how many messages are of chats that nobody authorized). `cores`: the ones of parts that were
+    made, for a Topic that is not asked any more: each is read only if it still is this being's, of that conversation."""
     chosen, now = settings(cfg), sueno_watch.now()
     if chosen is None:
         raise ValueError('sueno.json has no recovery block')
     human, person, since = cfg['watch']['human_id'], chosen['person'], chosen['since']
     with closing(sueno_watch.open_ro(cfg['gateway_db'])) as con:
         con.execute('BEGIN')  # one view of the store
-        conversations = gateway_conversations(con, human, person, since)
+        check_owner(con, profile, since)
+        conversations, outside = gateway_conversations(con, human, person, since, chosen['chats'])
 
     def add(key, spec, title, before):
         entry = json.loads(harvest.entry_file(spec).read_text())
@@ -352,12 +398,12 @@ def gather(cfg, profile, wanted=(), cores=None):
             add(key, spec, title, before)
             read[key] = dict(spec=dict(entry=str(harvest.entry_file(spec))), title=title, before=before.isoformat())
     for key, core in (cores or {}).items():
-        if key not in named:
+        if key not in named and harvest.not_owned(dict(core['spec'], conversation=key), profile['being']) is None:
             add(key, core['spec'], core['title'], harvest.parse_time(core['before']))
     if unknown:
         raise ValueError(f"nobody kept where the first question of {', '.join(unknown)} began: say it in recovery "
                          'first_question, or leave it out')
-    return conversations, named, not_yet, read
+    return conversations, named, not_yet, read, outside
 
 
 def labels(profile):
@@ -407,7 +453,7 @@ def export(cfg, profile, *, apply=False):
     taken, wanted = defaultdict(set), set(state.get('wanted', []))
     for part in state['parts']:
         taken[part['conversation']].update(part['events'])
-    conversations, named, not_yet, cores = gather(cfg, profile, wanted)
+    conversations, named, not_yet, cores, state['outside'] = gather(cfg, profile, wanted)
     label = labels(profile)
     files, left_out, state['unknown_writers'] = {}, [], {}
     for key, conversation in sorted(conversations.items(), key=lambda c: min((e[0] for e in c[1]['events']), default=now)):
@@ -803,6 +849,8 @@ def told(cfg, profile):
             for one in state['left_out']]
     out += [f"{p['title']}, part {p['n']} of {p['of']}: not harvested, {away[p['conversation']]}{kept(p)}" for p in kept_away]
     out += [f'{unknown} text(s) that came through a client, with nothing that says that the person wrote them'] * bool(unknown)
+    out += [f"{state['outside']} message(s) of chats that recovery `chats` does not name, and nothing of them was read"] * bool(
+        state.get('outside'))
     out += [f'{since}: `harvest_recovery.py export --apply` adds it'] * bool(since)
     lines.append(f"recovery ended: {len(answers)} part(s) of {len({a['destination'] for a in answers.values()})} "
                  'conversation(s) read. ' + ('Left out:' if out or state.get('not_yet') else 'Nothing was left out.'))
@@ -924,7 +972,7 @@ def main(argv=None):
     print(json.dumps(dict(
         made=made, written=bool(a.apply and made or a.what), conversations=rows, left_out=state['left_out'],
         parts_left_out=[dict(part=name_of(p), title=p['title'], n=p['n'], why=p['why']) for p in state['parts'] if p.get('why')],
-        not_exported=state.get('not_yet', []), unknown_writers=state.get('unknown_writers', {}), stopped=held,
+        not_exported=state.get('not_yet', []), unknown_writers=state.get('unknown_writers', {}), outside=state.get('outside', 0), stopped=held,
         ended=state.get('ended')), ensure_ascii=False, indent=1))
     return 0
 

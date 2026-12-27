@@ -15,12 +15,14 @@ import harvest_sueno
 import session_harvest as harvest
 import sueno_watch
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    NOW, ONE_PRACTICE, core_delivery, core_profile, core_store, flag_path, harvest_original, lived, profile, put_docs, set_owner)
+    FIXTURE_BEING, NOW, ONE_PRACTICE, OTHER_BEING, attribution_files, core_delivery, core_profile, core_store,
+    flag_path, harvest_original, lived, profile, put_docs, set_owner)
 from tests.test_sueno import HUMAN, human_turn, nights  # noqa: F401 - fixture
 from tests.test_sueno_writes import DAY, alone, last_sleep  # noqa: F401 - fixture
 
 SINCE = NOW - 20 * DAY
 TURN, GATHER = recovery.native_turn, recovery.gather  # the real ones
+BLOCK = dict(since=SINCE.isoformat(), person='Nic', chats=['100'])
 LESSON = ONE_PRACTICE.format('{}')
 SAID = ('<harvest>{"items":[{"kind":"lesson","text":"Ada taught us to wait","destination":"dmk","why_durable":"w",'
         '"said_by":"Ada","already_in":"11111111-2222-4333-8444-555555555555"}]}</harvest>')
@@ -38,12 +40,13 @@ class Old:
                     updated_at TEXT, forwarded_origin_json TEXT);
                 CREATE TABLE original_ingress_order(channel TEXT, event_id TEXT, captured_at TEXT);
                 CREATE TABLE turns(id INTEGER PRIMARY KEY, session_id INTEGER, assistant_text TEXT, started_at TEXT,
-                    completed_at TEXT, execution_harness TEXT, private_handoff INTEGER DEFAULT 0);
+                    completed_at TEXT, execution_harness TEXT, private_handoff INTEGER DEFAULT 0, from_user_id INTEGER,
+                    execution_body TEXT);
                 CREATE TABLE interaction_sources(id TEXT, update_id INTEGER, channel TEXT, event_id TEXT);
                 CREATE TABLE interaction_requests(id TEXT, input_id TEXT);
-                CREATE TABLE interaction_deliveries(request_id TEXT, result_id TEXT, phase TEXT);
+                CREATE TABLE interaction_deliveries(request_id TEXT, result_id TEXT, phase TEXT, human_id INTEGER, doc TEXT);
                 CREATE TABLE interaction_results(id TEXT, local_turn INTEGER, body TEXT);
-                CREATE TABLE interaction_voice_inputs(update_id INTEGER, phase TEXT, text TEXT);
+                CREATE TABLE interaction_voice_inputs(update_id INTEGER, phase TEXT, text TEXT, human_id INTEGER);
                 CREATE TABLE conversation_inputs(id TEXT, human_id INTEGER, local_turn INTEGER, doc TEXT, created_at TEXT);''')
 
     def put(self, sql, *values):
@@ -51,27 +54,34 @@ class Old:
             con.execute(sql, values)
             con.commit()
 
-    def topic(self, thread, title):
-        self.put('INSERT INTO sessions(chat_id, thread_id, session_title) VALUES (100,?,?)', thread, title)
+    def topic(self, thread, title, chat=100):
+        self.put('INSERT INTO sessions(chat_id, thread_id, session_title) VALUES (?,?,?)', chat, thread, title)
 
-    def turn(self, harness, text, at, handoff=0):
+    def turn(self, harness, text, at, handoff=0, *, place=(100, 7), human=HUMAN, being=FIXTURE_BEING):
         self.n += 1
-        self.put('INSERT INTO turns VALUES (?,1,?,?,?,?,?)', self.n, text, at.isoformat(), at.isoformat(), harness, handoff)
+        self.put('INSERT INTO turns VALUES (?,(SELECT id FROM sessions WHERE chat_id=? AND thread_id=?),?,?,?,?,?,?,?)', self.n,
+                 *place, text, at.isoformat(), at.isoformat(), harness, handoff, human,
+                 json.dumps(dict(beingRef=being, embodimentId='embodiment:x')) if being else None)
         return self.n
 
-    def message(self, thread, text, at, *, origin=None, answer=None, harness='codex', sender=None, status='handled', phase='delivered', **more):
+    def sent(self, request, result, *, phase='delivered', place=(100, 7), human=HUMAN, **more):
+        self.put('INSERT INTO interaction_deliveries VALUES (?,?,?,?,?)', request, result, phase, human, json.dumps(dict(
+            origin=dict(chat_id=place[0], thread_id=place[1], message_id=1), **more)))
+
+    def message(self, thread, text, at, *, origin=None, answer=None, harness='codex', sender=None, status='handled', phase='delivered',
+                chat=100, sent=None, **more):
         """A person's message; its answer goes through the store's own link."""
         self.n += 1
         u = self.n
         self.put('INSERT INTO incoming_updates VALUES (?,?,?,NULL,?,?)', u, json.dumps(dict(message={
-            'message_thread_id': thread, 'chat': dict(id=100), 'from': sender or dict(id=HUMAN, is_bot=False, first_name='Nic'),
+            'message_thread_id': thread, 'chat': dict(id=chat), 'from': sender or dict(id=HUMAN, is_bot=False, first_name='Nic'),
             **({'text': text} if text else {}), **more})), status, at.isoformat(), json.dumps(origin) if origin else None)
         self.put("INSERT INTO interaction_sources VALUES (?,?,'telegram:1',?)", f's{u}', u, str(u))
         self.put('INSERT INTO interaction_requests VALUES (?,?)', f'r{u}', f's{u}')
         if answer:
-            turn = self.turn(harness, '', at + dt.timedelta(minutes=1))
+            turn = self.turn(harness, '', at + dt.timedelta(minutes=1), place=(chat, thread))
             self.put('INSERT INTO interaction_results VALUES (?,?,?)', f'x{u}', turn, answer)
-            self.put('INSERT INTO interaction_deliveries VALUES (?,?,?)', f'r{u}', f'x{u}', phase)
+            self.sent(f'r{u}', f'x{u}', **dict(dict(phase=phase, place=(chat, thread)), **(sent or {})))
         return u
 
 
@@ -89,7 +99,7 @@ def night(alone, old, monkeypatch):  # noqa: F811
     """Sleeps with a recovery, whose reader is `s.reader`."""
     s = alone
     s.budget(initial_lookback_days=30)
-    s.configure(recovery=dict(since=SINCE.isoformat(), person='Nic'))
+    s.configure(recovery=dict(BLOCK))
     s.old, s.asked = old, []
     monkeypatch.setattr(recovery, 'gather', lambda cfg, *args, **how: GATHER(dict(cfg, gateway_db=str(old.path)), *args, **how))
     s.reader = lambda text: LESSON.replace('{}', f'lesson{len(s.asked)}')
@@ -111,6 +121,11 @@ def night(alone, old, monkeypatch):  # noqa: F811
     return s
 
 
+def seen(doc, kind='everyone', **who):
+    """A record of the core, with who may see it (model.rs Audience)."""
+    return dict(doc, audience=dict(kind=kind, **who))
+
+
 def text_of(state, conversation='100:7'):
     return ''.join(Path(p['file']).read_text() for p in state['parts'] if p['conversation'] == conversation)
 
@@ -128,7 +143,7 @@ def test_only_what_the_person_and_the_daimon_wrote_is_exported(night):
     s.old.turn('codex', 'said to nobody', at)
     s.old.message(7, None, at, voice={'file_id': 'x'})
     heard = s.old.message(7, None, at, voice={'file_id': 'y'})
-    s.old.put("INSERT INTO interaction_voice_inputs VALUES (?,'committed','what the voice said')", heard)
+    s.old.put("INSERT INTO interaction_voice_inputs VALUES (?,'committed','what the voice said',?)", heard, HUMAN)
     s.old.message(7, 'my password: hunter2hunter2', at)
     said = text_of(s.export())
     for word in ('question 0', 'answer 2', 'never sent', '[voice: its text is not kept]', 'what the voice said', '[withheld secret]'):
@@ -156,7 +171,7 @@ def test_an_answer_to_several_messages_is_there_once_and_one_kept_on_its_turn_to
     s, at = night, NOW - 9 * DAY
     first = s.old.message(7, 'one', at, answer='for the two of them')
     second = s.old.message(7, 'two', at)
-    s.old.put("INSERT INTO interaction_deliveries VALUES (?,?,'delivered')", f'r{second}', f'x{first}')
+    s.old.sent(f'r{second}', f'x{first}')
     third = s.old.message(7, 'three', at)
     s.old.put('UPDATE incoming_updates SET turn_id=? WHERE update_id=?', s.old.turn('claude', 'kept on the turn', at), third)
     state = s.export()
@@ -178,7 +193,7 @@ def test_no_part_is_longer_than_its_bound_and_nothing_is_lost_between_them(night
 
 def test_what_is_left_out_has_its_reason(night):
     s = night
-    s.configure(recovery=dict(since=SINCE.isoformat(), person='Nic', leave_out={'100:8': 'a trial'}))
+    s.configure(recovery=dict(BLOCK, leave_out={'100:8': 'a trial'}))
     s.old.topic(8, 'Trial')
     s.old.topic(9, 'Short')
     s.old.message(9, 'hello', NOW - 5 * DAY)
@@ -201,8 +216,8 @@ def test_what_is_left_out_has_its_reason(night):
 
 
 def test_the_settings_are_checked(night):
-    for wrong in (dict(person='Nic'), dict(since='2026-12-01', person=' '), dict(since='2026-12-01', person='N', leave_out={'1:2': ''}),
-                  dict(since='2026-12-01', person='N', other=1), 'yes'):
+    for wrong in (dict(person='Nic'), dict(since='2026-12-01', person=' '), dict(BLOCK, leave_out={'1:2': ''}),
+                  dict(BLOCK, other=1), dict(BLOCK, chats=[]), dict(BLOCK, chats='100'), dict(since='2026-12-01', person='N'), 'yes'):
         night.configure(recovery=wrong)
         with pytest.raises(ValueError, match='recovery'):
             harvest_sueno.load(night.cfg)
@@ -218,7 +233,7 @@ def test_an_export_that_would_ask_twice_stops_until_somebody_says_where_the_firs
     with pytest.raises(ValueError, match='CoreCodex'):
         s.export()
     assert s.state() is None
-    s.configure(recovery=dict(since=SINCE.isoformat(), person='Nic', first_question={'100:2': (NOW - 3 * DAY).isoformat()}))
+    s.configure(recovery=dict(BLOCK, first_question={'100:2': (NOW - 3 * DAY).isoformat()}))
     assert s.export()['parts']
 
 
@@ -476,12 +491,12 @@ def test_what_a_topic_lived_in_the_core_before_its_first_question_is_its_own_par
     docs = []
     for n in range(3):
         oid, tid = f'o-early{n}', f't-e{n + 10:010d}'
-        docs += [('original', dict(id=oid, conversation='100:2', author=dict(kind='human', id=str(HUMAN)), text=f'early {n}',
+        docs += [('original', dict(id=oid, conversation='100:2', author=dict(kind='human', id=str(HUMAN)), text=f'early {n}', audience=dict(kind='everyone'),
                                    receipts=dict(reception=at + n), envelope=dict(raw=dict(message={'from': {'first_name': 'Nic'}})))),
                  ('turn', dict(id=tid, session='100:2~1', conversation='100:2', originals=[oid],
                                state=dict(state='finished', result=dict(result='completed'), at=at + n))),
-                 ('delivery', core_delivery(tid, f'reply {n}', covers=[oid], surface='telegram')),
-                 ('delivery', core_delivery(tid, 'a word to another Topic', covers=[oid], surface='internal'))]
+                 ('delivery', seen(core_delivery(tid, f'reply {n}', covers=[oid], surface='telegram'))),
+                 ('delivery', seen(core_delivery(tid, 'a word to another Topic', covers=[oid], surface='internal')))]
     docs.append(('original', dict(id='o-other', conversation='100:2', author=dict(kind='conversation', id='100:9'), text='between Topics')))
     put_docs(core_store(s.profile), *docs)
     s.budget(initial_lookback_days=10)
@@ -815,7 +830,7 @@ def early(s, conversation='100:2'):
     at, docs = int((NOW - 18 * DAY).timestamp() * 1000), []
     for n in range(3):
         oid, tid = f'o-early{n}', f't-e{n + 10:010d}'
-        docs += [('original', dict(id=oid, conversation=conversation, author=dict(kind='human', id=str(HUMAN)), text=f'early {n}',
+        docs += [('original', dict(id=oid, conversation=conversation, author=dict(kind='human', id=str(HUMAN)), text=f'early {n}', audience=dict(kind='everyone'),
                                    receipts=dict(reception=at + n), envelope={})),
                  ('turn', dict(id=tid, session=f'{conversation}~1', conversation=conversation, originals=[oid],
                                state=dict(state='finished', result=dict(result='completed'), at=at + n)))]
@@ -1071,3 +1086,133 @@ def test_the_turn_of_a_part_that_was_cut_and_then_left_out_keeps_no_text(night, 
     assert not (turns / part['id']).exists()
     s.night()
     assert not turns.exists() and s.files() == []
+
+
+# The second reading of #179. 1: whose a text is, before it is read.
+
+GUEST = dict(id=222, is_bot=False, first_name='Ada')
+
+
+@pytest.fixture
+def handled(monkeypatch):
+    """Every text that the exporter made something of."""
+    texts, was = [], recovery.message_event
+
+    def event(at, message, *args, **how):
+        texts.append(json.dumps([message, how.get('text')]))
+        return was(at, message, *args, **how)
+    monkeypatch.setattr(recovery, 'message_event', event)
+    return texts
+
+
+def test_a_chat_that_nobody_authorized_is_not_read(night, handled):
+    s = night
+    for n in range(3):
+        s.old.message(0, f'foreign {n}', NOW - 6 * DAY, chat=222, sender=GUEST, answer=f'reply {n}')
+    state = s.export()
+    assert {p['conversation'] for p in state['parts']} == {'100:7'} and not any('foreign' in text for text in handled)
+    assert state['left_out'] == [] and state['outside'] == 3
+    s.night()
+    assert '3 message(s) of chats that recovery `chats` does not name' in last_sleep(s)
+
+
+def test_an_answer_is_read_only_where_it_was_sent_and_for_whom(night):
+    s, at = night, NOW - 6 * DAY
+    s.old.message(7, 'one', at, answer='for another person', sent=dict(human=222))
+    s.old.message(7, 'two', at, answer='said in another chat', sent=dict(place=(222, 0)))
+    s.old.message(7, 'three', at, answer='said in another Topic', sent=dict(place=(100, 9)))
+    s.old.message(7, 'four', at, answer='between Topics', sent=dict(internal=True))
+    for n, turn in enumerate((dict(human=222), dict(place=(222, 0)), dict(handoff=1))):
+        s.old.topic(0, 'Elsewhere', chat=222)
+        u = s.old.message(7, f'turn {n}', at)
+        s.old.put('UPDATE incoming_updates SET turn_id=? WHERE update_id=?', s.old.turn('codex', f'kept elsewhere {n}', at, **turn), u)
+    u = s.old.message(7, 'five', at, answer='refused by its place', sent=dict(place=(222, 0)))  # nor from its turn
+    s.old.put("UPDATE turns SET assistant_text='the same, from its turn' WHERE id=?", u + 1)
+    s.old.put('UPDATE incoming_updates SET turn_id=? WHERE update_id=?', u + 1, u)
+    said = text_of(s.export())
+    for word in ('one', 'two', 'three', 'four', 'five', 'answer 0'):
+        assert word in said
+    for word in ('another person', 'another chat', 'another Topic', 'between', 'elsewhere', 'its place', 'its turn'):
+        assert word not in said
+
+
+def test_a_guest_of_an_authorized_space_stays_with_their_name(night):
+    s = night
+    s.configure(recovery=dict(BLOCK, chats=['100', '-300']))
+    s.old.topic(4, 'Shared', chat=-300)
+    for n in range(3):
+        s.old.message(4, f'of the guest {n}', NOW - 6 * DAY, chat=-300, sender=GUEST, answer=f'to the guest {n}', sent=dict(human=222))
+    state = s.export()
+    said = text_of(state, '-300:4')
+    assert said.count('· Ada') == 3 and 'to the guest 2' in said
+    assert next(p for p in state['parts'] if p['conversation'] == '-300:4')['others'] == ['Ada']
+
+
+@pytest.mark.parametrize('beings', [(OTHER_BEING,), (FIXTURE_BEING, OTHER_BEING), (None,)])
+def test_the_old_store_of_another_being_is_not_read(night, handled, beings):
+    """Also with the same name in the labels: the name of a pool is no authorization."""
+    s = night
+    s.old.put('UPDATE turns SET execution_body=NULL')
+    for being in beings:
+        s.old.turn('codex', 'x', NOW - 5 * DAY, being=being)
+    with pytest.raises(ValueError, match='do not say that it is of this being'):
+        s.export()
+    assert s.state() is None and handled == []
+
+
+def test_what_the_core_keeps_for_another_person_is_not_read(night, handled):
+    s = night
+    early(s)
+    at, docs = int((NOW - 18 * DAY).timestamp() * 1000), []
+    for n, audience in enumerate([dict(kind='human', id='222')] * 3 + [dict(kind='conversation', id='100:9'), None]):
+        oid, tid = f'o-private{n}', f't-e{n + 40:010d}'
+        docs += [('original', dict(id=oid, conversation='100:2', author=dict(kind='human', id=str(HUMAN)), text=f'private {n}',
+                                   receipts=dict(reception=at), envelope={}, audience=audience)),
+                 ('turn', dict(id=tid, session='100:2~1', conversation='100:2', originals=[oid], state=dict(state='finished', at=at))),
+                 ('delivery', dict(core_delivery(tid, f'secret reply {n}', covers=[oid], surface='telegram'), audience=audience))]
+    # Of the conversation: what only its person sees, and three answers that are not for here.
+    docs += [('original', dict(id='o-own', conversation='100:2', author=dict(kind='human', id=str(HUMAN)), text='only for me',
+                               receipts=dict(reception=at), envelope={}, audience=dict(kind='human', id=str(HUMAN)))),
+             ('turn', dict(id='t-e0000000050', session='100:2~1', conversation='100:2', originals=['o-own', 'o-private0'],
+                           state=dict(state='finished', at=at)))]
+    for text, kind, who, conversation, covers in (
+            ('own answer', 'human', dict(id=str(HUMAN)), '100:2', ['o-own']), ('hidden 1', 'human', dict(id='222'), '100:2', ['o-own']),
+            ('hidden 2', 'everyone', {}, '222:0', ['o-own']), ('hidden 3', 'everyone', {}, '100:2', ['o-private0'])):
+        docs.append(('delivery', seen(core_delivery('t-e0000000050', text, covers=covers, surface='telegram', conversation=conversation),
+                                      kind, **who)))
+    put_docs(core_store(s.profile), *docs)
+    said = text_of(s.export(), '100:2')
+    assert 'early 0' in said and 'only for me' in said and 'own answer' in said
+    assert 'private' not in said and 'secret' not in said and 'hidden' not in said
+    assert not any('private' in text for text in handled)
+
+
+def test_what_was_written_in_the_app_is_answered_in_its_chat(night):
+    s = night
+    early(s)
+    put_docs(core_store(s.profile), *[('delivery', seen(core_delivery(
+        't-e0000000010', text, covers=['o-early0'], surface='web', conversation=place))) for text, place in (
+            ('in the app', '100:1'), ('of another chat', '222:1'))])
+    said = text_of(s.export(), '100:2')
+    assert 'in the app' in said and 'another chat' not in said
+
+
+@pytest.mark.parametrize('changed', [dict(being='another-being'), dict(conversation=dict(id='222:2', name='X')), None])
+def test_a_core_that_left_the_inventory_is_checked_again_before_its_text_is_made_anew(night, changed):
+    s = night
+    early(s)
+    s.export()
+    part = of(s, '100:2')
+    text = Path(part['file']).read_text()
+    Path(part['file']).unlink()
+    value = json.loads(s.profile_path.read_text())
+    for source in harvest.inventory_sources(value):
+        source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:2']
+    s.profile_path.write_text(json.dumps(value))
+    entry = s.tmp / 'state' / 'daimon-corecodex' / 'entry.json'
+    entry.write_text(json.dumps(dict(json.loads(entry.read_text()), **(changed or {}))))
+    recovery.prepare(harvest_sueno.load(s.cfg)[0], harvest.load_profile(str(s.profile_path)))
+    if changed is None:
+        assert Path(part['file']).read_text() == text
+    else:
+        assert not Path(part['file']).exists() and not of(s, '100:2').get('why')

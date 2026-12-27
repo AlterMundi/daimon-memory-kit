@@ -413,14 +413,9 @@ def turn_ordinal(turn_id):
     return int(match.group(1))
 
 
-def decide(spec, being):
-    """One pair's decision, from its own declarations only: None (ask) or why it is held.
-
-    A conjunction of exact equalities, so anything absent, empty, padded or of another type
-    matches nothing and holds; nothing another entry declares can hold or release the pair.
-    It never raises: whatever reading the pair's own data raises holds that pair only, and a
-    path of its own that is not absolute holds it as `path_rejected:<field>`.
-    """
+def not_owned(spec, being):
+    """Why a pair's store is not read as this being's own conversation, or None: its entry is of `being` and serves exactly
+    that conversation, and its core has it, with no arbiter. Whatever reading it raises is a reason too."""
     key = spec['conversation']
     try:
         entry = require(json.loads(entry_file(spec).read_text()), dict, 'entry.json')
@@ -434,11 +429,28 @@ def decide(spec, being):
         record = json.loads(row[0]) if row else None
         if not isinstance(record, dict) or record.get('id') != key or record.get('arbiter') is not False:
             return f'its core store has no record of {key} with arbiter: false'
-        flags = entry.get('flag_store')
-        if not isinstance(flags, str) or ownership([flags], key, {}) != ('owner', 'new'):
-            return f'its own engine flag store does not say new for {key}'
     except PathRejected as refused:  # refused, never read around; the other pairs go on
         return f'path_rejected:{refused.what} ({refused})'
+    except Exception as error:  # noqa: BLE001 - anything from the pair's own data holds that pair only
+        return f'unreadable ({type(error).__name__}: {error})'
+    return None
+
+
+def decide(spec, being):
+    """One pair's decision, from its own declarations only: None (ask) or why it is held.
+
+    A conjunction of exact equalities, so anything absent, empty, padded or of another type
+    matches nothing and holds; nothing another entry declares can hold or release the pair.
+    It never raises: whatever reading the pair's own data raises holds that pair only, and a
+    path of its own that is not absolute holds it as `path_rejected:<field>`.
+    """
+    key, why = spec['conversation'], not_owned(spec, being)
+    if why:
+        return why
+    try:
+        flags = json.loads(entry_file(spec).read_text()).get('flag_store')
+        if not isinstance(flags, str) or ownership([flags], key, {}) != ('owner', 'new'):
+            return f'its own engine flag store does not say new for {key}'
     except Exception as error:  # noqa: BLE001 - anything from the pair's own data holds that pair only
         return f'unreadable ({type(error).__name__}: {error})'
     return None
