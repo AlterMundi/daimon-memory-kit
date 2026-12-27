@@ -11,6 +11,8 @@
   chats that `chats` names are read, of a store that says it is this being's, and only what the person could see.
   `not_harvested` in `sueno.json` names what is not to be read, at any step.
 - `consolidate --apply --drop` also gives up an item that can never be applied, not only a possible duplicate.
+- The check of manual embedding receivers gives each read 25 seconds and each receiver 110, enough for all
+  its reads. With 12 and 42, a loaded host was reported as an unavailable memory.
 
 ## [3.24.1] — 2026-12-27
 
