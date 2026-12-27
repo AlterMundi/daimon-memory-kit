@@ -1,169 +1,388 @@
-"""One permission over what is recovered, read at each effect: every effect goes through it, and one that is added outside
-it fails here."""
+"""One permission over what is recovered, asked once for each effect, beside it: giving text to a reader, and writing a
+memory. The six cases of the design are here; an effect that is added outside the permission fails the fourth."""
 import ast
 import json
-import re
+import sys
 from pathlib import Path
 
 import pytest
 
+import codex_memory_provider
 import harvest_permission as permission
 import harvest_recovery as recovery
 import harvest_sueno
 import session_harvest as harvest
 from tests.test_harvest_recovery import (  # noqa: F401 - fixtures
     BLOCK, LESSON, NOW, DAY, admissions, alone, core_profile, early, lived_there, native, night, nights, of, old, profile)
+from tests.test_sueno_writes import last_sleep
 
 SCRIPTS = Path(recovery.__file__).parent
-# What can get to a text, a reader, a record, a Topic or a memory, by the name it is called with.
-SINKS = {'execute', 'open', 'fdopen', 'read_text', 'read_bytes', 'write_text', 'write_bytes', 'replace', 'copy', 'copyfile', 'checkpoint',
-         'dispatch', 'turn', 'native_turn', 'accept_read', '_accept', 'ingest', 'collect_answer', 'flag', 'perform', 'consolidate', 'run',
-         'Popen', 'run_native_turn'}
-# What gives the permission: the name, and which argument is the effect that is done only then.
-GATES = {'harvest_recovery': {'through', 'read', 'get'}, 'harvest_sueno': {'permitted'}, 'session_harvest': {'permit'}}
-# Everything else that has the name of one, and why it is no effect over a recovered text.
-APART = {
-    'harvest_recovery': {
-        ('load', 'read_text'): 'the state, which has no text', ('save', 'checkpoint'): 'the state, which has no text',
-        ('message_text', 'replace'): None, ('stamp', 'replace'): None,
-        ('add', 'read_text'): 'an entry.json', ('native_turn', 'read_text'): "the worker's profile, and the receipt of the turn that was made",
-        ('write_text', 'open'): 'only `publish` calls it, through the permission', ('write_text', 'fdopen'): 'the same',
-        ('write_text', 'replace'): 'the same'},
-    'harvest_sueno': {
-        ('load', 'read_text'): 'sueno.json', ('stop', 'write_text'): 'STOP', ('main', 'read_text'): 'STOP',
-        ('flag', 'run'): 'the command itself: `admit` calls it for a question, through the permission',
-        ('admit', 'flag'): 'who owns the conversation', ('in_journal', 'flag'): 'what the journal has',
-        ('tell_and_report', 'read_text'): 'the night report', ('tell_and_report', 'write_text'): 'the night report',
-        ('write', 'consolidate'): 'it is given `permit`, for each item'},
-}
-# What the exporter may read of a store before the permission: ids, places, times and kinds.
-METADATA = {
-    'execution_body': {'$.beingRef'}, 'doc': {'$.origin.chat_id', '$.origin.thread_id', '$.internal', '$.entry.chat_id',
-                                              '$.entry.thread_id', '$.client.surface'},
-    'u.payload_json': {'$.message.chat.id', '$.message.message_thread_id', '$.message.from.id', '$.message.from.is_bot'},
-    'body': {'$.' + key for key in (
-        'audience.kind', 'audience.id', 'author.kind', 'conversation', 'receipts.reception', 'harness', 'session', 'state.at', 'state.state',
-        'originals', 'turn', 'kind', 'covers', 'part', 'destination.surface', 'destination.conversation')}}
-TEXTS = re.compile(r'\b(body|doc|payload_json|assistant_text|forwarded_origin_json|execution_body|text|raw|\*)(?!\w)')
+GIVE, WRITE = 'give text to a reader', 'write a memory'
+AWAY = {'100:7': 'it moves', '100:1': 'it moves', '100:2': 'it moves'}
+
+
+def stop(s):
+    s.stop.parent.mkdir(parents=True, exist_ok=True)
+    s.stop.touch()
+
+
+# What takes the permission away, and what gives it back and goes on: with STOP the same sleep, otherwise the next one.
+CHANGES = dict(excluded=(lambda s: s.configure(not_harvested=AWAY), lambda s: (s.configure(not_harvested={}), s.night())),
+               stop=(stop, lambda s: (s.stop.unlink(), s.sh('night'))))
+
+
+def answer_the_others(s):
+    for rid, (_, record) in s.pending().items():
+        if not record.get('recovered'):
+            s.nothing(rid)
+
+
+def without(s, conversation):
+    """The harvest does not ask this Topic any more: the sleep reads its parts."""
+    value = json.loads(s.profile_path.read_text())
+    for source in harvest.inventory_sources(value):
+        source['entries'] = [e for e in source['entries'] if e['conversation'] != conversation]
+    s.profile_path.write_text(json.dumps(value))
+
+
+# 1. Being in the list excludes. Its reason is for people, and never decides.
+
+@pytest.mark.parametrize('blank', ['', '  ', None, 0, []])
+def test_a_reason_that_is_empty_excludes_the_same_and_is_warned_of(night, capsys, blank):  # noqa: F811
+    s = night
+    s.configure(gateway_db=str(s.old.path), not_harvested={'100:7': blank})
+    assert recovery.main(['export', '--config', s.cfg, '--apply']) == 0
+    assert '100:7 is in not_harvested with no reason' in capsys.readouterr().err
+    s.night()
+    assert s.state()['parts'] == [] and s.asked == [] and s.rows() == []
+    assert '100:7 is in not_harvested with no reason' in last_sleep(s)
+
+
+def test_an_empty_reason_after_the_export_reads_nothing_either(native):  # noqa: F811
+    s = native
+    s.reply = LESSON
+    s.export()
+    s.configure(not_harvested={'100:7': ''})
+    for _ in range(2):
+        s.night()
+        assert '100:7 is in not_harvested with no reason' in last_sleep(s)
+    assert s.wire == [] and s.rows() == [] and len(s.files()) == 1
+
+
+# 2. The exclusion is written while it is asked whose the core is.
+
+@pytest.fixture
+def owned(monkeypatch):
+    """`owned.then(act)`: what happens when the permission's own question about a core comes back, with a yes."""
+    was, acts = harvest.not_owned, []
+
+    def not_owned(*args):
+        found = was(*args)
+        if acts and sys._getframe(1).f_code.co_filename == permission.__file__:
+            assert found is None
+            acts.pop()()
+        return found
+    monkeypatch.setattr(harvest, 'not_owned', not_owned)
+    not_owned.then, not_owned.left = acts.append, acts
+    return not_owned
+
+
+@pytest.mark.parametrize('change', CHANGES)
+@pytest.mark.parametrize('effect', ['sleep', 'topic', 'write'])
+def test_what_changes_while_the_core_is_asked_holds_the_effect(native, admissions, owned, effect, change):  # noqa: F811
+    s = native
+    s.old.put('DELETE FROM incoming_updates')
+    early(s)
+    s.export()
+    s.reply = LESSON
+    if effect != 'topic':
+        without(s, '100:2')
+    if effect == 'write':
+        s.configure(consolidate_in_sleep=False)
+        s.night()
+        s.configure(consolidate_in_sleep=True)
+        assert len(s.wire) == 1 and s.rows() == []
+    owned.then(lambda: CHANGES[change][0](s))
+    s.night()
+    assert owned.left == [] and admissions == [] and s.rows() == [] and len(s.wire) == (effect == 'write')
+    CHANGES[change][1](s)
+    assert (admissions, len(s.rows()), len(s.wire)) == ((['100:2'], 0, 0) if effect == 'topic' else ([], 1, 1))
+
+
+# 3. For each effect, a cut at each boundary of its preparation.
+
+def after(monkeypatch, module, name, act, when=lambda *args: True):
+    """Once, when `module.name` has done what it does."""
+    was, left = getattr(module, name), [act]
+
+    def then(*args, **how):
+        found = was(*args, **how)
+        if left and when(*args):
+            left.pop()()
+        return found
+    monkeypatch.setattr(module, name, then)
+    return left
+
+
+BOUNDARIES = {
+    'the request is saved': (recovery, 'checkpoint', lambda path, value: 'turns' in path.parts),
+    'its text is read': (recovery, 'whole_text', lambda *args: True),
+    'the attempt is written': (codex_memory_provider, 'checkpoint', lambda path, value: value.get('state') == 'started'),
+    'the reservation is written': (codex_memory_provider, 'checkpoint', lambda path, value: 'provider_reservation' in value)}
+
+
+@pytest.mark.parametrize('change', CHANGES)
+@pytest.mark.parametrize('boundary', BOUNDARIES)
+def test_nothing_goes_to_the_reader_of_the_sleep_after_a_cut_in_its_preparation(native, monkeypatch, boundary, change):  # noqa: F811
+    s, requests, dispatch = native, [], codex_memory_provider.dispatch
+    monkeypatch.setattr(codex_memory_provider, 'dispatch', lambda path, *args, **how: (
+        requests.append((path, path.read_bytes())), dispatch(path, *args, **how))[1])
+    s.export()
+    [file], s.reply = s.files(), LESSON
+    before = file.read_bytes()
+    module, name, when = BOUNDARIES[boundary]
+    left = after(monkeypatch, module, name, lambda: CHANGES[change][0](s), when)
+    s.night()
+    part = of(s, '100:7')
+    assert left == [] and s.wire == [] and s.rows() == [] and file.read_bytes() == before
+    assert not any(part.get(key) for key in ('why', 'tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
+    assert requests[0][0].exists()  # what was prepared is kept
+    CHANGES[change][1](s)
+    assert len(s.wire) == 1 and len(s.rows()) == 1 and len(requests) == 2 and requests[0] == requests[1]
+    assert s.files() == [] and not requests[0][0].exists()
+
+
+@pytest.mark.parametrize('change', CHANGES)
+@pytest.mark.parametrize('boundary', ['the question is written', 'the owner is asked', 'the guard has passed'])
+def test_nothing_goes_to_a_topic_after_a_cut_in_its_preparation(night, admissions, monkeypatch, boundary, change):  # noqa: F811
+    s = night
+    lived_there(s)
+    s.reader = lambda text: 'nothing new'
+    s.export()
+    module, name, when = {
+        'the question is written': (recovery, 'checkpoint', lambda path, value: 'turns' not in path.parts and 'sessions' in value),
+        'the owner is asked': (harvest_sueno, 'flag', lambda cfg, *args: args[:2] == ('owner', '100:1')),
+        'the guard has passed': (harvest_sueno, 'guard', lambda cfg, effect: effect == 'admission')}[boundary]
+    left = after(monkeypatch, module, name, lambda: CHANGES[change][0](s), when)
+    s.night()
+    [(rid, question)] = [(rid, r['recovered']) for rid, (_, r) in s.pending().items() if r.get('recovered')]
+    assert left == [] and admissions == []
+    answer_the_others(s)
+    CHANGES[change][1](s)
+    assert admissions == ['100:1'] and s.pending()[rid][1]['recovered'] == question and s.pending()[rid][1]['admitted_at']
+
+
+@pytest.mark.parametrize('change', CHANGES)
+@pytest.mark.parametrize('boundary', ['the answer is kept', 'the memory is searched', 'the guard has passed'])
+def test_nothing_is_written_after_a_cut_in_its_preparation(native, monkeypatch, boundary, change):  # noqa: F811
+    s = native
+    s.export()
+    s.reply = LESSON
+    module, name, when = {
+        'the answer is kept': (harvest, 'accept_read', lambda *args: True),
+        'the memory is searched': (harvest, 'possible_duplicate', lambda *args: True),
+        'the guard has passed': (harvest_sueno, 'guard', lambda cfg, effect: effect == 'writing')}[boundary]
+    left = after(monkeypatch, module, name, lambda: CHANGES[change][0](s), when)
+    s.night()
+    assert left == [] and len(s.wire) == 1 and s.rows() == []
+    CHANGES[change][1](s)
+    assert len(s.wire) == 1 and len(s.rows()) == 1
+    s.night()
+    assert len(s.rows()) == 1
+
+
+@pytest.mark.parametrize('effect', [
+    dict(action='skill-proposal', file='to/x.md', body='b'), dict(action='context-proposal', file='to/x.md', body='b'),
+    dict(action='append-log', log='x.log', entry='e [k]\n', key='[k]'), dict(action='project-note', log='to/x.log', entry='e [k]\n', key='[k]')])
+def test_no_kind_of_write_is_done_before_it_is_permitted(tmp_path, effect):
+    name = 'file' if 'file' in effect else 'log'
+    target = tmp_path / effect[name]
+
+    def refuse(do):
+        raise permission.NotPermitted('no')
+    with pytest.raises(permission.NotPermitted):
+        harvest.perform(dict(effect, **{name: str(target)}), None, write=refuse)
+    assert not target.exists()
+    harvest.perform(dict(effect, **{name: str(target)}), None, write=lambda do: do())
+    assert target.read_text() == effect.get('body', effect.get('entry'))
+
+
+# 4. Each effect is reached only by the permission, and each permission has one effect and no preparation.
+
+# What is an effect, by where it is and how it is called. In each function, nothing else calls it.
+EFFECTS = {('bounded_native_turn', 'run_turn'): ("wire.send(reply)", 'send'),
+           ('harvest_sueno', 'flag'): ('subprocess.run(command, **how)', 'send'),
+           ('session_harvest', 'ask_writer'): ('runner(command, **how)', 'write'),
+           ('session_harvest', 'perform'): ('put_text(target, mode, text)', 'write')}
+# How the permission gets there: each function gives `do` on, and does nothing else with it.
+WAYS = {('harvest_recovery', 'read_one'): 'through', ('harvest_sueno', 'admit'): 'permitted', ('harvest_sueno', 'write'): 'permitted',
+        ('harvest_sueno', 'permitted'): 'through', ('session_harvest', 'permit'): 'through', ('session_harvest', 'route_answers'): 'permit'}
+MODULES = ('harvest_recovery', 'harvest_sueno', 'session_harvest', 'harvest_permission', 'codex_memory_provider', 'bounded_native_turn')
+GATES = {'through', 'permitted', 'permit', 'send', 'write'}
 
 
 def called(node):
     return node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', None)
 
 
-def sql_reads_a_text(node, constants):
-    """Whether a statement takes more than ids: a text column, or a field of a document that is not in METADATA."""
-    said = ''.join(part.value for part in ast.walk(node.args[0]) if isinstance(part, ast.Constant) and isinstance(part.value, str))
-    names = {part.id for part in ast.walk(node.args[0]) if isinstance(part, ast.Name)}
-    if not said or names - set(constants):
-        return True  # it cannot be seen here what it reads
-    said += ''.join(constants[name] for name in names)
-    for column, path in re.findall(r"json_extract\(([\w.]+), '([^']+)'\)", said):
-        if path not in METADATA.get(column, ()):
-            return True
-    return bool(TEXTS.search(re.sub(r"json_extract\([\w.]+, '[^']+'\)", '', said)))
+def functions(module, source=None):
+    """(name, node) of each function, with what is inside it."""
+    return [(node.name, node) for node in ast.walk(ast.parse(source or (SCRIPTS / f'{module}.py').read_text()))
+            if isinstance(node, ast.FunctionDef)]
 
 
-def outside(source, module):
-    """[(function, sink, line)]: each sink that is not done by the permission."""
-    tree, found, constants = ast.parse(source), [], dict(SEEN=recovery.SEEN)
-
-    def walk(node, function, gated, in_gate):
-        for child in ast.iter_child_nodes(node):
-            where, inside, gate = function, gated, in_gate
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                where, inside, gate = child.name, False, False
-            elif isinstance(child, ast.Lambda):
-                inside = gated or in_gate  # what is given to a gate is done by it; what is only computed for it is not
-            elif isinstance(child, ast.Call):
-                name = called(child)
-                if name in SINKS and not inside and (name != 'execute' or child.args and sql_reads_a_text(child, constants)):
-                    found.append((function, name, child.lineno))
-                gate = name in GATES[module]
-            walk(child, where, inside, gate)
-    walk(tree, None, False, False)
-    return found
+def lambdas_given(node):
+    """[(gate, what its lambda does)] of the calls to something that permits, with a lambda."""
+    return [(called(call), arg.body) for call in ast.walk(node) if isinstance(call, ast.Call) and called(call) in GATES
+            for arg in call.args if isinstance(arg, ast.Lambda)]
 
 
-@pytest.mark.parametrize('module', APART)
-def test_no_effect_is_outside_the_permission(module):
-    found = {(function, sink) for function, sink, _ in outside((SCRIPTS / f'{module}.py').read_text(), module)}
-    assert found <= set(APART[module]), 'an effect over what is recovered goes through harvest_permission.through'
-    assert {key for key, why in APART[module].items() if why} <= found  # and the list has nothing that is gone
+def simple(call):
+    """One call, of names only: nothing is computed, read or saved after the permission is given."""
+    return isinstance(call, ast.Call) and all(isinstance(getattr(arg, 'value', arg) if isinstance(arg, (ast.Starred, ast.keyword)) else arg, ast.Name)
+                                              for arg in [*call.args, *call.keywords])
+
+
+def test_each_permission_has_exactly_one_effect_and_no_preparation():
+    found = {}
+    for module in MODULES:
+        for name, node in functions(module):
+            for gate, body in lambdas_given(node):
+                assert simple(body), f'{module}.{name}: {ast.unparse(body)}'
+                found.setdefault((module, name), set()).add((ast.unparse(body), gate))
+    assert found == {where: {how} for where, how in EFFECTS.items()}
+
+
+def test_each_effect_is_reached_only_by_the_permission():
+    for (module, name), (effect, _) in EFFECTS.items():
+        [node] = [node for this, node in functions(module) if this == name]
+        given = {id(part) for _, body in lambdas_given(node) for part in ast.walk(body)}
+        sink = effect.partition('(')[0]
+        calls = [call for call in ast.walk(node) if isinstance(call, ast.Call) and ast.unparse(call.func) == sink]
+        loose = [ast.unparse(call) for call in calls if id(call) not in given]
+        # The other lines to the reader's program: none of them lets it send anything.
+        assert all(name == 'run_turn' and ("'authorized': False" in call or 'authorized' not in call) for call in loose), loose
+        assert not any(isinstance(call, ast.Call) and called(call) in ('open', 'write_text', 'write_bytes') for call in ast.walk(node))
+    where = {(module, name) for module in MODULES for name, node in functions(module) for call in ast.walk(node)
+             if isinstance(call, ast.Call) and called(call) in ('through', 'permitted', 'permit')}
+    assert where == set(WAYS) | {('session_harvest', 'permit_now')}  # which has `permit` inside
+
+
+@pytest.mark.parametrize('module,callee,needs', [
+    ('harvest_recovery', 'dispatch', 'send'), ('session_harvest', 'perform', 'write'), ('codex_memory_provider', 'execute', 'send')])
+def test_who_calls_the_one_that_has_the_effect_gives_it_the_permission(module, callee, needs):
+    calls = [call for name, node in functions(module) for call in ast.walk(node) if isinstance(call, ast.Call) and called(call) == callee]
+    assert calls and all(any(keyword.arg in (needs, None) for keyword in call.keywords) for call in calls)
+
+
+def test_the_question_to_a_topic_is_admitted_with_the_permission():
+    [admit] = [node for name, node in functions('harvest_sueno') if name == 'admit']
+    calls = [call for _, node in functions('harvest_sueno') for call in ast.walk(node) if isinstance(call, ast.Call) and called(call) == 'flag'
+             and any(isinstance(arg, ast.Constant) and arg.value == 'admit' for arg in call.args)]
+    assert len(calls) == 1 and calls[0] in list(ast.walk(admit)) and [k.arg for k in calls[0].keywords] == ['send']
+
+
+def test_there_are_two_effects_and_the_permission_asks_in_its_order(monkeypatch):
+    assert set(permission.EFFECTS) == {GIVE, WRITE}
+    asked = []
+    for module, name in ((permission, 'core_lost'), (permission, 'part_excluded'), (permission.sueno_watch, 'stop_present')):
+        monkeypatch.setattr(module, name, lambda *args, name=name: asked.append(name))
+    assert permission.through({}, {}, GIVE, {}, lambda: asked.append('the effect') or 'done') == 'done'
+    assert asked == ['core_lost', 'part_excluded', 'stop_present', 'the effect']
+    with pytest.raises(KeyError):
+        permission.through({}, {}, 'something else', {}, lambda: None)
 
 
 @pytest.mark.parametrize('added', [
-    "def more(cfg, part):\n    return Path(part['file']).read_text()", "def more(con):\n    return con.execute('SELECT payload_json FROM incoming_updates')",
-    "def more(con):\n    return con.execute(\"SELECT json_extract(body, '$.text') FROM docs\")", "def more(con, sql):\n    return con.execute(sql)",
-    "def more(cfg, text):\n    return turn(cfg, text, None)", "def more(state, path):\n    checkpoint(path, state)",
-    "def more(cfg, part):\n    return through(cfg, None, 'read a part', part, harvest.accept_read(part))",  # done before it is asked
-    "def more(cfg, part):\n    through(cfg, None, 'read a part', part, lambda: 1)\n    write_text(part, 'x')"])
-def test_an_effect_that_is_added_outside_it_is_seen(added):
-    assert [function for function, _, _ in outside(added, 'harvest_recovery')] == ['more']
+    "def f(cfg, part):\n    return through(cfg, None, 'x', part, lambda: (checkpoint(path, request), dispatch(path)))",
+    "def f(cfg, part):\n    return send(lambda: wire.send(json.dumps(reply)))", "def f(cfg, part):\n    return write(lambda: runner(command + ['x']))"])
+def test_a_permission_over_more_than_its_effect_is_seen(added):
+    [(_, node)] = functions(None, added)
+    assert not any(simple(body) for _, body in lambdas_given(node))
 
 
-def test_every_effect_that_is_named_is_done_somewhere_and_no_other():
-    used = set()
-    for module, gates in GATES.items():
-        for node in ast.walk(ast.parse((SCRIPTS / f'{module}.py').read_text())):
-            if isinstance(node, ast.Call) and called(node) in ('through', 'permitted') and len(node.args) == 5:
-                used |= {part.value for part in node.args[2:3] if isinstance(part, ast.Constant)}
-    assert used == set(permission.EFFECTS)
+# 5. Excluding deletes nothing, and nothing opens the file while it lasts.
+
+OPENED, WATCHED = [], []
+sys.addaudithook(lambda event, args: WATCHED and event in ('open', 'os.remove', 'os.rename', 'shutil.rmtree') and OPENED.extend(
+    (event, str(arg)) for arg in args[:2] if isinstance(arg, (str, Path)) and str(arg).startswith(WATCHED[0])))
 
 
-def test_a_write_in_the_consolidation_is_by_the_permission_or_of_an_ordinary_answer():
-    sites = [f for f, sink, _ in outside((SCRIPTS / 'session_harvest.py').read_text(), 'session_harvest') if sink == 'perform']
-    assert sites == ['route_answers']  # the branch of an answer that is not recovered
-
-
-# And each one, when the permission is lost at the last moment.
-
-CHANGES = dict(excluded=lambda s: s.configure(not_harvested={'100:7': 'it moves', '100:1': 'it moves'}),
-               chat=lambda s: s.configure(recovery=dict(BLOCK, chats=['-300'])),
-               stop=lambda s: (s.stop.parent.mkdir(parents=True, exist_ok=True), s.stop.touch()))
-
-
-@pytest.mark.parametrize('change', CHANGES)
-@pytest.mark.parametrize('effect', permission.EFFECTS)
-def test_an_effect_is_not_done_when_its_permission_is_lost_just_before(native, monkeypatch, effect, change):  # noqa: F811
-    s, was, done, lost = native, permission.through, [], []
-    lived_there(s)
-    s.reply = LESSON.replace('{}', 'read by the sleep').replace('"kind"', '"from":["e1"],"kind"', 1)
-    if effect not in ('read an original', 'write a part'):
-        s.export()
-
-    def through(cfg, profile, name, part, do):
-        if name == effect and not lost:
-            lost.append(name)
-            CHANGES[change](s)
-        return was(cfg, profile, name, part, lambda: (done.append((name, bool(lost))), do())[1])
-    monkeypatch.setattr(permission, 'through', through)
-    monkeypatch.setattr(recovery, 'through', through)
-    if effect in ('read an original', 'write a part'):
-        with pytest.raises(permission.NotPermitted):
-            s.export()
-    else:
-        s.night()
-    assert lost == [effect]
-    after = {name for name, late in done if late}
-    assert after <= (permission.ALSO_UNDER_STOP if change == 'stop' else set())
-    if effect != 'write a part' and effect != 'read an original':
-        assert not any(p.get('why') or p.get('tries') or p.get('refused') for p in s.state()['parts'])
-        assert s.rows() == []
-
-
-def test_what_was_kept_before_it_was_excluded_is_written_only_when_that_ends(night):  # noqa: F811
+def test_an_answer_cut_in_parts_is_the_same_after_a_night_excluded_and_nothing_opened_it(night):  # noqa: F811
     s = night
+    s.old.message(7, 'a question with a long answer', NOW - 9 * DAY, answer='a word ' * (125_000 // 7))
     s.export()
-    s.reader = lambda text: LESSON.replace('{}', 'kept and not written')
-    s.configure(consolidate_in_sleep=False)
+    before = {path: path.read_bytes() for path in s.files()}
+    assert len(before) >= 2 and len({event for p in s.state()['parts'] for event in p['events']}) < sum(len(p['events']) for p in s.state()['parts'])
+    s.configure(not_harvested={'100:7': 'it moves'})
+    OPENED.clear()
+    WATCHED.append(str(recovery.folder(s.profile) / 'parts') + '/')
+    try:
+        s.night()
+        s.night()
+    finally:
+        WATCHED.clear()
+    assert OPENED == [] and s.asked == []
+    s.configure(not_harvested={})
+    assert {path: path.read_bytes() for path in s.files()} == before
+    s.reader = lambda text: 'nothing new'
     s.night()
-    s.configure(consolidate_in_sleep=True, not_harvested={'100:7': 'it moves'})
+    assert len(s.asked) == len(before) and s.files() == []
+
+
+def test_an_exclusion_keeps_nothing_that_is_read_already(night):  # noqa: F811
+    """What was read has no more use for its file: that goes on, excluded or not."""
+    s, settle = night, recovery.settle
+    s.export()
+    [path] = s.files()
+    s.reader = lambda text: 'nothing new'
     s.night()
-    assert s.rows() == [] and 'it moves' in s.report()
+    path.write_text('what a cut left of a part that was read')
+    s.configure(not_harvested={'100:7': 'it moves'})
+    s.night()
+    assert settle and s.files() == []
+
+
+# 6. What worked goes on working.
+
+def test_a_stop_during_a_turn_keeps_its_answer_and_the_same_sleep_writes_it(native):  # noqa: F811
+    s = native
+    s.export()
+    s.reply = lambda request: (stop(s), LESSON)[1]
+    s.night()
+    assert len(s.wire) == 1 and s.rows() == []
+    s.stop.unlink()
+    s.sh('night')
+    assert len(s.wire) == 1 and len(s.rows()) == 1
+
+
+def test_an_answer_that_ends_when_its_part_is_excluded_is_not_kept_and_it_is_read_again(native):  # noqa: F811
+    s = native
+    s.export()
+    s.reply = lambda request: (s.configure(not_harvested=AWAY), LESSON)[1]
+    s.night()
+    assert len(s.wire) == 1 and s.rows() == [] and recovery.read_parts(s.profile) == {}
+    s.reply = LESSON
     s.configure(not_harvested={})
     s.night()
-    assert list(s.memories()) == ['kept and not written']
+    assert len(s.wire) == 2 and len(s.rows()) == 1
+
+
+def test_an_accepted_answer_waits_while_the_recovery_is_off_and_is_written_once(native):  # noqa: F811
+    s = native
+    s.configure(consolidate_in_sleep=False)
+    s.export()
+    s.reply = LESSON
+    s.night()
+    config = json.loads(Path(s.cfg).read_text())
+    block = config.pop('recovery')
+    Path(s.cfg).write_text(json.dumps(dict(config, consolidate_in_sleep=True)))
+    s.night()
+    assert len(recovery.read_parts(s.profile)) == 1 and s.rows() == []
+    s.configure(recovery=block)
+    s.night()
+    s.night()
+    assert len(s.wire) == 1 and len(s.rows()) == 1
 
 
 def test_a_recovered_request_is_not_handled_by_hand(night, capsys):  # noqa: F811

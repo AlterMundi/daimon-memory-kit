@@ -6,8 +6,10 @@ import re
 import sqlite3
 import stat
 import subprocess
+import uuid
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -105,9 +107,11 @@ def night(alone, old, monkeypatch):  # noqa: F811
     monkeypatch.setattr(recovery, 'gather', lambda cfg, *args, **how: GATHER(dict(cfg, gateway_db=str(old.path)), *args, **how))
     s.reader = lambda text: LESSON.replace('{}', f'lesson{len(s.asked)}')
 
-    def turn(cfg, text, place):
-        s.asked.append(text)
-        return s.reader(text)
+    def turn(cfg, text, place, send=lambda do: do()):
+        def give():
+            s.asked.append(text)
+            return s.reader(text)
+        return send(give)  # as the adapter does
     monkeypatch.setattr(recovery, 'native_turn', turn)
 
     s.export = lambda: recovery.export(harvest_sueno.load(s.cfg)[0], harvest.load_profile(str(s.profile_path)), apply=True)[0]
@@ -554,19 +558,61 @@ def native(night, monkeypatch):
     credential.write_text('{}')
     worker = json.loads(s.worker.read_text())
     s.worker.write_text(json.dumps(dict(worker, review=dict(binary='/bin/codex', catalog=str(catalog), credential_file=str(credential)))))
-    s.wire = []
+    s.wire, run_turn = [], bounded_native_turn.run_turn
 
-    def execute(argv, **request):
-        s.wire.append((argv, request))
-        reply = s.reply(request) if callable(s.reply) else s.reply
-        if isinstance(reply, Exception):
-            raise reply
-        request['retain']('provider_usage', dict(observed_model='gpt-6.2-sol'))
-        return json.dumps(dict(answer=reply)), dict(prompt_tokens=1, completion_tokens=1, total_tokens=2)
-    monkeypatch.setattr(bounded_native_turn, 'execute', execute)
+    class Wire:
+        """The reader's program, up to its provider: `s.wire` has what the provider would get, and only once it is authorized."""
+
+        def __init__(self, process, deadline):
+            self.argv, self.frames = process.argv, self.exchange()
+
+        def send(self, packet):
+            self.last = packet
+
+        def receive(self):
+            return next(self.frames)
+
+        def exchange(self):
+            yield dict(id=1, result={})
+            yield dict(id=2, result=dict(thread=dict(id='t'), model='gpt-6.2-sol', modelProvider='openai'))
+            asked = self.last['params']
+            attempt = dict(threadId='t', cycleId=asked['providerReservationCycleId'], attemptId=str(uuid.uuid4()), ordinal=1)
+            yield dict(id=70, method='turn/providerAttempt/reserve', params=dict(
+                attempt, **{key: asked['allowance'][key] for key in ('maxRequestBytes', 'deadlineUnixMs')}))
+            assert self.last['result']['authorized'] is True
+            request = dict(self.request, text=asked['turn']['input'][0]['text'])
+            s.wire.append((self.argv, request))
+            reply = s.reply(request) if callable(s.reply) else s.reply
+            if isinstance(reply, Exception):
+                raise reply
+            yield dict(id=71, method='turn/providerAttempt/usage', params=dict(
+                attempt, model='gpt-6.2-sol', responseId='r', tokenUsage=dict(inputTokens=1, outputTokens=1, totalTokens=2)))
+            yield dict(id=3, result=dict(turn=dict(id='n')))
+            yield dict(method='item/completed', params=dict(threadId='t', turnId='n', item=dict(
+                type='agentMessage', text=json.dumps(dict(answer=reply)))))
+            yield dict(method='turn/completed', params=dict(threadId='t', turn=dict(id='n', status='completed')))
+
+    class Program:
+        def __init__(self, argv, **how):
+            self.argv = argv
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            pass
+
+        def poll(self):
+            return 0
+
+    def run(wire, **request):
+        wire.request = request
+        return run_turn(wire, **request)
+    monkeypatch.setattr(bounded_native_turn, 'subprocess', SimpleNamespace(Popen=Program, PIPE=None, DEVNULL=None))
+    monkeypatch.setattr(bounded_native_turn, 'Stdio', Wire)
+    monkeypatch.setattr(bounded_native_turn, 'run_turn', run)
     s.place = s.tmp / 'place'
-    s.turn = lambda text='a text': recovery.native_turn(dict(harvest_sueno.load(s.cfg)[0], _profile=s.profile, _reading=dict(
-        conversation='100:7', events=['update:1'])), text, s.place)
+    s.turn = lambda text='a text': recovery.native_turn(harvest_sueno.load(s.cfg)[0], text, s.place, lambda do: do())
     s.failure = lambda code, **evidence: bounded_native_turn.BoundedTurnFailure(code, 'x', evidence.get('native'))
     return s
 
@@ -1233,9 +1279,18 @@ def admissions(monkeypatch):
     """The conversations that something was sent to."""
     sent, was = [], harvest_sueno.flag
 
-    def flag(cfg, *args):
-        if args[0] == 'admit' and 'recovery, low priority' in args[-1]:
-            sent.append(args[1])
+    def flag(cfg, *args, send=None):
+        if args[0] != 'admit' or 'recovery, low priority' not in args[-1]:
+            return was(cfg, *args)
+
+        def counted(do):
+            def effect():
+                sent.append(args[1])
+                return do()
+            return send(effect)
+        if send:
+            return was(cfg, *args, send=counted)
+        sent.append(args[1])
         return was(cfg, *args)
     monkeypatch.setattr(harvest_sueno, 'flag', flag)
     return sent
@@ -1541,8 +1596,8 @@ def test_an_exclusion_on_return_from_the_owner_flag_sends_nothing(night, admissi
     lived_there(s)
     s.export()
 
-    def flag(cfg, *args):
-        found = was(cfg, *args)
+    def flag(cfg, *args, **how):
+        found = was(cfg, *args, **how)
         if args[:2] == ('owner', '100:1'):
             s.configure(not_harvested={'100:1': 'it moves'})
         return found
