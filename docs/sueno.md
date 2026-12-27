@@ -308,14 +308,20 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
 
 ```json
 "recovery": {"since": "2026-12-06T00:00:00+00:00", "person": "the name of who writes",
-             "leave_out": {"<chat>:<thread>": "why"}, "first_question": {"<chat>:<thread>": "when"}}
+             "chats": ["<chat>"], "leave_out": {"<chat>:<thread>": "why"}, "first_question": {"<chat>:<thread>": "when"}}
 ```
 
 1. **Export**, by hand: `harvest_recovery.py export --config <sueno.json>` says the
    counts, and `--apply` writes. It reads the Gateway store and, for a Topic that is asked today, its
    own core until its first question, both read-only. It takes only what the person and
    the daimon wrote to each other: no tools, commands, notices or messages between
-   Topics. An answer is found by the store's own link from the message to it. Secret-like
+   Topics. An answer is found by the store's own link from the message to it.
+   **Whose it is comes before its text.** Of the old store, only the chats that `chats` names, and only when its own
+   turns say that they are of the being in the owner's binding and of no other: the name of a pool is no
+   permission. An answer is read where its message was written, when it was sent to who wrote it or to the
+   paired person. Of a core, only what everyone in the conversation or the paired person may see. A guest of
+   a named chat stays, with their name. The report counts what is of other chats, and nothing of it is read. A core that
+   left the inventory is checked again before a part of it is made anew. Secret-like
    values are withheld. Each part has at most 120 000 characters and is a 0600 file in
    `<state_dir>/recovery/parts`; `recovery.json`, beside it, has no text. An old question that
    kept no start stops the export, until `first_question` says where it began. Made again, it adds what
@@ -335,9 +341,12 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    not usable leave it out. Anything else (a limit of the account, the provider, the time, the catalog, the
    login, a sleep that was cut) ends the lane for that night: the part keeps its text and its count and goes
    to the end of the line, and the report says why and names the part. A lane that stopped in two sleeps
-   running, for whatever reasons, opens one `recovery` alert that names them and the parts, and closes
-   when a sleep is not stopped.
-   What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is never read. A Topic that is
+   running, for whatever reasons, opens one `recovery` alert that names the last eight and their parts, and
+   closes when a sleep is not stopped.
+   What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is never read: the file is looked at when a
+   part is chosen, when its question is planned, each time it is sent, and before each part that the sleep
+   reads, so it holds also while a Topic moves. A text is read or asked about only when it is, whole, the
+   one that was made. If it is not, its part waits, and each sleep tries to make it again. A Topic that is
    not asked any more gives its other parts to the sleep, once no question about them waits; whoever
    answers first, a part has one answer.
 4. **Then there is one path.** The answer is accepted, compared with the memory, written and told
@@ -349,10 +358,12 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    one again, and `again` makes it anew. If they do not, it is kept and the report says so.
    `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` leaves one part out, and no other. Neither runs while a sleep does.
 
-The record keeps apart who lived it and who read it: `lived-in`, `lived-by` (or `not known`)
-and `read-by` in its evidence, and the same in its text. `source_instance` is the body that read and
-wrote. What somebody other than the person said has `said_by`. Project notes, proposals and experiment
-logs say the same, with the days when it was lived.
+Each message of a part has a mark in its heading, and an item gives the marks of what it comes from. By them,
+and by nothing else, its record says its `events`, the bodies that lived it (`lived-by`) and who said it
+(`said_by`, and `said-by-id`). Without them, or when they do not show it, it says `not known` with what it could
+be: the bodies and the authors of the whole part. Somebody is the paired person only by their id, not
+by their name, and never because nobody else is known. `read-by` and `source_instance` are the body that read
+and wrote it. Project notes, proposals and experiment logs say the same, with the days when it was lived.
 
 A Topic that wakes later is asked from its first turn in the core, so never about what was recovered. The
 report of each night says how many parts are read, how many are left and what was written, and at the

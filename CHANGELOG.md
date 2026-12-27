@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+- Recovery, off without its `recovery` block in `sueno.json`: what a being lived before its Topics were asked is
+  read once, from what the person and the daimon wrote to each other. `harvest_recovery.py export` makes the
+  parts, read-only. A Topic that is asked today answers for itself, in an ordinary place; the sleep reads the
+  others, at most three parts each night, apart from its questions, and stops at the first refusal. Only an answer
+  about a part counts against it; a lane that stops in two sleeps running is one alert. No text is
+  deleted before it was read, or is left out and can be made again; `harvest_recovery.py again` puts it back.
+  Accepting, comparing, writing and telling are the same as ever. Each item says, by its own events, which
+  body lived it, who said it and who read and wrote it, or that it is not known and what it could be. Only the
+  chats that `chats` names are read, of a store that says it is this being's, and only what the person could see.
+  `not_harvested` in `sueno.json` names what is not to be read, at any step.
+- `consolidate --apply --drop` also gives up an item that can never be applied, not only a possible duplicate.
+
 ## [3.24.1] — 2026-12-27
 
 - A Topic that came from another engine keeps what it was asked. Its session is named `~seeded-<n>`, and the
@@ -7,15 +19,6 @@
   asked about, it went ahead of the others in every sleep, and its next session was asked the same again.
 - The first question to a new session of a Topic says how many turns an ended session lived that nobody asked
   about, and until when, to be read with the `history` tool. They counted as asked, and no one held them.
-- Recovery, off without its `recovery` block in `sueno.json`: what a being lived before its Topics were asked is
-  read once, from what the person and the daimon wrote to each other. `harvest_recovery.py export` makes the
-  parts, read-only. A Topic that is asked today answers for itself, in an ordinary place; the sleep reads the
-  others, at most three parts each night, apart from its questions, and stops at the first refusal. Only an answer
-  about a part counts against it; a lane that stops in two sleeps running is one alert. No text is
-  deleted before it was read, or is left out and can be made again; `harvest_recovery.py again` puts it back.
-  Accepting, comparing, writing and telling are the same as ever. Each record says who lived it, who read and
-  wrote it, and who said it when it was not the person. `not_harvested` in `sueno.json` names what is not to be read.
-- `consolidate --apply --drop` also gives up an item that can never be applied, not only a possible duplicate.
 
 ## [3.24.0] — 2026-12-24
 
