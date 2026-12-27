@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.25.0] — 2026-12-27
+
 - Recovery, off without its `recovery` block in `sueno.json`: what a being lived before its Topics were asked is
   read once, from what the person and the daimon wrote to each other. `harvest_recovery.py export` makes the
   parts, read-only. A Topic that is asked today answers for itself, in an ordinary place; the sleep reads the
