@@ -226,6 +226,7 @@ PATH_INPUTS = (
     'profile routing.dmk.memoryctl', 'profile routing.skills.outbox', 'profile routing.context.outbox',
     'profile routing.experiments[].log',
     'entry.json dir', 'entry.json flag_store', 'entry.json adapter --state-dir',
+    'entry.json adapters[] --state-dir',
     'binding pools[].database', 'state answer pool.database',
 )
 
@@ -374,16 +375,26 @@ def entry_file(spec):
     return path if path.name == 'entry.json' else path / 'entry.json'
 
 
+def adapter_state_dirs(entry, harness=None):
+    """(input name, value) of the `--state-dir` of each adapter an entry.json names: `adapter`, the one the
+    conversation began with, and `adapters`, by harness, those it changed to (only `harness`'s, if given)."""
+    others = entry.get('adapters') if isinstance(entry.get('adapters'), dict) else {}
+    found = [('entry.json adapters[] --state-dir', other) for name, other in others.items() if harness in (None, name)]
+    for what, adapter in found + [('entry.json adapter --state-dir', entry.get('adapter'))]:
+        args = adapter.get('args') if isinstance(adapter, dict) else None
+        for i, arg in enumerate(args[:-1] if isinstance(args, list) else []):
+            if arg == '--state-dir':
+                yield what, args[i + 1]
+
+
 def checked_entry(entry):
     """An entry.json's own paths, refused unless absolute, before the entry is used."""
     require(entry, dict, 'entry.json')
     absolute_path(require(entry.get('dir'), str, 'entry dir'), 'entry.json dir')
     if isinstance(entry.get('flag_store'), str):
         absolute_path(entry['flag_store'], 'entry.json flag_store')
-    args = (entry.get('adapter') or {}).get('args') or [] if isinstance(entry.get('adapter'), dict) else []
-    for i, arg in enumerate(args[:-1]):
-        if arg == '--state-dir' and isinstance(args[i + 1], str):
-            absolute_path(args[i + 1], 'entry.json adapter --state-dir')
+    for what, state_dir in adapter_state_dirs(entry):
+        absolute_path(state_dir, what)
     return entry
 
 
@@ -654,17 +665,16 @@ def planned_range(profile, request):
 
 def transcript_roots(cfg, spec, entry, harness):
     """Directories where the adapter keeps native transcripts, used literally (no pattern): only the
-    absolute roots the profile names, or the entry's own absolute `--state-dir` for Antigravity.
+    absolute roots the profile names, or the entry's own absolute `--state-dir`s for Antigravity: a
+    conversation that changed of harness has the current one in `adapters`.
     Nothing is taken from the environment or a home directory; without roots the transcript is
     simply not located (a note, never a hold)."""
     configured = (spec.get('transcript_roots') or cfg.get('transcript_roots') or {}).get(harness)
     if configured:
         return [absolute_path(root, 'profile transcript_roots[]') for root in configured]
     if harness == 'antigravity':
-        args = (entry.get('adapter') or {}).get('args') or []
-        state_dir = next((args[i + 1] for i, arg in enumerate(args[:-1]) if arg == '--state-dir'), None)
-        return [os.path.join(absolute_path(state_dir, 'entry.json adapter --state-dir'), 'agy-sdk', 'app', 'brain')] \
-            if state_dir else []
+        return [os.path.join(absolute_path(state_dir, what), 'agy-sdk', 'app', 'brain')
+                for what, state_dir in adapter_state_dirs(entry, harness)]
     return []
 
 
