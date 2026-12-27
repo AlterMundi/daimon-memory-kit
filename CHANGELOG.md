@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- The check of manual embedding receivers gives each read 25 seconds and each receiver 110, enough for all
+  its reads. With 12 and 42, a loaded host was reported as an unavailable memory.
+
 ## [3.24.1] — 2026-12-27
 
 - A Topic that came from another engine keeps what it was asked. Its session is named `~seeded-<n>`, and the
