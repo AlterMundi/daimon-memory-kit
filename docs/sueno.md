@@ -343,9 +343,14 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    to the end of the line, and the report says why and names the part. A lane that stopped in two sleeps
    running, for whatever reasons, opens one `recovery` alert that names the last eight and their parts, and
    closes when a sleep is not stopped.
-   What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is never read: the file is looked at when a
-   part is chosen, when its question is planned, each time it is sent, and before each part that the sleep
-   reads, so it holds also while a Topic moves. A text is read or asked about only when it is, whole, the
+   What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is never read, and neither is
+   a part whose chat was taken out of `chats`, or whose core is not this being's own any more. **There is one
+   permission, and it is the one of now** (`harvest_permission.py`): each text, reader call, question record,
+   sending, retry, accepted answer and written memory goes through one function, which reads `sueno.json` again, and
+   STOP last, immediately before it. So a change holds also while a Topic moves or a sleep runs. What was not permitted
+   goes back as it was: nothing counts against its part, and it goes on when the permission comes back. An answer that
+   was accepted before waits, not written, for the same. With the block out of `sueno.json`, nothing is permitted. A
+   request about a part is not sent or collected by hand. A text is read or asked about only when it is, whole, the
    one that was made. If it is not, its part waits, and each sleep tries to make it again. A Topic that is
    not asked any more gives its other parts to the sleep, once no question about them waits; whoever
    answers first, a part has one answer.
@@ -354,8 +359,8 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    deleted. A possible duplicate is held, as in every first answer.
 5. **What was left out can come back**: `harvest_recovery.py again <name> --config <sueno.json>`, with the name
    that the report gives between `[ ]`, or the key of a conversation for all its parts. The text of a
-   part that is left out, or of a conversation in `not_harvested`, is deleted once the stores give the very same
-   one again, and `again` makes it anew. If they do not, it is kept and the report says so.
+   part that is left out is deleted once the stores give the very same one again; that of a conversation that is not
+   permitted, once they still have every message of it, by their ids, with no text read, and `again` makes it anew. If they do not, it is kept and the report says so.
    `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` leaves one part out, and no other. Neither runs while a sleep does.
 
 Each message of a part has a mark in its heading, and an item gives the marks of what it comes from. By them,

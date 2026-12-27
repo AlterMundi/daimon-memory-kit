@@ -768,7 +768,10 @@ def ask(cfg, profile, chosen, wake, now):
         request_id=rid, destination=part['conversation'], harness=None, since_turn=0, since=part['since'],
         through_turn=1, through_at=part['through'], planned_at=now.isoformat(), first=True, wake=wake, wakes=[wake],
         recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'events', 'marks', 'core', 'file', 'code')})
-    through(cfg, profile, 'record a question', part, lambda: checkpoint(path, state))
+    try:
+        through(cfg, profile, 'record a question', part, lambda: checkpoint(path, state))
+    except NotPermitted:
+        return None
     mine = load(profile)
     mine.setdefault('last', {})[part['conversation']] = None
     save(profile, mine)

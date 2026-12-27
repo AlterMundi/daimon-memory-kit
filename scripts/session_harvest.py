@@ -2518,6 +2518,15 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
                 decided = decisions.get(item_event_id(answer, index))
+                if permit and answer.get('recovered') and decided != 'drop':
+                    try:  # also before its text is searched for in the memory; and again at the write
+                        permit(answer, lambda: None)
+                    except ValueError as error:
+                        effects.append(dict(effect, action='hold', reason=f'not written now: {error}',
+                                            **({'halted': True} if getattr(error, 'stop', False) else {})))
+                        if effects[-1].get('halted'):
+                            return effects
+                        continue
                 if effect['action'] == 'add-text' and not effect['declared'] and not decided:
                     try:
                         # Written before, and cut before it was noted: acknowledged below, never held.

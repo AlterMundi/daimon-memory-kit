@@ -9,7 +9,7 @@
   Accepting, comparing, writing and telling are the same as ever. Each item says, by its own events, which
   body lived it, who said it and who read and wrote it, or that it is not known and what it could be. Only the
   chats that `chats` names are read, of a store that says it is this being's, and only what the person could see.
-  `not_harvested` in `sueno.json` names what is not to be read, at any step.
+  `not_harvested` in `sueno.json` names what is not to be read. That permission is read again at each effect, not kept.
 - `consolidate --apply --drop` also gives up an item that can never be applied, not only a possible duplicate.
 - The check of manual embedding receivers gives each read 25 seconds and each receiver 110, enough for all
   its reads. With 12 and 42, a loaded host was reported as an unavailable memory.

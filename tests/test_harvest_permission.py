@@ -152,10 +152,11 @@ def test_an_effect_is_not_done_when_its_permission_is_lost_just_before(native, m
         assert s.rows() == []
 
 
-def test_what_was_kept_before_it_was_excluded_is_written_only_when_that_ends(night, monkeypatch):  # noqa: F811
-    s, was = night, harvest.route_answers
+def test_what_was_kept_before_it_was_excluded_is_written_only_when_that_ends(night):  # noqa: F811
+    s = night
     s.export()
-    s.reader = lambda text: (s.configure(consolidate_in_sleep=False), LESSON.replace('{}', 'kept and not written'))[1]
+    s.reader = lambda text: LESSON.replace('{}', 'kept and not written')
+    s.configure(consolidate_in_sleep=False)
     s.night()
     s.configure(consolidate_in_sleep=True, not_harvested={'100:7': 'it moves'})
     s.night()
