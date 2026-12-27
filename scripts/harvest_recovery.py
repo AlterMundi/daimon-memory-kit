@@ -733,6 +733,7 @@ def native_turn(cfg, text, place):
     import bounded_native_turn
     import codex_memory_provider
     from capturectl import digest
+    from memory_models import BOUNDED_FORMATS
     try:
         review = json.loads(Path(sueno_watch.absolute_path(
             cfg.get('alerts_worker_profile'), 'config alerts_worker_profile')).read_text())['review']
@@ -740,7 +741,8 @@ def native_turn(cfg, text, place):
                                        for key in ('binary', 'catalog', 'credential_file'))
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Refused('no_reader', f'the worker profile names no native reader ({type(error).__name__})') from None
-    request = dict(format='hmk-selected-bounded-memory-operation/v1', source_scope='human-authorized-selected-context',
+    [selected] = [name for name in BOUNDED_FORMATS if '-selected-' in name]  # the reader's own name for it
+    request = dict(format=selected, source_scope='human-authorized-selected-context',
                    phase='capture', model='gpt-6.2-sol', reasoning_effort='low', output_token_limit=OUTPUT_TOKENS,
                    fresh_context=True, tools_allowed=False, native_memory_allowed=False,
                    response_schema=dict(type='object', required=['answer'], properties=dict(answer=dict(type='string'))),
