@@ -1463,3 +1463,41 @@ def test_the_core_keeps_who_wrote_it_when_that_is_no_number(night):
         'o-who0': ('somebody known only as tribe-member', 'tribe-member', False), 'o-who1': ('an author that is not known', None, False),
         'o-who2': ('somebody whose name is not kept', '222', False)}
     assert marks['o-early0'] == dict(name='Nic', called='Nic', id=str(HUMAN), pair=True)
+
+
+# The follow-up: a stop that lasts does not grow.
+
+def test_a_stop_that_lasts_keeps_its_counts_and_its_last_reasons_and_does_not_grow(night, capsys):
+    s = night
+    s.export()
+    state, sizes = s.state(), []
+    for n in range(300):
+        recovery.stopped(state, f'wake-{n // 2}', f'reason{n % 40}', dict(id=f'{n % 50:08x}-part'))
+        recovery.save(s.profile, state)
+        state = s.state()  # as each sleep finds it
+        sizes.append(len(json.dumps(state['stopped'])))
+    assert max(sizes[100:]) < 1500 and max(sizes[100:]) - min(sizes[100:]) < 60
+    notice = recovery.notice(s.profile)
+    assert notice['count'] == 150 and notice['since'] == NOW.isoformat()
+    assert notice['reasons'] == [f'reason{n % 40}' for n in range(292, 300)]
+    assert notice['parts'] == [f'{n % 50:08x}' for n in range(292, 300)]
+    assert recovery.main(['status', '--config', s.cfg]) == 0
+    held = json.loads(capsys.readouterr().out)['stopped']
+    assert held['sleeps'] == 150 and held['times'] == 300
+
+
+def test_a_part_that_is_refused_every_night_does_not_grow(night):
+    s, sizes = night, []
+    s.export()
+
+    def refuses(text):
+        raise recovery.Refused('usageLimitExceeded')
+    s.reader = refuses
+    for n in range(5):
+        s.night()
+        s.sh('night')  # the same sleep again does not try it again
+        assert len(s.asked) == n + 1
+        sizes.append(len(json.dumps(s.state())))
+    [(summary, _)] = s.told()['recovery']
+    assert 'in 5 sleep(s) running' in summary and 'usageLimitExceeded' in summary
+    assert len(set(sizes)) == 1 and of(s, '100:7')['refused'] == 5

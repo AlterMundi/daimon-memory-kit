@@ -48,6 +48,7 @@ SCHEMA = 'dmk.harvest-recovery/v1'
 PART_CHARS = 120_000
 PARTS_PER_SLEEP = 3
 TRIES = 2                 # how many unusable answers about a part leave it out, with why
+KEPT = 8                  # how many reasons and parts of a stop are kept: the last ones
 STOPS = 2                 # in how many sleeps running the lane stops before it is an alert
 MIN_MESSAGES = 3          # a conversation with fewer is left out, with why
 LANE_SECONDS = 600        # no part is begun later than this: the sleep's unit has an end
@@ -621,15 +622,20 @@ def name_of(part):
 
 
 def stopped(state, wake, code, part=None):
-    """Write down that this sleep's lane stopped: in how many sleeps running, for which reasons, and at which parts."""
-    was = state.get('stopped') or dict(since=sueno_watch.now().isoformat(), wakes=[], reasons=[], parts=[])
+    """Write down that this sleep's lane stopped: since when, in how many sleeps running (`sleeps`) and how many times, and the
+    last KEPT reasons and parts, each one once, the last one last, with how many times. What it is told by does not grow."""
+    was = state.setdefault('stopped', dict(since=sueno_watch.now().isoformat(), sleeps=0, times=0, wake=None, reasons={}, parts={}))
+    was.update(sleeps=was['sleeps'] + (was['wake'] != wake), times=was['times'] + 1, wake=wake, at=sueno_watch.now().isoformat())
+    for name, value in (('reasons', code), ('parts', part and name_of(part))):
+        if value:
+            times = was[name].pop(value, [0, 0])[0] + 1
+            was[name][value] = [times, was['times']]  # and which time was the last
+            was[name] = dict(sorted(was[name].items(), key=lambda one: one[1][1])[-KEPT:])
 
-    def add(name, value):
-        if value and value not in was[name]:
-            was[name].append(value)
-    for name, value in (('wakes', wake), ('reasons', code), ('parts', part and name_of(part))):
-        add(name, value)
-    state['stopped'] = was
+
+def in_order(kept):
+    """The kept reasons or parts of a stop, the last one last: the state file keeps them by name."""
+    return sorted(kept, key=lambda name: kept[name][1])
 
 
 def notice(profile):
@@ -641,8 +647,8 @@ def notice(profile):
     about = dict(state='recovery', request=str(uuid.uuid5(harvest.NAMESPACE, f"recovery:{profile['being']}")))
     try:
         held = (load(profile) or {}).get('stopped') or {}
-        return dict(about, reasons=held['reasons'], parts=held['parts'], since=held['since'], count=len(held['wakes'])) \
-            if len(held.get('wakes', [])) >= STOPS else None
+        return dict(about, reasons=in_order(held['reasons']), parts=in_order(held['parts']), since=held['since'],
+                    count=held['sleeps']) if held and held['sleeps'] >= STOPS else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return dict(about, reasons=['state_unreadable'], parts=[], count=1,
                     since=dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat())
@@ -810,9 +816,9 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         state.pop('stopped', None)
         save(profile, state)
         return None
-    if wake in (state.get('stopped') or {}).get('wakes', []):
+    if wake == (state.get('stopped') or {}).get('wake'):
         save(profile, state)
-        log.append(f"recovery: it stopped in this sleep ({state['stopped']['reasons'][-1]}); the next one goes on")
+        log.append(f"recovery: it stopped in this sleep ({in_order(state['stopped']['reasons'])[-1]}); the next one goes on")
         return None
     if harvest.quota_state(profile)['state'] == 'insufficient':
         stopped(state, wake, 'pool_below_minimum')
@@ -820,9 +826,9 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         log.append('recovery: nothing read, the account pool is below its minimum')
         return None
     begun, read, tried = clock(), 0, 0
-    spent = sum(wake in p.get('wakes', []) for p in state['parts'])  # this sleep, when it was cut and started again
+    spent = sum(p.get('wake') == wake for p in state['parts'])  # this sleep, when it was cut and started again
     for part in left:
-        if wake in part.get('wakes', []) or part['conversation'] in not_harvested(cfg):
+        if part.get('wake') == wake or part['conversation'] in not_harvested(cfg):
             continue
         if spent >= PARTS_PER_SLEEP or clock() - begun > LANE_SECONDS:
             break
@@ -831,10 +837,10 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
             save(profile, state)
             return held
         spent, tried = spent + 1, tried + 1
-        part.setdefault('wakes', []).append(wake)
+        part.update(wake=wake, turns=part.get('turns', 0) + 1)  # the last sleep that took it up, and in how many
         part['begun'] = wake  # written before the turn: a sleep that is cut in it is seen by the next one
         save(profile, state)
-        place = folder(profile) / 'turns' / part['id'] / str(len(part['wakes']))
+        place = folder(profile) / 'turns' / part['id'] / str(part['turns'])
         try:
             read_one(cfg, profile, part, wake, turn, place)
             read += 1
@@ -857,7 +863,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         save(profile, state)
     for part in left:
         part.pop('begun', None)  # of the one that was refused
-    if tried and wake not in (state.get('stopped') or {}).get('wakes', []):
+    if tried and wake != (state.get('stopped') or {}).get('wake'):
         state.pop('stopped', None)
     save(profile, state)
     log.append(f'recovery: the sleep read {read} part(s)')
@@ -980,8 +986,8 @@ def leave_out(cfg, profile, what, why):
         raise ValueError('its Topic has a question about it: it can be left out once that is over')
     parts[0]['why'] = why
     held = state.get('stopped') or {}
-    if name_of(parts[0]) in held.get('parts', []):
-        held['parts'].remove(name_of(parts[0]))
+    if name_of(parts[0]) in held.get('parts', {}):
+        held['parts'].pop(name_of(parts[0]))
     save(profile, state)
     forget(cfg, profile, state)
     return 1
@@ -1026,7 +1032,7 @@ def main(argv=None):
                    **{k: row[k] + part[k] for k in ('messages', 'answers', 'chars')})
     held = state.get('stopped')
     if held:
-        held = dict(sleeps=len(held['wakes']), since=held['since'], reasons=held['reasons'], parts=[
+        held = dict(sleeps=held['sleeps'], times=held['times'], since=held['since'], reasons=in_order(held['reasons']), parts=[
             dict(part=name_of(p), title=p['title'], n=p['n'], of=p['of']) for p in state['parts'] if name_of(p) in held['parts']])
     print(json.dumps(dict(
         made=made, written=bool(a.apply and made or a.what), conversations=rows, left_out=state['left_out'],
