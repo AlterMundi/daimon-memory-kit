@@ -331,6 +331,35 @@ def test_an_answer_cut_in_parts_is_the_same_after_a_night_excluded_and_nothing_o
     assert len(s.asked) == len(before) and s.files() == []
 
 
+@pytest.mark.parametrize('reader', ['sleep', 'topic'])
+def test_an_exclusion_that_arrives_in_the_night_leaves_the_files_shut_from_then_on(night, admissions, monkeypatch, reader):  # noqa: F811
+    s = night
+    if reader == 'topic':
+        lived_there(s)
+        of_it = lambda: of(s)
+    else:
+        s.asleep(8)
+        of_it = lambda: of(s, '100:8')
+
+    def away(*_):
+        if not WATCHED:
+            s.configure(not_harvested=dict(AWAY, **{'100:8': 'it moves'}))
+            WATCHED.append(str(recovery.folder(s.profile) / 'parts') + '/')
+        return 'nothing new'
+    s.export()
+    s.reader = away
+    if reader == 'topic':  # its question is written, and not sent yet
+        ask = recovery.ask
+        monkeypatch.setattr(recovery, 'ask', lambda *args: (ask(*args), away())[0])
+    OPENED.clear()
+    try:
+        s.night()
+        assert WATCHED and not [path for _, path in OPENED if path.endswith(of_it()['file'].rpartition('/')[2])]
+    finally:
+        WATCHED.clear()
+    assert admissions == [] and len(s.asked) == (reader == 'sleep')
+
+
 def test_an_export_that_gives_fewer_parts_than_were_cut_says_so_and_the_others_wait(night):  # noqa: F811
     s = night
     s.old.message(7, 'a question with a long answer', NOW - 9 * DAY, answer='a word ' * (125_000 // 7))
