@@ -177,7 +177,9 @@ def command(request, catalog, empty_cwd, logs, binary='codex'):
 
 
 def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex',
-             timeout=bounded_native_turn.DEFAULT_TIMEOUT_SECONDS):
+             timeout=bounded_native_turn.DEFAULT_TIMEOUT_SECONDS, send=None):
+    """`send(do)`, of a bounded request, does the one call that lets its attempt go to the provider, or raises
+    `bounded_native_turn.NotSent`: then nothing went, and the same request may be dispatched again."""
     if type(timeout) is not int or not 1 <= timeout <= bounded_native_turn.MAX_TIMEOUT_SECONDS:
         raise ValueError("native turn timeout must be an integer from 1 to 600 seconds")
     root, catalog, request_path = (
@@ -218,7 +220,8 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
     argv, stdin = command(request, catalog, cwd.resolve(), (root / "logs").resolve(), binary=binary)
     receipt_path = root / "dispatches" / (d + ".json")
     response_path = root / "responses" / (d + ".json")
-    if receipt_path.exists() or response_path.exists():
+    not_sent = receipt_path.exists() and json.loads(receipt_path.read_text()).get("state") == "not_sent"
+    if receipt_path.exists() and not not_sent or response_path.exists():
         raise ValueError("preserve observed or unresolved dispatch; no implicit retry")
     receipt_path.parent.mkdir(exist_ok=True)
     codex_home = Path(
@@ -258,6 +261,8 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
         timeout_seconds=timeout,
     )
     bounded = request.get("output_token_limit") is not None
+    if send and not bounded:
+        raise ValueError("only a bounded request can say when its attempt goes")
     if bounded:
         receipt.pop("command")
         receipt.update(
@@ -300,6 +305,7 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
                 isolated, credential_fd=credential_fd, model=model, cwd=str(cwd.resolve()),
                 text=stdin, schema=strict_schema, timeout=timeout,
                 output_limit=request["output_token_limit"], retain=retain,
+                **({"send": send} if send else {}),
             )
             receipt["native_response_content"] = content
             content = native_response_schema.decode(content, original_schema, wrapped)
@@ -355,7 +361,9 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
     except BaseException as error:
         # Preserve every ended attempt, including foreground interruption,
         # without exporting exception text, authentication data or CLI stderr.
-        receipt.update(state="failed", error_type=type(error).__name__)
+        # What was refused before its one attempt went out may be dispatched later.
+        not_sent = isinstance(error, bounded_native_turn.NotSent)
+        receipt.update(state="not_sent" if not_sent else "failed", error_type=type(error).__name__)
         raise
     finally:
         if credential_fd is not None:

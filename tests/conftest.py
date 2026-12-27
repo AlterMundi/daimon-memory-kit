@@ -227,3 +227,40 @@ def systemd_units(monkeypatch, tmp_path):
         config.write_text(json.dumps(dict(units=value or {}, unreachable=unreachable)))
     units()
     return units
+
+
+class SystemctlGuard:
+    """No test reaches this host's service manager: a stand-in comes first in PATH, also for what a test starts, and
+    keeps what it was asked. A test that needs an answer puts its own before it."""
+
+    def __init__(self, directory):
+        self.asked = Path(directory) / 'asked'
+        program = Path(directory) / 'systemctl'
+        program.write_text(f'#!/bin/sh\necho "$*" >> {str(self.asked)!r}\nexit 9\n')
+        program.chmod(0o755)
+
+    def take(self):
+        said = self.asked.read_text().splitlines() if self.asked.exists() else []
+        self.asked.unlink(missing_ok=True)
+        return said
+
+    def check(self):
+        said = self.take()
+        assert not said, f'this test asked the service manager of the host: systemctl {said}'
+
+
+@pytest.fixture(scope='session')
+def _systemctl(tmp_path_factory):
+    # With a MonkeyPatch of its own: `monkeypatch.undo()` in a test does not take it away.
+    with pytest.MonkeyPatch.context() as patch:
+        guard = SystemctlGuard(tmp_path_factory.mktemp('systemctl'))
+        patch.setenv('PATH', str(guard.asked.parent), prepend=os.pathsep)
+        for name in ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'):  # a full path to it finds no user bus either
+            patch.delenv(name, raising=False)
+        yield guard
+
+
+@pytest.fixture(autouse=True)
+def systemctl_guard(_systemctl):
+    yield _systemctl
+    _systemctl.check()

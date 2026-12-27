@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+- Recovery, off without its `recovery` block in `sueno.json`: what a being lived before its Topics were asked is
+  read once, from what the person and the daimon wrote to each other. `harvest_recovery.py export` makes the
+  parts, read-only. A Topic that is asked today answers for itself, in an ordinary place; the sleep reads the
+  others, at most three parts each night, apart from its questions, and stops at the first refusal. Only an answer
+  about a part counts against it; a lane that stops in two sleeps running is one alert. No text is
+  deleted before it was read; `harvest_recovery.py again` puts back what was left out.
+  Accepting, comparing, writing and telling are the same as ever. Each item says, by its own events, which
+  body lived it, who said it and who read and wrote it, or that it is not known and what it could be. Only the
+  chats that `chats` names are read, of a store that says it is this being's, and only what the person could see.
+  `not_harvested` in `sueno.json` names what is not to be read or remembered; it deletes nothing. The permission is
+  asked once for each of the two effects, beside it: giving text to a reader, and writing a memory.
+- A bounded native turn takes an optional `send`, which does the one call that lets its attempt go to the provider. Requests,
+  transport and responses are the same, so pending work of v3.12.4 to v3.24.1 goes on.
+- `consolidate --apply --drop` also gives up an item that can never be applied, not only a possible duplicate.
 - The check of manual embedding receivers gives each read 25 seconds and each receiver 110, enough for all
   its reads. With 12 and 42, a loaded host was reported as an unavailable memory.
 

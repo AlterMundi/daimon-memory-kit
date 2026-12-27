@@ -51,6 +51,14 @@ class BoundedTurnFailure(ValueError):
         self.evidence = {"code": code, **native_category(native_error)}
 
 
+class NotSent(ValueError):
+    """What `send` raises when the authorized attempt may not go: nothing left, and the same request may go later."""
+
+
+def at_once(do):
+    return do()
+
+
 class Stdio:
     def __init__(self, process, deadline):
         self.process = process
@@ -113,11 +121,13 @@ def valid_identifier(value):
         return False
 
 
-def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retain):
+def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retain, send=at_once):
     """Consume a private stdio exchange, reserving at most one physical attempt.
 
     retain must durably write the exact reservation before it can be authorized.
     A caller must persist its dispatch intent before entering this function.
+    `send(do)` does the one call that authorizes the attempt, after everything is
+    written: only then does anything go to the provider. It raises NotSent if not.
     """
     if model != "gpt-6.2-sol" or type(output_limit) is not int or not 1 <= output_limit <= 32768:
         raise BoundedTurnFailure("invalid_generation_selection", "expected Sol 6.2 with an explicit bounded output budget")
@@ -212,8 +222,10 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
                         **attempt, "max_request_bytes": MAX_REQUEST_BYTES,
                         "max_output_tokens": output_limit, "deadline_unix_ms": deadline_ms,
                     })
-                wire.send({"id": packet_id, "result": {**common, "authorized": authorized}})
-                if not authorized:
+                    reply = {"id": packet_id, "result": {**common, "authorized": True}}
+                    send(lambda: wire.send(reply))
+                else:
+                    wire.send({"id": packet_id, "result": {**common, "authorized": False}})
                     raise BoundedTurnFailure("reservation_mismatch", "unexpected or repeated provider reservation")
             elif method == "turn/providerAttempt/usage":
                 observed = params.get("tokenUsage")

@@ -346,7 +346,8 @@ possible duplicate is held before the write. The rest of the answer goes on.
   night report by `<request>#<item>` and the record's UID, never with its text.
 - Whoever runs `consolidate --apply` decides there, with
   `--write '<request>#<item>'` or `--drop '<request>#<item>'` (both repeatable).
-  Naming anything that is not held stops the command before any effect (exit 2).
+  `--drop` also gives up any other item that waits, such as one whose experiment has no log.
+  Naming anything else stops the command before any effect (exit 2).
 - After `POSSIBLE_DUPLICATE_HOLD_DAYS` (7) without a decision, the next sleep
   looks at the memory again. If a record still resembles the item, the hold
   ends: the item is not written, its text stays in the answer file, and the

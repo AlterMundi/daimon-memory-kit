@@ -102,7 +102,8 @@ def stopped_notice(stopped):
 HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': ('selection', 'timeout'),
                     'unapplied': ('consolidation', 'response_incomplete'),
                     'edge': ('selection', 'dispatch_unresolved'),
-                    'damaged': ('consolidation', 'response_incomplete')}
+                    'damaged': ('consolidation', 'response_incomplete'),
+                    'recovery': ('selection', 'provider_error')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -115,6 +116,18 @@ HARVEST_CAUSES = {
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
+SAFE_PART = re.compile(r'[0-9a-f]{8}')
+
+
+def reasons_said(reasons):
+    """All of them, in the room that the summary has: when they are too many, the last ones and how many before."""
+    for first in range(len(reasons)):
+        said = ', '.join(reasons[first:]) + (f' (and {first} before)' if first else '')
+        if len(said) <= 150:
+            break
+    return said
+
+
 def harvest_notice(harvest):
     """Summary (<= 280) and action (<= 500) for one harvest request, from checked fields only: the
     request, since when, why, how many sleeps or items. Never a title, a conversation or any text of
@@ -124,7 +137,9 @@ def harvest_notice(harvest):
         cause = harvest.get('cause')
         if (state not in HARVEST_PROBLEMS or not SAFE_REQUEST.fullmatch(request or '')
                 or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
-                or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)):
+                or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)
+                or state == 'recovery' and not (harvest['reasons'] and all(map(SAFE_TYPE.fullmatch, harvest['reasons']))
+                                                and all(map(SAFE_PART.fullmatch, harvest['parts'])))):
             return None
     except (KeyError, TypeError):
         return None
@@ -133,6 +148,14 @@ def harvest_notice(harvest):
                 'The night report names each item and why. If sueno.json sets consolidate_in_sleep, each sleep '
                 'tries again. To write or decide by hand: session_harvest.py consolidate, then with --apply '
                 '--sueno-config.')
+    if state == 'recovery':
+        parts = harvest['parts']
+        at = f" It stopped at: {', '.join(parts[-6:])}{f' and {len(parts) - 6} more' if len(parts) > 6 else ''}." if parts else ''
+        return (f'The recovery of what was lived before is stopped in {count} sleep(s) running, since {since}: '
+                f'{reasons_said(harvest["reasons"])}.',
+                f'No part is lost, and each sleep tries again.{at} A limit of the account ends by itself; otherwise look at '
+                '`review` in the worker profile or, for state_unreadable, at recovery/recovery.json. A part that is always '
+                'refused: harvest_recovery.py leave-out <its name>. It closes when a sleep is not stopped.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):

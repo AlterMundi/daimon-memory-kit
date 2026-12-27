@@ -114,6 +114,10 @@ COMPATIBLE_POLICY_IMPLEMENTATIONS = frozenset({
     # v3.10.0 to v3.12.3. The next release only adds the explicit policy
     # reconciliation below; requests, transport and responses are unchanged.
     "bf33aa4c7c53af72dd861c5a047b73ebd3a951ba869bee17f4d6807a1c93f365",
+    # v3.12.4 to v3.24.1. The next release only lets a caller say, beside the one
+    # attempt, whether it may go; the kit's capture calls do not. Requests,
+    # transport and responses are unchanged.
+    "855d88fe47e0ab8f2ea304ce4c4379d9f23fe1bec86bb202d172dcb8dcadf3e6",
 })
 
 
