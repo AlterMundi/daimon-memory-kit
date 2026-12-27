@@ -1216,3 +1216,74 @@ def test_a_core_that_left_the_inventory_is_checked_again_before_its_text_is_made
         assert Path(part['file']).read_text() == text
     else:
         assert not Path(part['file']).exists() and not of(s, '100:2').get('why')
+
+
+# 2: what is not to be harvested is not, at any step of a move.
+
+@pytest.fixture
+def admissions(monkeypatch):
+    """The conversations that something was sent to."""
+    sent, was = [], harvest_sueno.flag
+
+    def flag(cfg, *args):
+        if args[0] == 'admit' and 'recovery, low priority' in args[-1]:
+            sent.append(args[1])
+        return was(cfg, *args)
+    monkeypatch.setattr(harvest_sueno, 'flag', flag)
+    return sent
+
+
+def test_a_part_of_a_topic_that_is_moving_is_not_asked(night, admissions):
+    """The exclusion is written before the Topic leaves the inventory: its file is whole and its entry can be asked."""
+    s = night
+    lived_there(s)
+    s.export()
+    s.configure(not_harvested={'100:1': 'it moves'})
+    cfg, profile, _ = harvest_sueno.load(s.cfg)
+    assert Path(of(s)['file']).exists() and harvest.eligibility(profile)['coreclaude'] is None
+    assert recovery.askable(cfg, profile, set(), 'a-wake') == ([], [])
+    s.night()
+    assert admissions == [] and not any(r.get('recovered') for _, r in s.pending().values())
+
+
+@pytest.mark.parametrize('when', ['chosen', 'planned', 'sent'])
+def test_an_exclusion_that_arrives_later_stops_the_question_and_its_retry(night, admissions, monkeypatch, when):
+    s, ask, askable = night, recovery.ask, recovery.askable
+    lived_there(s)
+    s.export()
+
+    def away():
+        s.configure(not_harvested={'100:1': 'it moves'})
+
+    def sleep():
+        for rid in s.night():
+            if not s.pending()[rid][1].get('recovered'):
+                s.nothing(rid)
+        s.sh('night')
+    if when == 'chosen':
+        monkeypatch.setattr(recovery, 'askable', lambda *args: (askable(*args), away())[0])
+    if when == 'planned':
+        monkeypatch.setattr(recovery, 'ask', lambda *args: (ask(*args), away())[0])
+    sleep()
+    before = len(admissions)
+    if when == 'sent':
+        assert before
+        away()
+    monkeypatch.setattr(recovery, 'askable', askable)
+    monkeypatch.setattr(recovery, 'ask', ask)
+    for _ in range(2):
+        sleep()
+    assert len(admissions) == before and (before or when != 'sent')
+    s.configure(not_harvested={})
+    for _ in range(4):
+        sleep()
+    assert len(admissions) > before or when == 'sent'  # what its core has is not sent twice
+
+
+def test_the_lane_reads_no_part_that_was_excluded_while_it_ran(night):
+    s = night
+    s.asleep(8)
+    s.export()
+    s.reader = lambda text: (s.configure(not_harvested={'100:7': 'it moves', '100:8': 'it moves'}), 'nothing new')[1]
+    s.night()
+    assert len(s.asked) == 1

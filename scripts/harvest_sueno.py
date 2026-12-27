@@ -164,6 +164,15 @@ def guard(cfg, effect):
     return None
 
 
+def not_to_ask(cfg, record):
+    """Why a request about a recovered part may not be sent now, or None. Without the `recovery` block, none is."""
+    if not record.get('recovered'):
+        return None
+    lane = recovery(cfg)
+    return lane.not_to_ask(cfg, dict(record['recovered'], conversation=record['destination'])) if lane else \
+        'the recovery is off'
+
+
 def admit(cfg, harvest, profile, rid, wake):
     """Journal `harvest:<rid>` for its core. Idempotent (see the module docstring). Returns 'journaled';
     'unfit' when its own records refuse it, before any command is called; 'not owned' or 'declined' when
@@ -175,6 +184,9 @@ def admit(cfg, harvest, profile, rid, wake):
     try:
         # DMK names the item: conversation, dedup harvest:<rid> and the module harvest payload, after
         # revalidating the request against current core data.
+        why = not_to_ask(cfg, harvest.pending_requests(profile)[rid][1])
+        if why:
+            return refuse('unfit', f'request {rid} was not admitted: {why}')
         ingress = harvest.ingress_item(profile, rid, now=sueno_watch.now())
     except Exception as error:  # noqa: BLE001 - whatever its own records raise is about this request only
         return refuse('unfit', f'request {rid} was not admitted ({error}); it stays pending for review')
@@ -517,9 +529,9 @@ def sleep(cfg, profile, harvest, run):
             carried |= {r['destination'] for r in planned['requests']}
             free = budget - len(mine) - len(first) - len(planned['requests'])
             for chosen in first + [p for p in parts[len(first):] + give_way if p[1]['conversation'] not in carried][:free]:
-                rid = recovery(cfg).ask(profile, chosen, wake['id'], sueno_watch.now())
-                part = chosen[1]
-                log.append(f"recovery: asked {part['title']}, part {part['n']} of {part['of']}, {rid[:8]}")
+                rid, part = recovery(cfg).ask(cfg, profile, chosen, wake['id'], sueno_watch.now()), chosen[1]
+                log.append(rid is None and f"recovery: {part['title']} is not asked: it is not to be harvested any more" or
+                           f"recovery: asked {part['title']}, part {part['n']} of {part['of']}, {rid[:8]}")
         if planned['deferred_by_quota']:
             run.not_asked = 'the account pool is below its minimum'
         mine = harvest.wake_requests(profile, wake['id'])

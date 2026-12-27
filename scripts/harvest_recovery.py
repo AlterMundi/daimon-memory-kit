@@ -112,8 +112,10 @@ def settings(cfg):
 
 
 def not_harvested(cfg):
-    """{conversation: why}: what somebody said that is not to be harvested. It is nobody's to read here either."""
-    out = cfg.get('not_harvested') or {}
+    """{conversation: why}: what somebody said that is not to be harvested. It is nobody's to read here either. Read from
+    sueno.json each time: a conversation that moves is written there while a sleep runs."""
+    path = cfg.get('_config_path')
+    out = (json.loads(Path(path).read_text()) if path else cfg).get('not_harvested') or {}
     if not isinstance(out, dict):
         raise ValueError('not_harvested is {"<chat>:<thread>": why}')
     return out
@@ -626,7 +628,8 @@ def askable(cfg, profile, carried, wake):
     state = prepare(cfg, profile)
     if state is None:
         return [], []
-    left = [p for p in settle(profile, state)[0] if Path(p['file']).exists()]
+    away = not_harvested(cfg)
+    left = [p for p in settle(profile, state)[0] if p['conversation'] not in away and Path(p['file']).exists()]
     cursors = harvest.load_cursors(harvest.state_paths(profile)[1])['sessions']
     busy = set(harvest.outstanding(cursors, [])[0]) | set(carried)
     named = {spec['conversation']: name for _, spec, name in harvest.named_entries(profile)}
@@ -642,10 +645,19 @@ def askable(cfg, profile, carried, wake):
     return [found[key] for key in found if key not in gives_way], [found[key] for key in gives_way]
 
 
-def ask(profile, chosen, wake, now):
+def not_to_ask(cfg, part):
+    """Why the question about a part may not go now, or None. Asked at each step that sends it: when it is planned, and
+    at every admission, the first one and those of a later sleep."""
+    why = not_harvested(cfg).get(part['conversation'])
+    return f'{part["conversation"]} is not to be harvested: {why}' if why is not None else None
+
+
+def ask(cfg, profile, chosen, wake, now):
     """Plan the question about one part: an ordinary pending request, under a session key of its own, so that
-    the Topic's own cursor stays where it is."""
+    the Topic's own cursor stays where it is. None when it may not be asked any more."""
     name, part = chosen
+    if not_to_ask(cfg, part):
+        return None
     path = harvest.state_paths(profile)[1]
     state = harvest.load_cursors(path)
     key = f"core:{name}:{part['conversation']}~recovered-{part['n']}"
@@ -765,7 +777,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
     begun, read, tried = clock(), 0, 0
     spent = sum(wake in p.get('wakes', []) for p in state['parts'])  # this sleep, when it was cut and started again
     for part in left:
-        if wake in part.get('wakes', []):
+        if wake in part.get('wakes', []) or part['conversation'] in not_harvested(cfg):
             continue
         if spent >= PARTS_PER_SLEEP or clock() - begun > LANE_SECONDS:
             break
