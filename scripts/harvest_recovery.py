@@ -455,9 +455,21 @@ def code_of(text):
     return hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
-def write_text(part, text):
+def file_of(cfg, part):
+    """The file of a part, for who opens it now: every opening asks here, beside it. While its conversation is excluded
+    nobody opens it (NotPermitted), and the part stays as it is. It says nothing about an effect: only `through` does."""
+    try:
+        why = permission.part_excluded(cfg, part)
+    except Exception as error:  # noqa: BLE001 - who cannot tell does not open
+        why = f'sueno.json cannot be read ({type(error).__name__}: {error})'
+    if why:
+        raise NotPermitted(why)
+    return Path(part['file'])
+
+
+def write_text(cfg, part, text):
     """The whole file or none: a cut leaves what there was, and at most a `.new` that nobody reads."""
-    path = Path(part['file'])
+    path = file_of(cfg, part)
     new = path.with_suffix('.new')
     fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'wb') as handle:
@@ -473,24 +485,29 @@ def drop_text(part):
         path.unlink(missing_ok=True)
 
 
-def whole_text(part):
-    """The text of a part, only when it is the very one that was made, to its last line. ValueError or OSError if not."""
-    text = Path(part['file']).read_bytes().decode()
+def whole_text(cfg, part):
+    """The text of a part, only when it is the very one that was made, to its last line. NotPermitted when it is not to be
+    opened, and any other ValueError or OSError when it is damaged."""
+    text = file_of(cfg, part).read_bytes().decode()
     end = THE_END.format(part['code'])
     if not text.endswith(end) or code_of(text[:-len(end)]) != part['code']:
-        raise ValueError('it is not the text that was made')
+        raise ValueError('its text is not whole')
     return text
 
 
-def whole(part):
+def condition(cfg, part):
+    """How the file of a part is: 'whole', 'damaged', or 'held' when it is not to be opened, and nobody knows."""
     try:
-        return bool(whole_text(part))
+        whole_text(cfg, part)
+    except NotPermitted:
+        return 'held'
     except (OSError, ValueError):
-        return False
+        return 'damaged'
+    return 'whole'
 
 
 def work(cfg, parts):
-    """The parts that there is something to do about: the others are excluded, and nothing opens their files."""
+    """The parts that there is something to do about now: the others are excluded."""
     return [part for part in parts if not permission.part_excluded(cfg, part)]
 
 
@@ -510,8 +527,8 @@ def export(cfg, profile, *, apply=False):
     conversations, named, not_yet, cores, state['outside'] = gather(cfg, profile, wanted)
     label, answers = labels(profile), read_parts(profile)
     files, left_out, state['unknown_writers'], state['short'], not_whole = {}, [], {}, {}, defaultdict(list)
-    for part in work(cfg, state['parts']):
-        if part['id'] not in answers and not whole(part):
+    for part in state['parts']:
+        if part['id'] not in answers and condition(cfg, part) == 'damaged':
             not_whole[part['conversation']].append(part)
     for key, conversation in sorted(conversations.items(), key=lambda c: min((e[0] for e in c[1]['events']), default=now)):
         if conversation['skip'] and key.rpartition(':')[0] not in chosen['chats'] and key not in named:
@@ -533,8 +550,6 @@ def export(cfg, profile, *, apply=False):
             again_cut = [''.join(one['text']) for one in cut([e for e in conversation['events'] if e[5] in part['events']], label)]
             files.update({part['id']: text + THE_END.format(part['code']) for text in again_cut if code_of(text) == part['code']})
         first = max((p['n'] for p in had), default=0) + 1
-        for part in had:
-            part['of'] += len(parts)
         for n, part in enumerate(parts, first):
             text = ''.join(part.pop('text'))
             if not all(event.startswith(permission.OLD) for event in part['events']):
@@ -560,7 +575,7 @@ def export(cfg, profile, *, apply=False):
         os.chmod(folder(profile), 0o700)
         for part in state['parts']:  # the texts first: the state never names a part that has none
             if part['id'] in files:
-                write_text(part, files[part['id']])
+                write_text(cfg, part, files[part['id']])
         save(profile, state)
         for path in set(home.iterdir()) - {Path(p['file']) for p in state['parts']}:
             path.unlink()  # of an export that was cut before its state
@@ -675,7 +690,7 @@ def askable(cfg, profile, carried, wake):
     state = prepare(cfg, profile)
     if state is None:
         return [], []
-    left = work(cfg, settle(profile, state)[0])
+    left = settle(profile, state)[0]
     cursors = harvest.load_cursors(harvest.state_paths(profile)[1])['sessions']
     busy = set(harvest.outstanding(cursors, [])[0]) | set(carried)
     named = {spec['conversation']: name for _, spec, name in harvest.named_entries(profile)}
@@ -683,18 +698,13 @@ def askable(cfg, profile, carried, wake):
     for part in left:
         key = part['conversation']
         if part['reader'] == 'topic' and key in named and key not in busy and not able[named[key]]:
-            if key not in found and whole(part):
+            if key not in found and condition(cfg, part) == 'whole':
                 found[key] = (named[key], part)
     gives_way = {key for key in found if key in last and last[key] in (None, wake)}
     if any(last[key] is None for key in gives_way):
         last.update(dict.fromkeys(gives_way, wake))
         save(profile, state)
     return [found[key] for key in found if key not in gives_way], [found[key] for key in gives_way]
-
-
-def unfit(cfg, part):
-    """Why the question about a part cannot be made ready, or None. The file of one that is excluded is not opened."""
-    return 'its text is not whole' if work(cfg, [part]) and not whole(part) else None
 
 
 def ask(profile, chosen, wake, now):
@@ -774,7 +784,9 @@ def read_one(cfg, profile, part, wake, turn, place):
     """One turn about one part. ValueError: its answer is not usable. Refused: there is none, or it could not be kept.
     NotPermitted: it may not be read now."""
     try:
-        question = harvest.file_question(profile['being'], part, text=whole_text(part))
+        question = harvest.file_question(profile['being'], part, text=whole_text(cfg, part))
+    except NotPermitted:
+        raise
     except (OSError, ValueError) as error:
         raise Refused('part_text_unreadable', type(error).__name__) from None
     try:
@@ -850,8 +862,6 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         if held:
             save(profile, state)
             return held
-        if not work(cfg, [part]):  # since the sleep began: its file is not opened
-            continue
         spent, tried, before = spent + 1, tried + 1, dict(part)
         part.update(wake=wake, turns=part.get('turns', 0) + 1)  # the last sleep that took it up, and in how many
         part['begun'] = wake  # written before the turn: a sleep that is cut in it is seen by the next one
@@ -931,7 +941,7 @@ def told(cfg, profile):
               for p in left if lost_core[p['id']]]
     lines += [f"recovery: {p['title']}, part {p['n']} of {p['of']} [{name_of(p)}] waits: its text is not whole. "
               '`harvest_recovery.py export --apply` gives it again, when its messages give the very same one'
-              for p in left if not lost_core[p['id']] and not whole(p)]
+              for p in left if not lost_core[p['id']] and condition(cfg, p) == 'damaged']
     lines += [f"recovery: the last export gave again {one['gave']} of the {one['cut']} part(s) of {one['title']} whose text is not "
               'whole. The others wait: what their messages give now is not the text that was cut'
               for one in state.get('short', {}).values()]
@@ -992,8 +1002,8 @@ def again(cfg, profile, what):
         state['wanted'] = sorted({*state.get('wanted', []), *found})
         save(profile, state)
         return export(cfg, profile, apply=True)[1]
-    if not all(whole(p) for p in parts):
-        raise ValueError('its text is not whole: `export --apply` gives it again, when its messages give the very same one')
+    if any(condition(cfg, p) != 'whole' for p in parts):
+        raise ValueError('its text is not whole, or it was excluded just now: `export --apply` gives it again, when its messages give the very same one')
     asked = requests_of(profile)
     for part in parts:
         part.pop('why')

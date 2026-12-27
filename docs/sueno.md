@@ -325,7 +325,8 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    `<state_dir>/recovery/parts`; `recovery.json`, beside it, has no text. An old question that
    kept no start stops the export, until `first_question` says where it began. Made again, it adds what
    no part has yet: what was written since, and what a Topic lived in its core when the first export
-   could not read it, which the report of each night names until then. It also gives its file again to a part whose
+   could not read it, which the report of each night names until then. A part that was cut keeps its text and its heading: its "part 1 of 2" counts the
+   parts that there were then. It also gives its file again to a part whose
    file is not whole any more, only when its messages give the very same text. When they give fewer parts than were
    cut, the report of each night says how many, and the others wait.
 2. **A Topic that is asked today answers for itself.** It gets an ordinary request that

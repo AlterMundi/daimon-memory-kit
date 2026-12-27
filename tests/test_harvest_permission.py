@@ -395,7 +395,7 @@ def test_an_exclusion_after_a_part_was_chosen_leaves_its_file_shut(native, admis
         'a topic is chosen': (harvest, 'eligibility', lambda *_: True, lambda: recovery.askable(cfg, profile, set(), 'a-wake')),
         'the night is told': (harvest, 'eligibility', lambda *_: True, lambda: recovery.told(cfg, profile)),
         'an export looks at another': (recovery, 'code_of', lambda *_: True, s.export),
-        'an export gives it again': (recovery, 'cut', lambda *_: True, s.export),
+        'an export gives it again': (recovery.os, 'chmod', lambda *_: True, s.export),
         'it is put back': (permission, 'excluded', lambda *_: True, lambda: recovery.again(cfg, profile, part['id'][:8])),
         'a question is made ready': (harvest, 'pending_requests', lambda *_: bool(harvest_pending(s)), s.night)}[path]
     left = after(monkeypatch, module, name, away, when)

@@ -194,10 +194,9 @@ def admit(cfg, harvest, profile, rid, wake):
         # DMK names the item: conversation, dedup harvest:<rid> and the module harvest payload, after
         # revalidating the request against current core data.
         record = harvest.pending_requests(profile)[rid][1]
-        lane = recovery(cfg)
-        why = lane.unfit(cfg, recovered(record)) if lane and recovered(record) else None
-        if why:
-            return refuse('unfit', f'request {rid} was not admitted: {why}')
+        if recovered(record):  # its file is whole, or it waits: also when nobody may open it to see
+            import harvest_recovery
+            harvest_recovery.whole_text(cfg, recovered(record))
         ingress = harvest.ingress_item(profile, rid, now=sueno_watch.now())
     except Exception as error:  # noqa: BLE001 - whatever its own records raise is about this request only
         return refuse('unfit', f'request {rid} was not admitted ({error}); it stays pending for review')

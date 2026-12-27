@@ -904,7 +904,7 @@ def test_a_topic_that_was_held_at_the_export_is_told_and_a_later_one_adds_what_i
     set_owner(flag_path(s.tmp), '100:2', 'new')
     state = s.export()
     mine = [p for p in state['parts'] if p['conversation'] == '100:2']
-    assert [(p['n'], p['of']) for p in mine] == [(1, 2), (2, 2)] and state['not_yet'] == []
+    assert [(p['n'], p['of']) for p in mine] == [(1, 1), (2, 2)] and state['not_yet'] == []  # a part keeps the header it was cut with
     texts = [Path(p['file']).read_text() for p in mine]
     assert 'then 0' in texts[0] and 'early 0' in texts[1] and 'then 0' not in texts[1]
     assert len(s.export()['parts']) == len(state['parts'])
@@ -1359,11 +1359,11 @@ def test_a_file_is_published_whole_or_not_at_all(night):
     s = night
     s.export()
     [path] = s.files()
-    before = path.read_text()
+    cfg, before = harvest_sueno.load(s.cfg)[0], path.read_text()
     with pytest.raises(UnicodeEncodeError):  # the writing stops in the middle
-        recovery.write_text(of(s, '100:7'), before + '\ud800')
+        recovery.write_text(cfg, of(s, '100:7'), before + '\ud800')
     assert path.read_text() == before
-    recovery.write_text(of(s, '100:7'), before + 'more')
+    recovery.write_text(cfg, of(s, '100:7'), before + 'more')
     assert path.read_text() == before + 'more' and s.files() == [path] and stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
@@ -1390,7 +1390,7 @@ def test_a_text_with_other_line_ends_is_the_one_that_was_made(night):
     s = night
     s.old.message(7, 'one\r\ntwo\rthree', NOW - 6 * DAY)
     s.export()
-    assert recovery.whole(of(s, '100:7'))
+    assert recovery.condition(harvest_sueno.load(s.cfg)[0], of(s, '100:7')) == 'whole'
     s.night()
     assert len(s.asked) == 1 and 'recovery ended' in last_sleep(s)
 
