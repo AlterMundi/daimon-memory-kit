@@ -323,8 +323,8 @@ def test_each_effect_is_created_once_per_request_and_item(sueno, monkeypatch, cu
     real = harvest.perform
     armed = [cut != 'none']
 
-    def perform(effect, runner):
-        real(effect, runner)
+    def perform(effect, runner, **how):
+        real(effect, runner, **how)
         if armed[0] and effect['destination'] == cut:
             armed[0] = False
             raise Crash('between the effect and its checkpoint')

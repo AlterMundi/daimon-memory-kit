@@ -225,3 +225,22 @@ def test_preflight_ceases_before_acknowledging_any_reservation():
     with pytest.raises(ReservationReached):
         run_fixture(wire)
     assert not any(packet.get("result", {}).get("authorized") for packet in wire.sent)
+
+
+def test_the_attempt_is_authorized_only_by_the_one_call_that_is_given_to_send():
+    from bounded_native_turn import NotSent
+
+    def attempt(wire, send):
+        return run_turn(wire, model="gpt-6.2-sol", cwd="/", text="x", schema={"type": "object"}, output_limit=50,
+                        deadline_ms=int(time.time() * 1000) + 60_000, retain=wire.retain, send=send)
+
+    def refuse(do):
+        assert [key for key, _ in held.retained] == ["provider_reservation"]
+        raise NotSent("not now")
+    held, sent = Exchange("ok"), Exchange("ok")
+    with pytest.raises(NotSent):
+        attempt(held, refuse)
+    assert not any("authorized" in packet.get("result", {}) for packet in held.sent)
+    asked = []
+    assert attempt(sent, lambda do: asked.append(1) or do())[0] == "{}" and asked == [1]
+    assert sum(packet.get("result", {}).get("authorized") is True for packet in sent.sent) == 1

@@ -104,10 +104,15 @@ def report(state, **fields):
     return state
 
 
-def flag(cfg, *args):
-    """The owner's engine-flag command (its store is the owner's 0600 file); one JSON answer."""
-    done = subprocess.run([cfg['flag_cli'], cfg['flag_store'], *args], capture_output=True, text=True,
-                          timeout=float(cfg.get('flag_timeout_seconds', 30)))
+def at_once(do):
+    return do()
+
+
+def flag(cfg, *args, send=at_once):
+    """The owner's engine-flag command (its store is the owner's 0600 file); one JSON answer. `send(do)` does the call."""
+    command = [cfg['flag_cli'], cfg['flag_store'], *args]
+    how = dict(capture_output=True, text=True, timeout=float(cfg.get('flag_timeout_seconds', 30)))
+    done = send(lambda: subprocess.run(command, **how))
     try:
         answer = json.loads(done.stdout) if done.stdout.strip() else None
     except ValueError:
@@ -177,14 +182,6 @@ def permitted(cfg, profile, effect, record, do):
     return harvest_permission.through(cfg, profile, effect, recovered(record), do)
 
 
-def not_to_ask(cfg, profile, record):
-    """Why a request about a recovered part may not be sent now, or None. Without the `recovery` block, none is."""
-    if not recovered(record):
-        return None
-    lane = recovery(cfg)
-    return lane.not_to_ask(cfg, profile, recovered(record)) if lane else 'the recovery is off'
-
-
 def admit(cfg, harvest, profile, rid, wake):
     """Journal `harvest:<rid>` for its core. Idempotent (see the module docstring). Returns 'journaled';
     'unfit' when its own records refuse it, before any command is called; 'not owned' or 'declined' when
@@ -197,7 +194,8 @@ def admit(cfg, harvest, profile, rid, wake):
         # DMK names the item: conversation, dedup harvest:<rid> and the module harvest payload, after
         # revalidating the request against current core data.
         record = harvest.pending_requests(profile)[rid][1]
-        why = not_to_ask(cfg, profile, record)
+        lane = recovery(cfg)
+        why = lane.unfit(cfg, recovered(record)) if lane and recovered(record) else None
         if why:
             return refuse('unfit', f'request {rid} was not admitted: {why}')
         ingress = harvest.ingress_item(profile, rid, now=sueno_watch.now())
@@ -217,10 +215,10 @@ def admit(cfg, harvest, profile, rid, wake):
     if held:
         return report('held', reason=held, request_id=rid)
     try:
-        # Again here, after the owner's command and the guard: whatever was slow, the permission is the one of now.
-        code, admitted, err = permitted(cfg, profile, 'send a question', record, lambda: flag(
-            cfg, 'admit', key, 'old', 'owner_socket', 'return', ingress['dedup'], json.dumps(ingress['payload'], ensure_ascii=False)))
-    except ValueError as error:  # NotPermitted, or a sueno.json that cannot be read now
+        code, admitted, err = flag(
+            cfg, 'admit', key, 'old', 'owner_socket', 'return', ingress['dedup'], json.dumps(ingress['payload'], ensure_ascii=False),
+            send=lambda do: permitted(cfg, profile, 'give text to a reader', record, do))
+    except ValueError as error:  # NotPermitted
         if getattr(error, 'stop', False):
             return report('held', reason=str(error), request_id=rid)
         return refuse('unfit', f'request {rid} was not admitted: {error}')
@@ -239,13 +237,10 @@ def admit(cfg, harvest, profile, rid, wake):
     return report('journaled', request_id=rid, conversation=key, duplicate=bool(admitted.get('duplicate')))
 
 
-def read(cfg, profile, harvest, rid, record):
+def read(profile, harvest, rid):
     try:
-        return permitted(cfg, profile, 'keep an answer', record,
-                         lambda: harvest.collect_answer(profile, rid, now=sueno_watch.now()))
+        return harvest.collect_answer(profile, rid, now=sueno_watch.now())
     except Exception as error:  # noqa: BLE001 - one unreadable record never stops the others
-        if getattr(error, 'stop', None) is not None:  # NotPermitted: what its Topic answered stays in its core
-            return dict(state='held', reason=str(error))
         return dict(state='unreadable', reason=f'{type(error).__name__}: {error}')
 
 
@@ -272,7 +267,7 @@ def collect_late(cfg, profile, harvest, wake, log):
         held = guard(cfg, 'collection')
         if held:
             return None, held
-        name, found = f'request {rid[:8]}', read(cfg, profile, harvest, rid, record)
+        name, found = f'request {rid[:8]}', read(profile, harvest, rid)
         core = found.get('core')
         if core == 'absent':
             core = in_journal(cfg, harvest, conversation, rid)
@@ -301,7 +296,7 @@ def collect(cfg, profile, harvest, wake, log):
         held = guard(cfg, 'collection')
         if held:
             return None, held
-        name, found = f'request {rid[:8]}', read(cfg, profile, harvest, rid, record)
+        name, found = f'request {rid[:8]}', read(profile, harvest, rid)
         states[rid] = found['state']
         if found['state'] == 'answered':
             log.append(f"{name}: collected, {len(found['record']['items'])} item(s)")
@@ -551,9 +546,8 @@ def sleep(cfg, profile, harvest, run):
             carried |= {r['destination'] for r in planned['requests']}
             free = budget - len(mine) - len(first) - len(planned['requests'])
             for chosen in first + [p for p in parts[len(first):] + give_way if p[1]['conversation'] not in carried][:free]:
-                rid, part = recovery(cfg).ask(cfg, profile, chosen, wake['id'], sueno_watch.now()), chosen[1]
-                log.append(rid is None and f"recovery: {part['title']} is not asked: it may not be read any more" or
-                           f"recovery: asked {part['title']}, part {part['n']} of {part['of']}, {rid[:8]}")
+                rid, part = recovery(cfg).ask(profile, chosen, wake['id'], sueno_watch.now()), chosen[1]
+                log.append(f"recovery: asked {part['title']}, part {part['n']} of {part['of']}, {rid[:8]}")
         if planned['deferred_by_quota']:
             run.not_asked = 'the account pool is below its minimum'
         mine = harvest.wake_requests(profile, wake['id'])

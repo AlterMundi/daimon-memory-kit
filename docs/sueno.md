@@ -320,13 +320,14 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    turns say that they are of the being in the owner's binding and of no other: the name of a pool is no
    permission. An answer is read where its message was written, when it was sent to who wrote it or to the
    paired person. Of a core, only what everyone in the conversation or the paired person may see. A guest of
-   a named chat stays, with their name. The report counts what is of other chats, and nothing of it is read. A core that
-   left the inventory is checked again before a part of it is made anew. Secret-like
+   a named chat stays, with their name. The report counts what is of other chats, and nothing of it is read. Secret-like
    values are withheld. Each part has at most 120 000 characters and is a 0600 file in
    `<state_dir>/recovery/parts`; `recovery.json`, beside it, has no text. An old question that
    kept no start stops the export, until `first_question` says where it began. Made again, it adds what
    no part has yet: what was written since, and what a Topic lived in its core when the first export
-   could not read it, which the report of each night names until then.
+   could not read it, which the report of each night names until then. It also gives its file again to a part whose
+   file is not whole any more, only when its messages give the very same text. When they give fewer parts than were
+   cut, the report of each night says how many, and the others wait.
 2. **A Topic that is asked today answers for itself.** It gets an ordinary request that
    names the file, in one of the ordinary places: one, when the sleep has two or more, and those
    that nobody else needs. A Topic with several parts is asked by turns about a part and about what
@@ -342,26 +343,41 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    login, a sleep that was cut) ends the lane for that night: the part keeps its text and its count and goes
    to the end of the line, and the report says why and names the part. A lane that stopped in two sleeps
    running, for whatever reasons, opens one `recovery` alert that names the last eight and their parts, and
-   closes when a sleep is not stopped.
-   What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is never read, and neither is
-   a part whose chat was taken out of `chats`, or whose core is not this being's own any more. **There is one
-   permission, and it is the one of now** (`harvest_permission.py`): each text, reader call, question record,
-   sending, retry, accepted answer and written memory goes through one function, which reads `sueno.json` again, and
-   STOP last, immediately before it. So a change holds also while a Topic moves or a sleep runs. What was not permitted
-   goes back as it was: nothing counts against its part, and it goes on when the permission comes back. An answer that
-   was accepted before waits, not written, for the same. With the block out of `sueno.json`, nothing is permitted. A
-   request about a part is not sent or collected by hand. A text is read or asked about only when it is, whole, the
-   one that was made. If it is not, its part waits, and each sleep tries to make it again. A Topic that is
-   not asked any more gives its other parts to the sleep, once no question about them waits; whoever
-   answers first, a part has one answer.
+   closes when a sleep is not stopped. A text is read, or asked about, only when it is, whole, the one that was made.
+   If it is not, its part waits, and the report says so.
+   A Topic that is not asked any more gives its other parts to the sleep, once no question about them waits; whoever
+   answers first, a part has one answer. A request about a part is not sent or collected by hand.
 4. **Then there is one path.** The answer is accepted, compared with the memory, written and told
    as any other. The accepted answer is the mark that its part was read, and only then its file is
-   deleted. A possible duplicate is held, as in every first answer.
+   deleted, whether or not its conversation is excluded by then. A possible duplicate is held, as in every first answer.
 5. **What was left out can come back**: `harvest_recovery.py again <name> --config <sueno.json>`, with the name
    that the report gives between `[ ]`, or the key of a conversation for all its parts. The text of a
-   part that is left out is deleted once the stores give the very same one again; that of a conversation that is not
-   permitted, once they still have every message of it, by their ids, with no text read, and `again` makes it anew. If they do not, it is kept and the report says so.
+   part that is left out stays where it is until then.
    `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` leaves one part out, and no other. Neither runs while a sleep does.
+
+### What is excluded, and the one permission
+
+What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is not recovered, and neither is a chat
+that `chats` does not name. Being in the list is what excludes: the reason is for people. With an empty one the
+conversation is excluded all the same, and each export and each night's report ask somebody to write it.
+
+**Excluding stops reading and remembering. It does not delete.** While it lasts, nothing of this opens the files of that
+conversation, not even to check them, no reader gets them and nothing of them is written in the memory. The files stay
+as they were, and when it ends they are used as they are. Deleting them would be another act, and there is no command
+for it. An exclusion does not make a file last either: one whose part was read goes, as always.
+
+The permission is asked **once for each effect, beside it** (`harvest_permission.py`), and there are two effects:
+giving text to a reader, and writing a memory. One function asks whether the core that gave the part is still this
+being's own, then what `sueno.json` says now, then STOP, and then does the effect, with nothing in between. For the
+sleep's own reader, that is where its one attempt is let go to the provider, after everything else of the turn is
+ready; for a Topic, the admission of its question. Preparing takes nothing out and needs no permission: what was
+prepared and may not go is kept, private as the rest, nothing counts against its part, and the same request goes when
+the permission is back. An accepted answer waits, not written, for the same. With the block out of `sueno.json`,
+nothing is permitted. A turn that ends when its part was excluded meanwhile is not taken in, and the part is read again later.
+
+Two limits. Between the last question and the effect there is a moment, and what changes in it arrives late: nothing
+revokes an effect that has begun. And what already went is not called back: a Topic that has its question can still
+open the file that it names, and a reader that has the text finishes its turn.
 
 Each message of a part has a mark in its heading, and an item gives the marks of what it comes from. By them,
 and by nothing else, its record says its `events`, the bodies that lived it (`lived-by`) and who said it

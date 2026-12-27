@@ -49,10 +49,11 @@ def without(s, conversation):
 
 @pytest.mark.parametrize('blank', ['', '  ', None, 0, []])
 def test_a_reason_that_is_empty_excludes_the_same_and_is_warned_of(night, capsys, blank):  # noqa: F811
-    s = night
+    s, watched = night, json.loads(Path(night.cfg).read_text())['gateway_db']
     s.configure(gateway_db=str(s.old.path), not_harvested={'100:7': blank})
     assert recovery.main(['export', '--config', s.cfg, '--apply']) == 0
     assert '100:7 is in not_harvested with no reason' in capsys.readouterr().err
+    s.configure(gateway_db=watched)
     s.night()
     assert s.state()['parts'] == [] and s.asked == [] and s.rows() == []
     assert '100:7 is in not_harvested with no reason' in last_sleep(s)
@@ -276,10 +277,10 @@ def test_who_calls_the_one_that_has_the_effect_gives_it_the_permission(module, c
 
 
 def test_the_question_to_a_topic_is_admitted_with_the_permission():
-    [admit] = [node for name, node in functions('harvest_sueno') if name == 'admit']
-    calls = [call for _, node in functions('harvest_sueno') for call in ast.walk(node) if isinstance(call, ast.Call) and called(call) == 'flag'
+    calls = [(name, [k.arg for k in call.keywords]) for name, node in functions('harvest_sueno') for call in ast.walk(node)
+             if isinstance(call, ast.Call) and called(call) == 'flag'
              and any(isinstance(arg, ast.Constant) and arg.value == 'admit' for arg in call.args)]
-    assert len(calls) == 1 and calls[0] in list(ast.walk(admit)) and [k.arg for k in calls[0].keywords] == ['send']
+    assert calls == [('admit', ['send'])]
 
 
 def test_there_are_two_effects_and_the_permission_asks_in_its_order(monkeypatch):
@@ -330,9 +331,52 @@ def test_an_answer_cut_in_parts_is_the_same_after_a_night_excluded_and_nothing_o
     assert len(s.asked) == len(before) and s.files() == []
 
 
+def test_an_export_that_gives_fewer_parts_than_were_cut_says_so_and_the_others_wait(night):  # noqa: F811
+    s = night
+    s.old.message(7, 'a question with a long answer', NOW - 9 * DAY, answer='a word ' * (125_000 // 7))
+    s.export()
+    before = {path: path.read_bytes() for path in s.files()}
+    for path in before:
+        path.unlink()
+    s.reader = lambda text: 'nothing new'
+    s.night()
+    assert last_sleep(s).count('its text is not whole') == len(before) and s.asked == []
+    s.export()
+    assert {path: path.read_bytes() for path in s.files()} == before  # also the message that is in two parts by one id
+    for path in before:
+        path.unlink()
+    s.old.put("DELETE FROM incoming_updates WHERE payload_json LIKE '%question 2%'")
+    s.export()
+    given = {path: path.read_bytes() for path in s.files()}
+    assert 0 < len(given) < len(before) and all(before[path] == text for path, text in given.items())
+    s.night()
+    said = last_sleep(s)
+    assert f'gave again {len(given)} of the {len(before)} part(s) of Asleep' in said
+    assert len(s.asked) == len(given) and 'recovery ended' not in said
+
+
+def test_a_topic_that_is_excluded_for_many_nights_is_asked_once_when_that_ends(night, admissions):  # noqa: F811
+    s = night
+    s.reader = lambda text: 'nothing new'
+    lived_there(s)
+    s.export()
+    CHANGES['excluded'][0](s)
+    before = {path: path.read_bytes() for path in s.files()}
+    for _ in range(4):
+        s.night()
+        answer_the_others(s)
+    assert admissions == [] and {path: path.read_bytes() for path in s.files()} == before and not of(s).get('why')
+    s.configure(not_harvested={})
+    for _ in range(3):
+        if not admissions:
+            s.night()
+            answer_the_others(s)
+    assert admissions == ['100:1'] and [r['recovered']['id'] for _, r in s.pending().values() if r.get('recovered')] == [of(s)['id']]
+
+
 def test_an_exclusion_keeps_nothing_that_is_read_already(night):  # noqa: F811
     """What was read has no more use for its file: that goes on, excluded or not."""
-    s, settle = night, recovery.settle
+    s = night
     s.export()
     [path] = s.files()
     s.reader = lambda text: 'nothing new'
@@ -340,7 +384,19 @@ def test_an_exclusion_keeps_nothing_that_is_read_already(night):  # noqa: F811
     path.write_text('what a cut left of a part that was read')
     s.configure(not_harvested={'100:7': 'it moves'})
     s.night()
-    assert settle and s.files() == []
+    assert s.files() == []
+
+
+def test_a_part_is_one_of_the_pieces_of_its_own_messages(monkeypatch):
+    """What an export gives again: each fragment of a long message, by its id, and the parts around it."""
+    import datetime as dt
+    monkeypatch.setattr(recovery.cut, '__defaults__', (340,))
+    for sizes in ([30, 900, 40], [239, 240, 241, 5], [1200], [150, 700, 700, 20, 20], [5] * 30 + [500] + [5] * 30):
+        events = [(NOW + dt.timedelta(minutes=n), 'codex', None, f'{n} ' + 'ab ' * (size // 3), None, f'result:{n}') for n, size in enumerate(sizes)]
+        parts = [(part['events'], ''.join(part['text'])) for part in recovery.cut(events, lambda harness: harness)]
+        assert len(parts) > 1
+        for ids, text in parts:
+            assert text in [''.join(one['text']) for one in recovery.cut([e for e in events if e[5] in ids], lambda harness: harness)]
 
 
 # 6. What worked goes on working.

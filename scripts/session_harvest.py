@@ -2518,15 +2518,6 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
             effect['request_id'], effect['item'] = answer['request_id'], index
             if live and effect['action'] != 'hold':
                 decided = decisions.get(item_event_id(answer, index))
-                if permit and answer.get('recovered') and decided != 'drop':
-                    try:  # also before its text is searched for in the memory; and again at the write
-                        permit(answer, lambda: None)
-                    except ValueError as error:
-                        effects.append(dict(effect, action='hold', reason=f'not written now: {error}',
-                                            **({'halted': True} if getattr(error, 'stop', False) else {})))
-                        if effects[-1].get('halted'):
-                            return effects
-                        continue
                 if effect['action'] == 'add-text' and not effect['declared'] and not decided:
                     try:
                         # Written before, and cut before it was noted: acknowledged below, never held.
@@ -2581,12 +2572,9 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
                     effects.append(dict(effect, action='drop'))
                     continue
                 try:
-                    if permit:
-                        permit(answer, lambda: perform(effect, runner))
-                    elif answer.get('recovered'):
+                    if answer.get('recovered') and not permit:
                         raise ValueError('nobody says that what was recovered may be written now')
-                    else:
-                        perform(effect, runner)
+                    perform(effect, runner, write=(lambda do: permit(answer, do)) if permit else at_once)
                 except DivergentRecord as e:
                     # Never overwrite and never acknowledge: the owner reviews it.
                     effect.update(action='hold', reason=str(e))
@@ -2650,12 +2638,22 @@ def pool_env(effect):
     return env
 
 
-def ask_writer(effect, runner, *extra):
+def at_once(do):
+    return do()
+
+
+def put_text(target, mode, text):
+    with open(target, mode, encoding='utf-8') as handle:
+        handle.write(text)
+
+
+def ask_writer(effect, runner, *extra, write=at_once):
     """The writer's answer to this item's one write (memoryctl --once): it decides by the source event
     and the content of the record's first revision, in its own transaction."""
+    command = effect['argv'] + list(extra)
+    how = dict(check=True, capture_output=True, text=True, env=pool_env(effect), timeout=WRITER_SECONDS)
     try:
-        return runner(effect['argv'] + list(extra), check=True, capture_output=True, text=True,
-                      env=pool_env(effect), timeout=WRITER_SECONDS)
+        return write(lambda: runner(command, **how))
     except subprocess.CalledProcessError as e:
         if 'native record conflict' in f'{e.stderr or ""}{e.stdout or ""}':
             raise DivergentRecord('a different record carries this item\'s source event '
@@ -2663,10 +2661,11 @@ def ask_writer(effect, runner, *extra):
         raise
 
 
-def perform(effect, runner):
+def perform(effect, runner, write=at_once):
+    """Write one item where it goes. `write(do)` does the one call that writes it, when everything is prepared."""
     action = effect['action']
     if action == 'add-text':
-        done = ask_writer(effect, runner)
+        done = ask_writer(effect, runner, write=write)
         try:  # the record and the title really stored: this write's, or the acknowledged record's current one
             receipt = json.loads(done.stdout)
             effect['title'] = receipt['title']
@@ -2678,24 +2677,23 @@ def perform(effect, runner):
             raise ValueError(f'{action} needs a configured outbox')
         target = Path(effect['file'])
         target.parent.mkdir(parents=True, exist_ok=True)
+        mode, text = 'x', effect['body']
         try:  # create-only: the file is named by <request>#<item>
-            with open(target, 'x', encoding='utf-8') as handle:
-                handle.write(effect['body'])
+            write(lambda: put_text(target, mode, text))
         except FileExistsError:
             if target.read_text() != effect['body']:  # a retry acknowledges only its own write
                 raise DivergentRecord(f'{target} holds something else; nothing was written or acknowledged') from None
     elif action == 'append-log':
-        log = Path(effect['log'])
-        held = [line for line in (log.read_text().splitlines(keepends=True) if log.exists() else [])
+        target, mode, text = Path(effect['log']), 'a', effect['entry']
+        held = [line for line in (target.read_text().splitlines(keepends=True) if target.exists() else [])
                 if line.rstrip('\n').endswith(effect['key'])]
         if held:  # create-only by key: a retry acknowledges only its own entry
             if held != [effect['entry']]:
-                raise DivergentRecord(f"{log} holds another entry for {effect['key']}; nothing was written")
+                raise DivergentRecord(f"{target} holds another entry for {effect['key']}; nothing was written")
             return
-        with open(log, 'a', encoding='utf-8') as handle:
-            handle.write(effect['entry'])
+        write(lambda: put_text(target, mode, text))
     elif action == 'project-note':  # create-only, keyed [harvest <request>#<item>]
-        target = Path(effect['log'])
+        target, mode, text = Path(effect['log']), 'a', effect['entry']
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         lines = target.read_text(encoding='utf-8').splitlines(keepends=True) if target.exists() else []
         mine = [line for line in lines if line.rstrip('\n').endswith(effect['key'])]
@@ -2704,8 +2702,7 @@ def perform(effect, runner):
                 raise DivergentRecord(f"the project notes hold a different line for {effect['key']}; "
                                       'nothing was written or acknowledged')
             return
-        with open(target, 'a', encoding='utf-8') as handle:
-            handle.write(effect['entry'])
+        write(lambda: put_text(target, mode, text))
     else:
         raise ValueError(f'unsupported effect {action}')
 

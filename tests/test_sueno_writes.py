@@ -169,10 +169,10 @@ def test_a_writer_that_fails_or_hangs_holds_its_item_and_the_night_goes_on(alone
     s.says(s.by_topic(s.night())['100:2'], TWO)
     real = harvest.ask_writer
 
-    def ask(effect, runner, *extra):
+    def ask(effect, runner, *extra, **how):
         if effect['text'] == 'the first' and not extra:
             raise subprocess.TimeoutExpired('memoryctl', harvest.WRITER_SECONDS)
-        return real(effect, runner, *extra)
+        return real(effect, runner, *extra, **how)
     monkeypatch.setattr(harvest, 'ask_writer', ask)
     s.night()
     assert [row[3] for row in s.rows()] == ['the second'] and s.current_wake()['state'] == 'done'
