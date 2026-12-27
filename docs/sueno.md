@@ -165,6 +165,16 @@ The night report has one section for each sleep, with what it collected, wrote,
 expired, resumed and planned. Planning again on the same day keeps the earlier sections. A
 sleep that only resumes a request writes its report too.
 
+The watcher has one notice of its own, through the same outbox: a source of
+`watch.entries`, or the Gateway store, that it has not been able to read for an hour.
+While that lasts it cannot know whether a person is writing, so no sleep starts, a
+sleep in progress waits, and no Topic is asked. Every check reads all the sources, also
+under STOP. The notice names the source as the watcher does (`core:<entry>`, no path),
+since when, and the kind of error. A shorter lock tells nothing. It closes at the first
+check that reads the source, or when the entry is no longer in `watch.entries`. If the
+outbox cannot be written, the check's own output says so and the next one tries again.
+One unreadable source holds all the Topics: the person may be writing in that one.
+
 ## One record per request, and every step can run again
 
 Sueño keeps no per-request state. A request has one record: session_harvest's

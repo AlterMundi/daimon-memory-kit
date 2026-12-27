@@ -18,7 +18,10 @@ session originals, timer wakes, harvest calls and daimon traffic never do):
   original-ingress capture time. A Telegram relay of the new-core entries
   receives its updates through this same table (status `journaled`).
 Any source that cannot be read holds the decision: an unread source could hide
-a human turn, so the watcher never wakes on a partial view.
+a human turn, so the watcher never wakes on a partial view. Every check reads them all,
+also while STOP or a sleep in progress holds it, and a source that stays unreadable for
+UNREAD_TOLD_AFTER is told through the capture worker's alerts (`tell_unread`), until a
+check reads it.
 
 Rules:
 - wake when silence reaches watch.silence_hours (default 2.5, allowed 2 to 3);
@@ -49,6 +52,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -56,7 +60,18 @@ ART = dt.timezone(dt.timedelta(hours=-3))  # the fallback's local hours (no dayl
 UTC = dt.timezone.utc
 
 
+UNREAD_TOLD_AFTER = dt.timedelta(hours=1)  # a lock or a restart is over long before
+
+
 class Unreadable(Exception):
+    pass
+
+
+class NoCoreStore(Unreadable):
+    pass
+
+
+class IncompleteWalPair(Unreadable):
     pass
 
 
@@ -127,7 +142,7 @@ def open_ro(path):
     path = Path(absolute_path(str(path), 'store')).resolve()
     present = [path.with_name(path.name + s).exists() for s in ('-wal', '-shm')]
     if any(present) and not all(present):
-        raise Unreadable(f'{path} has an incomplete WAL sidecar pair')
+        raise IncompleteWalPair(f'{path} has an incomplete WAL sidecar pair')
     uri = path.as_uri() + ('?mode=ro' if all(present) else '?mode=ro&immutable=1')
     return sqlite3.connect(uri, uri=True, timeout=5)
 
@@ -137,7 +152,7 @@ def core_events(entry_path, human, since_ms):
     entry = json.loads(Path(absolute_path(entry_path, 'config watch.entries[]')).read_text())
     database = Path(absolute_path(entry.get('dir'), 'entry.json dir')) / 'core.sqlite'
     if not database.exists():
-        raise Unreadable(f'{entry_path}: no core store')
+        raise NoCoreStore(f'{entry_path}: no core store')
     name = Path(entry_path).parent.name
     events, running = [], False
     with closing(open_ro(database)) as con:
@@ -187,30 +202,78 @@ def gateway_events(path, human, since):
     return events, bool(running)
 
 
-def human_turns(cfg, days):
-    """Every human turn since `days` ago across all sources, and whether one is running now."""
+def read_sources(cfg, days):
+    """Each source in turn, as it is read: (its key, its name, (events, running), None), or with None and
+    the error when it cannot be. Whatever a source raises, it was not read; only a refused path goes up."""
     watch, since = cfg['watch'], now() - dt.timedelta(days=days)
-    events, running, read = [], False, []
-    for entry in watch['entries']:
+    sources = [(entry, f'core:{Path(entry).parent.name}',
+                lambda entry=entry: core_events(entry, watch['human_id'], since.timestamp() * 1000))
+               for entry in watch['entries']]
+    sources.append(('gateway', 'gateway', lambda: gateway_events(cfg['gateway_db'], watch['human_id'], since)))
+    for key, name, read in sources:
         try:
-            ev, run = core_events(entry, watch['human_id'], since.timestamp() * 1000)
+            found, error = read(), None
         except PathRejected:
             raise  # refused, not an unreadable source
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, Unreadable) as error:
-            raise Unreadable(f'{entry}: {type(error).__name__}: {error}')
-        events += ev
-        running |= run
-        read.append(f'core:{Path(entry).parent.name}')
-    try:
-        ev, run = gateway_events(cfg['gateway_db'], watch['human_id'], since)
-    except PathRejected:
-        raise
-    except (OSError, sqlite3.Error, ValueError) as error:
-        raise Unreadable(f"gateway: {type(error).__name__}: {error}")
-    events += ev
-    running |= run
-    read.append('gateway')
+        except Exception as raised:  # noqa: BLE001 - kept with its source, and it holds the decision
+            found, error = None, raised
+        yield key, name, found, error
+
+
+def joined(sources):
+    """What the sources say together; Unreadable at the first that could not be read."""
+    events, running, read = [], False, []
+    for key, name, found, error in sources:
+        if error is not None:
+            raise Unreadable(f'{key}: {type(error).__name__}: {error}')
+        events += found[0]
+        running |= found[1]
+        read.append(name)
     return sorted(events, key=lambda e: e['at']), running, read
+
+
+def human_turns(cfg, days):
+    """Every human turn since `days` ago across all sources, and whether one is running now."""
+    return joined(read_sources(cfg, days))
+
+
+def tell_unread(cfg, state, sources, at):
+    """Keep since when each source cannot be read, and make the alerts say exactly those that have been
+    so for UNREAD_TOLD_AFTER. The outbox is opened only when that changes. `told_unread` is what it was
+    last known to say: None from before it is written until it is confirmed, so a check that was cut, or
+    an outbox that failed, is tried again by the next one. Returns the check's fields about it."""
+    before, unread, notices = state.get('unread', {}), {}, []
+    for place, (key, name, _, error) in enumerate(sources, 1):
+        if error is None:
+            continue
+        since = before.get(key, at.isoformat())
+        unread[key] = since
+        if at - iso_time(since) >= UNREAD_TOLD_AFTER:
+            safe = re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', name)
+            notices.append(dict(
+                state='unread', request=str(uuid.uuid5(uuid.NAMESPACE_URL, f'sueno-watch:{key}')), count=0,
+                since=iso_time(since).astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                source=name if safe else f'watch.entries:{place}',
+                error=getattr(error, 'sqlite_errorname', None) or type(error).__name__))
+    changed = state.get('told_unread', []) != notices
+    if not changed and unread == before:
+        return {}
+    state.update(unread=unread, **({'told_unread': None} if changed else {}))
+    write_json(state_path(cfg), state)
+    if not changed:
+        return {}
+    try:
+        if not cfg.get('alerts_worker_profile'):
+            raise ValueError('sueno.json names no alerts_worker_profile')
+        if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from provider_status import tell_worker
+        tell_worker(cfg['alerts_worker_profile'], f"sueno-watch:{Path(cfg['watch']['state_dir']).resolve()}", notices)
+    except Exception as error:  # noqa: BLE001 - said here, and the check goes on
+        return dict(notices=f'could not be told ({type(error).__name__}: {error})')
+    state['told_unread'] = notices
+    write_json(state_path(cfg), state)
+    return dict(notices=f'{len(notices)} open')
 
 
 def topic_key(chat, thread):
@@ -324,6 +387,10 @@ def check(cfg, dry_run):
     watch, at = cfg['watch'], now()
     state = read_json(state_path(cfg), {'created_at': at.isoformat()})
     state.setdefault('created_at', at.isoformat())
+    # Read before anything can hold the check: what keeps a sleep from ending is told as well.
+    days = max(2, int(watch['fallback']['histogram_days']))
+    sources = list(read_sources(cfg, days))
+    told = {} if dry_run else tell_unread(cfg, state, sources, at)
     wake_path, wake = active_wake(cfg)
     if wake is not None and wake['state'] in ('done', 'interrupted', 'stopped'):
         if dry_run:
@@ -335,25 +402,24 @@ def check(cfg, dry_run):
             # The work it carried is kept; the next authorized silence finishes it.
             state.pop('canary_woken')
         write_json(state_path(cfg), state)
-        return report('sleep ended', wake=str(wake_path), outcome=wake['state'])
+        return report('sleep ended', wake=str(wake_path), outcome=wake['state'], **told)
     if stop_present(cfg):  # before a wake is spent or a pipeline started: STOP holds everything
         return report('hold: STOP is present; remove it after review', stop=str(stop_file(cfg)),
-                      wake=str(wake_path) if wake else None)
+                      wake=str(wake_path) if wake else None, **told)
     if wake is not None:
-        return start_pipeline(cfg, dry_run, 'sleep in progress', wake_path)
+        return start_pipeline(cfg, dry_run, 'sleep in progress', wake_path, **told)
     if watch.get('canary_once') and state.get('canary_woken'):
-        return report('canary already woken once; clear canary_woken by hand to allow another wake')
+        return report('canary already woken once; clear canary_woken by hand to allow another wake', **told)
     try:
-        days = max(2, int(watch['fallback']['histogram_days']))
-        events, running, read = human_turns(cfg, days)
+        events, running, read = joined(sources)
     except Unreadable as error:
-        return report('hold: a source is unreadable, so silence is unknown', error=str(error))
+        return report('hold: a source is unreadable, so silence is unknown', error=str(error), **told)
     if not events:
-        return report(f'hold: no human turn in {days} days; the silence has no start')
+        return report(f'hold: no human turn in {days} days; the silence has no start', **told)
     last = events[-1]
     period = f"{last['source']}:{last['id']}"
     silence = (at - last['at']).total_seconds() / 3600
-    base = dict(last_human_turn=public(last), silence_hours=round(silence, 3), sources=read)
+    base = dict(last_human_turn=public(last), silence_hours=round(silence, 3), sources=read, **told)
     if state.get('slept_period') == period:
         return report('already slept in this silence period', **base)
     if silence >= watch['silence_hours']:
@@ -397,13 +463,13 @@ def wake_up(cfg, state, dry_run, trigger, period, evidence):
     return start_pipeline(cfg, dry_run, f'woke ({trigger})', path)
 
 
-def start_pipeline(cfg, dry_run, what, wake_path):
+def start_pipeline(cfg, dry_run, what, wake_path, **fields):
     unit = cfg['watch'].get('pipeline_unit', 'dmk-harvest-sueno.service')
     command = ['systemctl', '--user', 'start', '--no-block', unit]
     if dry_run:
-        return report(what, wake=str(wake_path), would_run=command)
+        return report(what, wake=str(wake_path), would_run=command, **fields)
     subprocess.run(command, check=True)
-    return report(what, wake=str(wake_path), started=unit)
+    return report(what, wake=str(wake_path), started=unit, **fields)
 
 
 def report(state, **fields):

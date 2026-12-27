@@ -109,7 +109,8 @@ def build(core_profile, tmp_path, monkeypatch, *, canary_once=True):
                    pipeline_unit='dmk-harvest-sueno.service'))))
     starts = []
     monkeypatch.setattr(sueno_watch, 'start_pipeline',
-                        lambda cfg, dry_run, what, wake: (starts.append(what), sueno_watch.report(what))[1])
+                        lambda cfg, dry_run, what, wake, **fields: (
+                            starts.append(what), sueno_watch.report(what, **fields))[1])
 
     def control(**values):
         (stub_dir / 'flag-control.json').write_text(json.dumps(dict(
@@ -1084,14 +1085,22 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
     for state in HARVEST_PROBLEMS:
         for cause in HARVEST_CAUSES if state in ('waiting', 'expired') else [None]:
             summary, action = harvest_notice(dict(good, state=state, cause=cause, until='2026-12-27T00:00:00Z',
-                                                  **(dict(reasons=['R' * 60] * 9, parts=['0123abcd'] * 9) if state == 'recovery' else {})))
+                                                  **(dict(reasons=['R' * 60] * 9, parts=['0123abcd'] * 9) if state == 'recovery' else {}),
+                                                  **(dict(source='s' * 80, error='E' * 64) if state == 'unread' else {})))
             assert len(summary) <= 280 and len(action) <= 500, (state, cause, len(summary))
     assert {code for _, code in HARVEST_PROBLEMS.values()} <= ALERTS_PROBLEM_CODES
+    # A reader refuses its whole page for one code it does not know: these are what the first one knew.
+    assert {code for _, code in HARVEST_PROBLEMS.values()} <= {
+        'payment_required', 'quota_exhausted', 'authentication_failed', 'access_denied', 'rate_limited',
+        'service_unavailable', 'timeout', 'transport_error', 'invalid_request', 'response_incomplete',
+        'dispatch_unresolved', 'provider_error'}
     for bad in (dict(state='other'), dict(request='a title'), dict(since='yesterday'), dict(count='3'),
                 dict(cause='any text'), dict(request=None), dict(state='edge', cause=None),
                 dict(state='edge', cause=None, until='a title'), dict(state='recovery', cause=None),
                 dict(state='recovery', cause=None, reasons=['a title'], parts=[]),
-                dict(state='recovery', cause=None, reasons=['timeout'], parts=['a title'])):
+                dict(state='recovery', cause=None, reasons=['timeout'], parts=['a title']),
+                dict(state='unread', cause=None), dict(state='unread', cause=None, source='/a/path', error='OSError'),
+                dict(state='unread', cause=None, source='core:one', error='any text')):
         assert harvest_notice(dict(good, **bad)) is None
 
 
@@ -1459,3 +1468,144 @@ def test_an_answer_file_that_cannot_be_read_is_told_and_stops_nothing(nights, ra
     assert len(s.rows()) == 1 and (folder / f'{broken}.json').read_text() == raw  # the others are applied
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [e['request_id'] for e in lines if e['action'] == 'hold'] == [broken, 'a private name']
+
+
+# A source that stays unreadable holds every sleep, so the watcher itself tells it.
+
+@pytest.fixture
+def watched(nights, monkeypatch):
+    from provider_status import Alerts
+    s = nights
+    s.store = core_store(s.profile)
+    s.break_store = lambda: s.store.with_name(s.store.name + '-wal').touch()
+    s.mend_store = lambda: s.store.with_name(s.store.name + '-wal').unlink()
+
+    def check(minutes=5):
+        s.at += dt.timedelta(minutes=minutes)
+        monkeypatch.setenv('SUENO_NOW', s.at.isoformat())
+        return s.wake()
+    s.check = check
+    s.incidents = lambda: [row['state'] for row in Alerts(s.inbox).status()['alerts']]
+    return s
+
+
+HELD = 'hold: a source is unreadable, so silence is unknown'
+
+
+def test_a_source_that_stays_unreadable_is_told_once_and_closes_when_it_is_read(watched):
+    s = watched
+    s.break_store()
+    assert s.check() == HELD and s.told() == {}
+    assert s.check(55) == HELD and s.told() == {}
+    assert s.check(5) == HELD
+    since = (s.at - HOUR).strftime('%Y-%m-%dT%H:%M:%SZ')
+    [(summary, action)] = s.told()['unread']
+    assert f'core:daimon-corecodex since {since} (IncompleteWalPair)' in summary
+    assert str(s.tmp) not in summary + action
+    with s.inbox.connect() as con:
+        [row] = [tuple(r) for r in con.execute('SELECT * FROM operational_alerts')]
+    assert s.check() == HELD and s.starts == []
+    with s.inbox.connect() as con:  # said once: a check that changes nothing does not touch the outbox
+        assert [tuple(r) for r in con.execute('SELECT * FROM operational_alerts')] == [row]
+    s.mend_store()
+    assert s.check() == 'woke (silence)' and s.told() == {} and s.incidents() == ['resolved']
+
+
+def test_a_short_lock_tells_nothing_and_starts_the_hour_again(watched):
+    s = watched
+    human_turn(s.gateway, s.at)
+    for _ in range(3):
+        s.break_store()
+        assert s.check(5) == HELD and s.check(50) == HELD
+        s.mend_store()
+        assert s.check(1) != HELD
+        human_turn(s.gateway, s.at)
+    assert s.incidents() == []
+
+
+def test_an_unreadable_source_that_holds_a_sleep_in_progress_is_told(watched):
+    s = watched
+    assert s.check() == 'woke (silence)'
+    s.break_store()
+    for _ in range(13):
+        assert s.check() == 'sleep in progress'
+        s.sh('night')
+    assert s.current_wake()['state'] == 'sleeping' and s.journal() == [] and 'unread' in s.told()
+    s.mend_store()
+    s.check()
+    s.sh('night')
+    assert len(s.journal()) == 1 and 'unread' not in s.told()
+
+
+def test_under_stop_it_is_told_too_and_the_harvest_never_closes_it(watched):
+    s = watched
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    s.break_store()
+    s.check()
+    assert s.check(60).startswith('hold: STOP') and 'unread' in s.told()
+    harvest.tell(s.profile, str(s.worker))
+    assert 'unread' in s.told()
+
+
+def test_every_unreadable_source_is_named_and_one_taken_out_of_the_list_closes(watched):
+    s = watched
+    watch = json.loads(Path(s.cfg).read_text())['watch']
+    odd = s.tmp / 'a private name' / 'entry.json'
+    odd.parent.mkdir()
+    odd.write_text('[]')
+    s.configure(watch=dict(watch, entries=[*watch['entries'], str(odd), str(s.tmp / 'gone' / 'entry.json')]))
+    s.gateway.rename(s.tmp / 'away')
+    s.check()
+    s.check(60)
+    said = [summary for summary, _ in s.told()['unread']]
+    assert len(said) == 3 and 'private' not in json.dumps(said)
+    for name, error in (('watch.entries:2', 'AttributeError'), ('core:gone', 'FileNotFoundError'),
+                        ('gateway', 'SQLITE_CANTOPEN')):
+        assert any(f'read {name} since' in line and f'({error})' in line for line in said), (name, said)
+    (s.tmp / 'away').rename(s.gateway)
+    s.configure(watch=watch)
+    assert s.check() == 'woke (silence)' and s.told() == {}
+
+
+def test_what_could_not_be_told_is_said_and_tried_again(watched, monkeypatch, capsys):
+    s = watched
+    s.break_store()
+    s.check()
+    s.configure(alerts_worker_profile=str(s.tmp / 'absent.json'))
+    capsys.readouterr()
+    assert s.check(60) == HELD
+    assert 'could not be told (FileNotFoundError' in json.loads(capsys.readouterr().out)['notices']
+    s.configure(alerts_worker_profile=str(s.worker))
+    import provider_status
+    real = provider_status.tell_worker
+
+    def cut(*args):
+        real(*args)
+        raise Crash
+    monkeypatch.setattr(provider_status, 'tell_worker', cut)
+    with pytest.raises(Crash):  # cut after the outbox was written and before it was noted
+        s.check()
+    monkeypatch.setattr(provider_status, 'tell_worker', real)
+    s.mend_store()
+    assert s.check() == 'woke (silence)' and s.incidents() == ['resolved']
+
+
+def test_a_dry_check_tells_nothing_of_an_unreadable_source(watched):
+    s = watched
+    s.break_store()
+    s.at += 2 * HOUR
+    for _ in range(2):
+        sueno_watch.check(sueno_watch.load(s.cfg), dry_run=True)
+    assert not (s.tmp / 'watch').exists() and s.incidents() == []
+
+
+def test_the_watcher_tells_from_its_installed_order(watched):
+    """`python -I` drops the script's directory; the writer is imported all the same."""
+    s = watched
+    s.break_store()
+    for hours in (0, 1):
+        ran = subprocess.run([sys.executable, '-B', '-I', str(SCRIPTS / 'sueno_watch.py'), 'check', '--config', s.cfg],
+                             capture_output=True, text=True, env=dict(os.environ, SUENO_NOW=(s.at + hours * HOUR).isoformat()))
+        assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout)['notices'] == '1 open' and 'unread' in s.told()

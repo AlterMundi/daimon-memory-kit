@@ -10,6 +10,7 @@ import json
 import re
 import time
 import urllib.error
+from pathlib import Path
 
 from capturectl import digest, wire
 
@@ -103,7 +104,8 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
                     'unapplied': ('consolidation', 'response_incomplete'),
                     'edge': ('selection', 'dispatch_unresolved'),
                     'damaged': ('consolidation', 'response_incomplete'),
-                    'recovery': ('selection', 'provider_error')}
+                    'recovery': ('selection', 'provider_error'),
+                    'unread': ('selection', 'service_unavailable')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -117,6 +119,7 @@ SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
 SAFE_PART = re.compile(r'[0-9a-f]{8}')
+SAFE_SOURCE = re.compile(r'[A-Za-z0-9_.:-]{1,80}')
 
 
 def reasons_said(reasons):
@@ -139,7 +142,9 @@ def harvest_notice(harvest):
                 or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
                 or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)
                 or state == 'recovery' and not (harvest['reasons'] and all(map(SAFE_TYPE.fullmatch, harvest['reasons']))
-                                                and all(map(SAFE_PART.fullmatch, harvest['parts'])))):
+                                                and all(map(SAFE_PART.fullmatch, harvest['parts'])))
+                or state == 'unread' and not (SAFE_SOURCE.fullmatch(harvest['source'])
+                                              and SAFE_TYPE.fullmatch(harvest['error']))):
             return None
     except (KeyError, TypeError):
         return None
@@ -148,6 +153,12 @@ def harvest_notice(harvest):
                 'The night report names each item and why. If sueno.json sets consolidate_in_sleep, each sleep '
                 'tries again. To write or decide by hand: session_harvest.py consolidate, then with --apply '
                 '--sueno-config.')
+    if state == 'unread':
+        return (f'The sleep watcher cannot read {harvest["source"]} since {since} ({harvest["error"]}). Until it can, '
+                'no sleep starts or goes on, and no Topic is asked.',
+                'A person may be writing where it cannot see. Look at that store: its entry.json, core.sqlite and its -wal '
+                'and -shm files, their permissions and the disk. If the entry was retired, take it out of watch.entries '
+                'in sueno.json. It closes when a check reads it.')
     if state == 'recovery':
         parts = harvest['parts']
         at = f" It stopped at: {', '.join(parts[-6:])}{f' and {len(parts) - 6} more' if len(parts) > 6 else ''}." if parts else ''
@@ -266,6 +277,18 @@ def tell_harvest(alerts, owner, notices):
     for reason, failure in wanted.items():
         again = f'#{times[reason] + 1}' if reason in times else ''
         alerts.report(opened.get(reason, reason + again), failure.phase, failure)
+
+
+def tell_worker(worker_profile, owner, notices):
+    """`tell_harvest` in the outbox of the capture worker whose profile this is."""
+    from capture_inbox import Inbox
+    from sueno_watch import absolute_path
+    worker = json.loads(Path(absolute_path(worker_profile, 'config alerts_worker_profile')).read_text())
+    inbox = Path(absolute_path(worker['inbox'], 'worker profile inbox'))
+    if not inbox.is_file():
+        raise ValueError('the worker profile names no existing inbox')
+    binding = json.loads(Path(absolute_path(worker['binding'], 'worker profile binding')).read_text())
+    tell_harvest(Alerts(Inbox(inbox, binding)), owner, notices)
 
 
 class Alerts:
