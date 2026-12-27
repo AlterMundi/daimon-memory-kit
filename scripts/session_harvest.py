@@ -2245,6 +2245,20 @@ def apply_guard(sueno_config, stop_file=None, *, started):
     return before_effect
 
 
+def permit_now(profile, sueno_config):
+    """The hand-run apply's `permit`: the same permission as in a sleep, read from sueno.json at each write."""
+    import sueno_watch
+    cfg = dict(sueno_watch.load(sueno_config), _config_path=sueno_config)
+
+    def permit(answer, do):
+        if not answer.get('recovered'):
+            return do()
+        import harvest_permission
+        return harvest_permission.through(cfg, profile, 'write a memory',
+                                          dict(answer['recovered'], conversation=answer['destination']), do)
+    return permit
+
+
 def failure(error):
     """What a command that failed said last, or what kind of failure it was."""
     return ((getattr(error, 'stderr', None) or '').strip().splitlines()[-1:] or [type(error).__name__])[0][:200]
@@ -2439,7 +2453,7 @@ def consolidate(profile, *, apply=False, **how):
 
 
 def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=None, decisions=None, now=None,
-                  in_sleep=False):
+                  in_sleep=False, permit=None):
     """Route every unconsolidated item; with apply (live), perform each and checkpoint it.
     `before_effect(effect)` is asked immediately before each performed effect; a reason stops the
     run there: that effect and the rest are held (marked `halted`), and every effect already
@@ -2449,6 +2463,9 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
     session may hold what was already harvested before it. `decisions` ({'<request>#<item>': 'write'
     or 'drop'}) says what to do with the ones held; every other item goes on. 'drop' also gives up any other
     item that waits, such as one that can never be applied.
+
+    `permit(answer, do)` does the write of an item that comes from a recovered part, only if it is permitted now
+    (`harvest_permission`); without it such an item is held.
 
     `in_sleep`: nobody is there to correct a kept pool that is not absolute, which stops the command, so
     only the items of that answer are held (`route`) and the other Topics' go on."""
@@ -2555,7 +2572,12 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
                     effects.append(dict(effect, action='drop'))
                     continue
                 try:
-                    perform(effect, runner)
+                    if permit:
+                        permit(answer, lambda: perform(effect, runner))
+                    elif answer.get('recovered'):
+                        raise ValueError('nobody says that what was recovered may be written now')
+                    else:
+                        perform(effect, runner)
                 except DivergentRecord as e:
                     # Never overwrite and never acknowledge: the owner reviews it.
                     effect.update(action='hold', reason=str(e))
@@ -2564,8 +2586,12 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
                 except (subprocess.SubprocessError, OSError, ValueError) as e:
                     # Any failure to start or run the writer for one item never stops the others:
                     # that item is reported, and it stays pending.
-                    effect.update(action='hold', reason=f'the write failed ({failure(e)}); it stays pending')
+                    refused = getattr(e, 'stop', None)  # harvest_permission.NotPermitted: for this one, or for all
+                    effect.update(action='hold', reason=f'the write failed ({failure(e)}); it stays pending' if refused is None
+                                  else f'not written now: {e}', **({'halted': True} if refused else {}))
                     effects.append(effect)
+                    if refused:
+                        return effects
                     continue
                 note_applied(answer, index, effect, now)
                 if str(index) in answer.get('duplicates', {}):  # decided, or its duplicate is gone
@@ -2832,7 +2858,7 @@ def command(args, profile):
     elif args.command == 'expire':
         print(json.dumps(dict(expired=expire(profile, args.request_id)['request_id'])))
     elif args.command == 'consolidate':
-        before_effect = None
+        before_effect = permit = None
         decisions = {**dict.fromkeys(args.write, 'write'), **dict.fromkeys(args.drop, 'drop')}
         if set(args.write) & set(args.drop) or decisions and not (args.apply and profile['mode'] == 'live'):
             print('session_harvest: --write and --drop need --apply on a live profile, and one item takes one '
@@ -2844,9 +2870,11 @@ def command(args, profile):
                       "the human's return are checked before every effect", file=sys.stderr)
                 return 2
             before_effect = apply_guard(args.sueno_config, args.stop_file, started=args.started)
+            permit = permit_now(profile, args.sueno_config)
         halted = False
         try:
-            effects = consolidate(profile, apply=args.apply, before_effect=before_effect, decisions=decisions)
+            effects = consolidate(profile, apply=args.apply, before_effect=before_effect, decisions=decisions,
+                                  permit=permit)
         except UnknownDuplicate as error:
             print(f'session_harvest: {error}', file=sys.stderr)
             return 2

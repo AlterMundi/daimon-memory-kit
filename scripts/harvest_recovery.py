@@ -40,8 +40,10 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
+import harvest_permission as permission  # noqa: E402
 import session_harvest as harvest  # noqa: E402
 import sueno_watch  # noqa: E402
+from harvest_permission import NotPermitted, through  # noqa: E402
 from codex_coordinator import checkpoint, sync_directory  # noqa: E402
 
 SCHEMA = 'dmk.harvest-recovery/v1'
@@ -110,16 +112,6 @@ def settings(cfg):
         raise ValueError('recovery first_question is {"<chat>:<thread>": when}')
     return dict(since=harvest.parse_time(block['since']), person=block['person'].strip(), chats=sorted(set(chats)), leave_out=out,
                 first_question={key: harvest.parse_time(at) for key, at in first.items()})
-
-
-def not_harvested(cfg):
-    """{conversation: why}: what somebody said that is not to be harvested. It is nobody's to read here either. Read from
-    sueno.json each time: a conversation that moves is written there while a sleep runs."""
-    path = cfg.get('_config_path')
-    out = (json.loads(Path(path).read_text()) if path else cfg).get('not_harvested') or {}
-    if not isinstance(out, dict):
-        raise ValueError('not_harvested is {"<chat>:<thread>": why}')
-    return out
 
 
 def short_name(conversation):
@@ -192,21 +184,22 @@ def check_owner(con, profile, since):
         raise ValueError('the turns of the old store do not say that it is of this being and of no other: nothing of it is read')
 
 
-def gateway_conversations(con, human, person, since, chats):
-    """({conversation: {title, events, messages, unknown}}, how many messages are of other chats) from the Gateway store: each
-    message of a person in the authorized `chats`, and each answer that reached it there, by the store's own link from one
-    to the other. What is of another chat, person or conversation is left out by its ids: its text is never read.
-    Each event ends with its own id."""
+def gateway_conversations(con, human, person, since, chats, read, skip):
+    """({conversation: {title, events, messages, unknown, unread}}, how many messages are of other chats) from the Gateway
+    store: each message of a person in the authorized `chats`, and each answer that reached it there, by the store's own
+    link from one to the other. Everything is chosen by its ids: a text is only got through `read(conversation, event,
+    do)`. Of a conversation that `skip`(it) names, and of the other chats, only the ids are kept, in `unread`: {event:
+    whether a person wrote it}. Each event ends with its own id."""
     places = {sid: (chat, thread or 0) for sid, chat, thread in con.execute('SELECT id, chat_id, thread_id FROM sessions')}
-    among = f"IN ({','.join('?' * len(chats))})"
     names = {(chat, thread or 0): title for chat, thread, title in con.execute(
-        f'SELECT chat_id, thread_id, session_title FROM sessions WHERE CAST(chat_id AS TEXT) {among}', chats)}
+        'SELECT chat_id, thread_id, session_title FROM sessions') if str(chat) in chats}
     found = {}
 
-    def of(chat, thread):
-        title = names.get((chat, thread or 0))
-        return found.setdefault(f'{chat}:{thread or 0}', dict(
-            title=title or ('General' if not thread else f'thread {thread}'), events=[], messages=0, unknown=0))
+    def of(place):
+        key = f'{place[0]}:{place[1]}'
+        return key, found.setdefault(key, dict(
+            title=names.get(place) or ('General' if not place[1] else f'thread {place[1]}'), events=[], messages=0, unknown=0,
+            unread={}, skip=str(place[0]) not in chats or skip(key)))
     requests, sent = defaultdict(list), defaultdict(list)
     for rid, source in con.execute('SELECT id, input_id FROM interaction_requests'):
         requests[source].append(rid)
@@ -221,65 +214,84 @@ def gateway_conversations(con, human, person, since, chats):
     of_turn = dict(con.execute('SELECT id, local_turn FROM interaction_results'))
     told = set()  # an answer to several messages is one answer
 
-    def answers(conversation, place, sender, source, turn, at):
+    def answers(place, sender, source, turn, at):
         """Of this message: each answer that was sent to who wrote it, or to the paired person, where it was written."""
+        conversation, one = of(place)
         allowed = {(who, place) for who in (human, sender) if who is not None}
         ways = [way for request in requests.get(source, []) for way in sent[request]]
-        own = [(f'result:{result}', of_turn.get(result), 'SELECT body FROM interaction_results WHERE id=?', result)
-               for result, to in ways if to in allowed]
+        own = [(f'result:{result}', of_turn.get(result), True) for result, to in ways if to in allowed]
         if not ways and turn in turns and turns[turn][2] in allowed:
-            own = [(f'turn:{turn}', turn, 'SELECT assistant_text FROM turns WHERE id=?', turn)]
-        for key, number, body, which in own:
-            text = con.execute(body, (which,)).fetchone()[0] if number in turns and key not in told else None
+            own = [(f'turn:{turn}', turn, False)]
+        for key, number, is_result in own:
+            if number not in turns or key in told:
+                continue
+            if one['skip']:
+                one['unread'][key] = False
+                continue
+            which = key.partition(':')[2]
+            text = read(conversation, key, lambda: con.execute(
+                'SELECT body FROM interaction_results WHERE id=?', (which,)).fetchone()[0] if is_result else con.execute(
+                'SELECT assistant_text FROM turns WHERE id=?', (number,)).fetchone()[0])
             if (text or '').strip():
                 told.add(key)
                 harness, when, _ = turns[number]
-                conversation['events'].append((max(when, at), harness or '', None, text.strip(), None, key))
+                one['events'].append((max(when, at), harness or '', None, text.strip(), None, key))
     sources = dict(con.execute('SELECT update_id, id FROM interaction_sources WHERE update_id IS NOT NULL'))
-    texts, chat_of = defaultdict(list), "CAST(json_extract(u.payload_json, '$.message.chat.id') AS TEXT)"
-    written = ("FROM incoming_updates u LEFT JOIN original_ingress_order o ON o.channel='telegram' AND o.event_id=CAST(u.update_id AS TEXT) "
-               "WHERE COALESCE(o.captured_at, u.updated_at) >= ? AND u.status != 'journaled' "  # `journaled`: the new core received it
-               "AND COALESCE(json_extract(u.payload_json, '$.message.from.is_bot'), 0) = 0 "  # of other bots
-               "AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id=u.turn_id AND t.private_handoff=1) AND " + chat_of)
-    outside = con.execute(f'SELECT COUNT(*) {written} NOT {among}', (since.isoformat(), *chats)).fetchone()[0]
-    for update, payload, turn, at, origin in con.execute(
-            f'SELECT u.update_id, u.payload_json, u.turn_id, COALESCE(o.captured_at, u.updated_at), u.forwarded_origin_json {written} {among} '
-            'ORDER BY u.update_id', (since.isoformat(), *chats)):
-        message, at = json.loads(payload)['message'], harvest.parse_time(at)
+    texts, outside = defaultdict(list), 0
+    for update, chat, thread, sender, turn, at in con.execute(
+            "SELECT u.update_id, json_extract(u.payload_json, '$.message.chat.id'), json_extract(u.payload_json, '$.message.message_thread_id'), "
+            "json_extract(u.payload_json, '$.message.from.id'), u.turn_id, COALESCE(o.captured_at, u.updated_at) "
+            "FROM incoming_updates u LEFT JOIN original_ingress_order o ON o.channel='telegram' AND o.event_id=CAST(u.update_id AS TEXT) "
+            "WHERE COALESCE(o.captured_at, u.updated_at) >= ? AND u.status != 'journaled' "  # `journaled`: the new core received it
+            "AND COALESCE(json_extract(u.payload_json, '$.message.from.is_bot'), 0) = 0 "  # of other bots
+            "AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id=u.turn_id AND t.private_handoff=1) "
+            "AND json_extract(u.payload_json, '$.message.chat.id') IS NOT NULL ORDER BY u.update_id", (since.isoformat(),)):
+        place, at, event_id = (chat, thread or 0), harvest.parse_time(at), f'update:{update}'
         if at < since:
             continue
-        sender = (message.get('from') or {}).get('id')
-        heard = con.execute("SELECT text FROM interaction_voice_inputs WHERE phase='committed' AND update_id=? AND human_id=?",
-                            (update, sender)).fetchone()
-        event = message_event(at, message, human, person, heard and heard[0], origin=json.loads(origin) if origin else None)
+        conversation, one = of(place)
+        outside += str(chat) not in chats
+        if one['skip']:
+            one['unread'][event_id] = True
+            answers(place, sender, sources.get(update), turn, at)
+            continue
+        payload, origin, heard = read(conversation, event_id, lambda: con.execute(
+            "SELECT payload_json, forwarded_origin_json, (SELECT text FROM interaction_voice_inputs v WHERE phase='committed' "
+            'AND v.update_id=u.update_id AND v.human_id=?) FROM incoming_updates u WHERE update_id=?', (sender, update)).fetchone())
+        message = json.loads(payload)['message']
+        event = message_event(at, message, human, person, heard, origin=json.loads(origin) if origin else None)
         if event is None:
             continue
-        place = message['chat']['id'], message.get('message_thread_id') or 0
-        conversation = of(*place)
-        conversation['events'].append((*event, f'update:{update}'))
-        conversation['messages'] += 1
+        one['events'].append((*event, event_id))
+        one['messages'] += 1
         texts[(*place, message_text(message))].append(at)
-        answers(conversation, place, sender, sources.get(update), turn, at)
+        answers(place, sender, sources.get(update), turn, at)
     inputs = {event: source for source, event in con.execute(
         "SELECT id, event_id FROM interaction_sources WHERE channel='conversation'")}
-    for iid, turn, doc, at in con.execute(
-            'SELECT id, local_turn, doc, created_at FROM conversation_inputs c WHERE human_id=? AND created_at >= ? '
-            'AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id=c.local_turn AND t.private_handoff=1) '
-            f"AND CAST(json_extract(doc, '$.entry.chat_id') AS TEXT) {among}", (human, since.isoformat(), *chats)):
-        doc = json.loads(doc)
-        text, place, at = (doc.get('text') or '').strip(), (doc['entry']['chat_id'], doc['entry'].get('thread_id') or 0), \
-            harvest.parse_time(at)
+    for iid, turn, at, chat, thread, surface in con.execute(
+            "SELECT id, local_turn, created_at, json_extract(doc, '$.entry.chat_id'), json_extract(doc, '$.entry.thread_id'), "
+            "json_extract(doc, '$.client.surface') FROM conversation_inputs c WHERE human_id=? AND created_at >= ? "
+            "AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id=c.local_turn AND t.private_handoff=1) "
+            "AND json_extract(doc, '$.entry.chat_id') IS NOT NULL", (human, since.isoformat())):
+        place, at, event_id = (chat, thread or 0), harvest.parse_time(at), f'input:{iid}'
+        conversation, one = of(place)
+        if one['skip']:
+            if surface == PERSON_SURFACE:
+                one['unread'][event_id] = False  # it may be the Gateway's own copy: not counted
+                answers(place, human, inputs.get(iid), turn, at)
+            continue
+        text = (read(conversation, event_id, lambda: con.execute(
+            "SELECT json_extract(doc, '$.text') FROM conversation_inputs WHERE id=?", (iid,)).fetchone()[0]) or '').strip()
         if not text or any(abs(at - other) < COPY for other in texts.get((*place, text), ())):
             continue  # the Gateway's own copy of a Telegram message, read above. The same words later, or elsewhere, are others
-        conversation = of(*place)
-        if (doc.get('client') or {}).get('surface') != PERSON_SURFACE:
-            conversation['unknown'] += 1  # a client wrote it, and nothing says that it was the person
+        if surface != PERSON_SURFACE:
+            one['unknown'] += 1  # a client wrote it, and nothing says that it was the person
             continue
         event = message_event(at, {'from': dict(id=human)}, human, person, text=text)
         if event:
-            conversation['events'].append((*event, f'input:{iid}'))
-            conversation['messages'] += 1
-            answers(conversation, place, human, inputs.get(iid), turn, at)
+            one['events'].append((*event, event_id))
+            one['messages'] += 1
+            answers(place, human, inputs.get(iid), turn, at)
     return found, outside
 
 
@@ -289,43 +301,36 @@ SEEN = ("(json_extract(body, '$.audience.kind')='everyone' OR json_extract(body,
         "AND CAST(json_extract(body, '$.audience.id') AS TEXT)=?)")
 
 
-def answered_here(delivery, key, mine):
-    """Whether a delivery answers one of `mine` in this conversation. What was written in the app is answered in the
-    place of the same chat where it was written."""
-    to = delivery.get('destination') or {}
-    where = str(to.get('conversation'))
-    return bool(to.get('surface') not in (None, 'internal') and (
-        where == key or to['surface'] == 'web' and where.split(':')[0] == key.split(':')[0])
-        and set(delivery.get('covers') or mine) & set(mine))
-
-
-def core_conversation(database, key, title, human, person, since, before):
+def core_conversation(database, key, title, human, person, since, before, read, skip):
     """The same, for one Topic of the new core, from its own store: from `since` until its first question. Each original and
     each delivery by its own audience, and an answer only where the message was written."""
     low, high = since.timestamp() * 1000, before.timestamp() * 1000
-    events, messages, seen = [], 0, set()
+    one, seen = dict(title=title, events=[], messages=0, unknown=0, unread={}, skip=skip), set()
 
     def when(at):
         return dt.datetime.fromtimestamp(at / 1000, dt.timezone.utc)
     with closing(harvest.open_core_readonly(database)) as con:
-        docs = {kind: [json.loads(body) for (body,) in con.execute(
-            "SELECT body FROM docs WHERE kind=? AND json_extract(body, '$.conversation')=?", (kind, key))]
-            for kind in ('turn', 'session')}
-        said = {oid: json.loads(body) for oid, body in con.execute(
-            "SELECT id, body FROM docs WHERE kind='original' AND json_extract(body, '$.conversation')=? "
-            f"AND json_extract(body, '$.author.kind')='human' AND {SEEN}", (key, str(human)))}
-        harness = {s['id']: s.get('harness') for s in docs['session']}
-        for turn in docs['turn']:
-            at = (turn.get('state') or {}).get('at')
-            mine = [oid for oid in turn.get('originals') or [] if oid in said]
+        said = {oid: received for oid, received in con.execute(
+            "SELECT id, json_extract(body, '$.receipts.reception') FROM docs WHERE kind='original' "
+            f"AND json_extract(body, '$.conversation')=? AND json_extract(body, '$.author.kind')='human' AND {SEEN}", (key, str(human)))}
+        harness = dict(con.execute("SELECT id, json_extract(body, '$.harness') FROM docs WHERE kind='session' "
+                                   "AND json_extract(body, '$.conversation')=?", (key,)))
+        for tid, session, at, originals in con.execute(
+                "SELECT id, json_extract(body, '$.session'), json_extract(body, '$.state.at'), json_extract(body, '$.originals') "
+                "FROM docs WHERE kind='turn' AND json_extract(body, '$.conversation')=?", (key,)).fetchall():
+            mine = [oid for oid in json.loads(originals or '[]') if oid in said]
             if not mine or not isinstance(at, (int, float)) or not low <= at < high:
                 continue
             for oid in mine:
-                original = said[oid]
-                received = (original.get('receipts') or {}).get('reception') or at
+                received = said[oid] or at
                 if oid in seen or received < low:
                     continue
                 seen.add(oid)
+                if skip:
+                    one['unread'][oid] = True
+                    continue
+                original = json.loads(read(key, oid, lambda: con.execute(
+                    "SELECT body FROM docs WHERE kind='original' AND id=?", (oid,)).fetchone()[0]))
                 raw = (original.get('envelope') or {}).get('raw') or {}
                 message, author = raw.get('message') or {}, original['author'].get('id')
                 known = message.get('from') or {}  # its name, when it is of the author that the core kept
@@ -333,17 +338,25 @@ def core_conversation(database, key, title, human, person, since, before):
                 event = message_event(when(received), message, human, person,
                                       text=(original.get('text') or '').strip() or None, origin=raw.get('forwarded_origin'))
                 if event:
-                    events.append((*event, oid))
-                    messages += 1
-            parts = [json.loads(body) for (body,) in con.execute(
-                "SELECT body FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn')=? "
-                f"AND json_extract(body, '$.kind')='answer' AND {SEEN}", (turn['id'], str(human)))
-                if answered_here(json.loads(body), key, mine)]
-            text = '\n\n'.join(p['text'].strip() for p in sorted(parts, key=lambda p: p.get('part') or 0)
-                               if (p.get('state') or {}).get('state') in ('published', 'uncertain') and p.get('text'))
+                    one['events'].append((*event, oid))
+                    one['messages'] += 1
+            # What was written in the app is answered in the place of the same chat where it was written.
+            sent = [did for did, surface, place, covers in con.execute(
+                "SELECT id, json_extract(body, '$.destination.surface'), json_extract(body, '$.destination.conversation'), "
+                "json_extract(body, '$.covers') FROM docs WHERE kind='delivery' AND json_extract(body, '$.turn')=? "
+                "AND json_extract(body, '$.kind')='answer' AND json_extract(body, '$.state.state') IN ('published','uncertain') "
+                f"AND {SEEN} ORDER BY COALESCE(json_extract(body, '$.part'), 0)", (tid, str(human)))
+                if surface not in (None, 'internal') and (str(place) == key or surface == 'web' and str(place).split(':')[0] == key.split(':')[0])
+                and set(json.loads(covers or '[]') or mine) & set(mine)]
+            if sent and skip:
+                one['unread'][tid] = False
+                continue
+            texts = [read(key, tid, lambda: con.execute(
+                "SELECT json_extract(body, '$.text') FROM docs WHERE kind='delivery' AND id=?", (did,)).fetchone()[0]) for did in sent]
+            text = '\n\n'.join(text.strip() for text in texts if text)
             if text:
-                events.append((when(at), harness.get(turn.get('session')) or '', None, text, None, turn['id']))
-    return dict(title=title, events=events, messages=messages, unknown=0)
+                one['events'].append((when(at), harness.get(session) or '', None, text, None, tid))
+    return one
 
 
 def cut(events, label, limit=PART_CHARS):
@@ -374,25 +387,36 @@ def cut(events, label, limit=PART_CHARS):
     return parts
 
 
-def gather(cfg, profile, wanted=(), cores=None):
+def gather(cfg, profile, wanted=(), cores=None, only=None):
     """(the conversations with all their events, the Topics that the harvest asks, what cannot be read now, where the core of
     each one that was read is, how many messages are of chats that nobody authorized). `cores`: the ones of parts that were
-    made, for a Topic that is not asked any more: each is read only if it still is this being's, of that conversation."""
+    made, for a Topic that is not asked any more: each is read only if it still is this being's, of that conversation.
+    `only`: the conversations whose text is needed; of the others, as of what is excluded or left out, only the ids are read."""
     chosen, now = settings(cfg), sueno_watch.now()
     if chosen is None:
         raise ValueError('sueno.json has no recovery block')
     human, person, since = cfg['watch']['human_id'], chosen['person'], chosen['since']
+    chats = permission.in_force(cfg)[0].get('chats', [])
+
+    def skip(key, old=True):
+        return bool(only is not None and key not in only or permission.excluded(cfg, key, old)
+                    or key in chosen['leave_out'] and key not in wanted and key not in (cores or {}) and only is None)
+
+    def get(key, event, do, core=None):
+        return through(cfg, profile, 'read an original', dict(conversation=key, events=[event], core=core), do)
     with closing(sueno_watch.open_ro(cfg['gateway_db'])) as con:
         con.execute('BEGIN')  # one view of the store
         check_owner(con, profile, since)
-        conversations, outside = gateway_conversations(con, human, person, since, chosen['chats'])
+        conversations, outside = gateway_conversations(con, human, person, since, chats, get, skip)
 
     def add(key, spec, title, before):
-        entry = json.loads(harvest.entry_file(spec).read_text())
-        own = core_conversation(Path(entry['dir']) / 'core.sqlite', key, title, human, person, since, before)
+        entry, core = json.loads(harvest.entry_file(spec).read_text()), dict(entry=str(harvest.entry_file(spec)))
+        own = core_conversation(Path(entry['dir']) / 'core.sqlite', key, title, human, person, since, before,
+                                lambda *what: get(*what, core), skip(key, False))
         old = conversations.setdefault(key, own)
         if old is not own:
-            old.update(events=old['events'] + own['events'], messages=old['messages'] + own['messages'])
+            old.update(events=old['events'] + own['events'], messages=old['messages'] + own['messages'],
+                       unread={**old['unread'], **own['unread']})
     # The Topics that the harvest asks answer for themselves, also for what they lived in the core before that.
     named = {spec['conversation']: (spec, harvest.entry_title(spec), name) for _, spec, name in harvest.named_entries(profile)}
     cursors, unknown, not_yet, read = harvest.load_cursors(harvest.state_paths(profile)[1]), [], [], {}
@@ -438,6 +462,10 @@ def code_of(text):
     return hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
+def publish(cfg, profile, part, text):
+    through(cfg, profile, 'write a part', part, lambda: write_text(part, text))
+
+
 def write_text(part, text):
     """The whole file or none: a cut leaves what there was, and at most a `.new` that nobody reads."""
     path = Path(part['file'])
@@ -456,17 +484,20 @@ def drop_text(part):
         path.unlink(missing_ok=True)
 
 
-def whole_text(part):
+def whole_text(cfg, profile, part):
     """The text of a part, only when it is the very one that was made, to its last line. ValueError or OSError if not."""
-    text, end = Path(part['file']).read_bytes().decode(), THE_END.format(part['code'])
+    text = through(cfg, profile, 'read a part', part, lambda: Path(part['file']).read_bytes().decode())
+    end = THE_END.format(part['code'])
     if not text.endswith(end) or code_of(text[:-len(end)]) != part['code']:
         raise ValueError('it is not the text that was made')
     return text
 
 
-def whole(part):
+def whole(cfg, profile, part):
     try:
-        return bool(whole_text(part))
+        return bool(whole_text(cfg, profile, part))
+    except NotPermitted:
+        raise
     except (OSError, ValueError):
         return False
 
@@ -476,7 +507,8 @@ def remade(cfg, profile, state, parts):
     found = {}
     if parts:
         try:
-            conversations, label = gather(cfg, profile, cores=state.get('cores', {}))[0], labels(profile)
+            conversations, label = gather(cfg, profile, cores=state.get('cores', {}), only={
+                p['conversation'] for p in parts if not permission.refused(cfg, profile, p)})[0], labels(profile)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             return found
         for part in parts:
@@ -491,7 +523,7 @@ def remade(cfg, profile, state, parts):
 def export(cfg, profile, *, apply=False):
     """Make the parts of every conversation. Made again, it adds what no part has yet: what was written since, and
     what a Topic that was held then lived in the core. What it leaves out, and what it cannot read, it says anew."""
-    chosen, away, now = settings(cfg), not_harvested(cfg), sueno_watch.now()
+    chosen, now = settings(cfg), sueno_watch.now()
     if chosen is None:
         raise ValueError('sueno.json has no recovery block')
     person, since = chosen['person'], chosen['since']
@@ -504,9 +536,13 @@ def export(cfg, profile, *, apply=False):
     label = labels(profile)
     files, left_out, state['unknown_writers'] = {}, [], {}
     for key, conversation in sorted(conversations.items(), key=lambda c: min((e[0] for e in c[1]['events']), default=now)):
+        if conversation['skip'] and key.rpartition(':')[0] not in chosen['chats'] and key not in named:
+            continue  # of another chat: only counted, in `outside`
         events = [event for event in conversation['events'] if event[5] not in taken[key]]
-        count = sum(event[1] is None for event in events)
-        why = away.get(key) or (None if key in wanted else chosen['leave_out'].get(key) or (
+        count = sum(event[1] is None for event in events) + sum(
+            person for event, person in conversation['unread'].items() if event not in taken[key])
+        why = permission.excluded(cfg, key, any(e.startswith(permission.OLD) for e in [*conversation['unread'], *(
+            e[5] for e in events)])) or (None if key in wanted else chosen['leave_out'].get(key) or (
             f'it has only {count} message(s)' if count < MIN_MESSAGES and not taken[key] else None))
         if why and (count or conversation['unknown']):
             left_out.append(dict(conversation=key, title=conversation['title'], messages=count, why=why))
@@ -521,6 +557,8 @@ def export(cfg, profile, *, apply=False):
             part['of'] += len(parts)
         for n, part in enumerate(parts, first):
             text = ''.join(part.pop('text'))
+            if not all(event.startswith(permission.OLD) for event in part['events']):
+                part['core'] = (cores.get(key) or state.get('cores', {}).get(key) or {}).get('spec')
             code = code_of(text)
             pid = str(uuid.uuid5(harvest.NAMESPACE, f"recovery:{profile['being']}:{key}:{n}:{code}"))
             files[pid] = text + THE_END.format(code)
@@ -537,7 +575,7 @@ def export(cfg, profile, *, apply=False):
         os.chmod(folder(profile), 0o700)
         for part in state['parts']:  # the texts first: the state never names a part that has none
             if part['id'] in files:
-                write_text(part, files[part['id']])
+                publish(cfg, profile, part, files[part['id']])
         save(profile, state)
         for path in set(home.iterdir()) - {Path(p['file']) for p in state['parts']}:
             path.unlink()  # of an export that was cut before its state
@@ -587,30 +625,43 @@ def prepare(cfg, profile):
     state = load(profile)
     if state is None:
         return None
-    away = not_harvested(cfg)
-    left = [p for p in settle(profile, state)[0] if p['conversation'] not in away]
+    left = [p for p in settle(profile, state)[0] if not permission.refused(cfg, profile, p)]
     if left and state.pop('ended', None):
         save(profile, state)
-    missing = [p for p in left if not whole(p)]
+    missing = [p for p in left if not whole(cfg, profile, p)]
     texts = remade(cfg, profile, state, missing)
     for part in missing:
         if part['id'] in texts:
-            write_text(part, texts[part['id']])
+            publish(cfg, profile, part, texts[part['id']])
     return state
+
+
+def still_there(cfg, profile, state, parts):
+    """The ids of the excluded parts whose every event the stores still have. Only the ids are read: a text that nobody may
+    read is not read to compare it. When it is permitted again, it is compared before it is used (`remade`)."""
+    if not parts:
+        return set()
+    try:
+        conversations = gather(cfg, profile, cores=state.get('cores', {}), only=set())[0]
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return set()
+    return {p['id'] for p in parts if set(p['events']) <= set(conversations.get(p['conversation'], dict(unread=()))['unread'])}
 
 
 def forget(cfg, profile, state):
     """Delete the text of what is left out, which is written already, or not to be harvested: only what the stores give
     again, and what no Topic may still be asked to read. The rest is kept, and `told` says so."""
-    away, asked, answers = not_harvested(cfg), requests_of(profile), read_parts(profile)
+    asked, answers = requests_of(profile), read_parts(profile)
     over = []
     for part in state['parts']:
         pending, _, in_core = asked.get(part['id'], (None, 0, False))
-        out = part['conversation'] in away
+        out = bool(permission.part_excluded(cfg, part))
         if part['id'] not in answers and (part.get('why') or out) and not pending and (out or not in_core):
             shutil.rmtree(folder(profile) / 'turns' / part['id'], ignore_errors=True)
             over += [part] if Path(part['file']).exists() else []
-    texts = remade(cfg, profile, state, over)
+    gone = {part['id'] for part in over if permission.part_excluded(cfg, part)}
+    texts = set(remade(cfg, profile, state, [part for part in over if part['id'] not in gone])) | still_there(
+        cfg, profile, state, [part for part in over if part['id'] in gone])
     for part in over:
         if part['id'] in texts:
             drop_text(part)
@@ -678,8 +729,7 @@ def askable(cfg, profile, carried, wake):
     state = prepare(cfg, profile)
     if state is None:
         return [], []
-    away = not_harvested(cfg)
-    left = [p for p in settle(profile, state)[0] if p['conversation'] not in away and whole(p)]
+    left = [p for p in settle(profile, state)[0] if not permission.refused(cfg, profile, p) and whole(cfg, profile, p)]
     cursors = harvest.load_cursors(harvest.state_paths(profile)[1])['sessions']
     busy = set(harvest.outstanding(cursors, [])[0]) | set(carried)
     named = {spec['conversation']: name for _, spec, name in harvest.named_entries(profile)}
@@ -695,19 +745,19 @@ def askable(cfg, profile, carried, wake):
     return [found[key] for key in found if key not in gives_way], [found[key] for key in gives_way]
 
 
-def not_to_ask(cfg, part):
-    """Why the question about a part may not go now, or None. Asked at each step that sends it: when it is planned, and
-    at every admission, the first one and those of a later sleep."""
-    why = not_harvested(cfg).get(part['conversation'])
-    return f'{part["conversation"]} is not to be harvested: {why}' if why is not None else \
-        None if whole(part) else 'its text is not whole, and it is made again first'
+def not_to_ask(cfg, profile, part):
+    """Why the question about a part may not go now, or None: seen before anything is called for it. `through` says the last
+    word, at the effect."""
+    why = permission.refused(cfg, profile, part)
+    return f'{part["conversation"]} is not to be harvested: {why}' if why else \
+        None if whole(cfg, profile, part) else 'its text is not whole, and it is made again first'
 
 
 def ask(cfg, profile, chosen, wake, now):
     """Plan the question about one part: an ordinary pending request, under a session key of its own, so that
     the Topic's own cursor stays where it is. None when it may not be asked any more."""
     name, part = chosen
-    if not_to_ask(cfg, part):
+    if not_to_ask(cfg, profile, part):
         return None
     path = harvest.state_paths(profile)[1]
     state = harvest.load_cursors(path)
@@ -717,8 +767,8 @@ def ask(cfg, profile, chosen, wake, now):
     entry['pending_request'] = dict(
         request_id=rid, destination=part['conversation'], harness=None, since_turn=0, since=part['since'],
         through_turn=1, through_at=part['through'], planned_at=now.isoformat(), first=True, wake=wake, wakes=[wake],
-        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'marks', 'file', 'code')})
-    checkpoint(path, state)
+        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'events', 'marks', 'core', 'file', 'code')})
+    through(cfg, profile, 'record a question', part, lambda: checkpoint(path, state))
     mine = load(profile)
     mine.setdefault('last', {})[part['conversation']] = None
     save(profile, mine)
@@ -728,7 +778,7 @@ def ask(cfg, profile, chosen, wake, now):
 # ---- the parts that the sleep reads -------------------------------------
 
 def native_turn(cfg, text, place):
-    """One model turn over `text`, with DMK's own isolated native turn (the capture worker's reader: its
+    """One model turn over `text`, of the part `cfg['_reading']`, with DMK's own isolated native turn (the capture worker's reader: its
     profile names the program, the catalog and the credential). Returns the answer's text."""
     import bounded_native_turn
     import codex_memory_provider
@@ -753,8 +803,10 @@ def native_turn(cfg, text, place):
     path = place / f'{digest(request)}.json'
     checkpoint(path, request)
     try:
-        receipt = codex_memory_provider.dispatch(path, place, catalog, credential_file=credential, binary=binary,
-                                                 timeout=TURN_SECONDS)
+        receipt = through(cfg, cfg['_profile'], 'call the reader', cfg['_reading'], lambda: codex_memory_provider.dispatch(
+            path, place, catalog, credential_file=credential, binary=binary, timeout=TURN_SECONDS))
+    except NotPermitted:
+        raise
     except Exception as error:  # noqa: BLE001 - told apart here: was there an answer about this part?
         try:
             kept = json.loads((place / 'dispatches' / path.name).read_text())
@@ -776,21 +828,28 @@ def native_turn(cfg, text, place):
 
 
 def read_one(cfg, profile, part, wake, turn, place):
-    """One turn about one part. ValueError: its answer is not usable. Refused: there is none, or it could not be kept."""
+    """One turn about one part. ValueError: its answer is not usable. Refused: there is none, or it could not be kept.
+    NotPermitted: it may not be read now."""
     try:
-        question = harvest.file_question(profile['being'], part, text=whole_text(part))
+        question = harvest.file_question(profile['being'], part, text=whole_text(cfg, profile, part))
+    except NotPermitted:
+        raise
     except (OSError, ValueError) as error:
         raise Refused('part_text_unreadable', type(error).__name__) from None
     try:
-        answer = turn(cfg, question, place)
+        answer = through(cfg, profile, 'call the reader', part, lambda: turn(
+            dict(cfg, _reading=part, _profile=profile), question, place))
         harvest.parse_answer(answer)
     except (Refused, ValueError):
         raise
     except Exception as error:  # noqa: BLE001 - it says nothing about the part
         raise Refused('reader_failed', type(error).__name__) from None
     try:  # The answer is the mark: from here on this part is not read again.
-        harvest.accept_read(profile, part, answer, harness=READER, now=sueno_watch.now(),
-                            answered_by=dict(sleep=wake, turn=f'recovery:{wake}'))
+        through(cfg, profile, 'keep an answer', part, lambda: harvest.accept_read(
+            profile, part, answer, harness=READER, now=sueno_watch.now(),
+            answered_by=dict(sleep=wake, turn=f'recovery:{wake}')))
+    except NotPermitted:
+        raise NotPermitted('it was excluded while it was read, and what its reader answered is not kept') from None
     except Exception as error:  # noqa: BLE001
         raise Refused('answer_not_kept', type(error).__name__) from None
 
@@ -801,7 +860,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
     turn = turn or native_turn
     state = prepare(cfg, profile)
     shutil.rmtree(folder(profile) / 'turns', ignore_errors=True)  # what a sleep that was cut left: it has text
-    named, away = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}, not_harvested(cfg)
+    named = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}
     waiting, answers = settle(profile, state)
     asked = requests_of(profile)
     for part in state['parts']:
@@ -811,7 +870,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
             stopped(state, cut_in, 'the_sleep_was_cut', part)
     # A Topic that the harvest does not ask any more gives its parts to the sleep, once no question about them waits. The part
     # that was refused goes last: when the reason is its own, the others are read before it.
-    left = sorted((p for p in waiting if p['conversation'] not in away and (
+    left = sorted((p for p in waiting if not permission.refused(cfg, profile, p) and (
         p['reader'] == 'sleep' or p['conversation'] not in named and not asked.get(p['id'], (None,))[0])),
         key=lambda p: p.get('refused', 0))
     if not left:
@@ -830,7 +889,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
     begun, read, tried = clock(), 0, 0
     spent = sum(p.get('wake') == wake for p in state['parts'])  # this sleep, when it was cut and started again
     for part in left:
-        if part.get('wake') == wake or part['conversation'] in not_harvested(cfg):
+        if part.get('wake') == wake:
             continue
         if spent >= PARTS_PER_SLEEP or clock() - begun > LANE_SECONDS:
             break
@@ -838,7 +897,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         if held:
             save(profile, state)
             return held
-        spent, tried = spent + 1, tried + 1
+        spent, tried, before = spent + 1, tried + 1, dict(part)
         part.update(wake=wake, turns=part.get('turns', 0) + 1)  # the last sleep that took it up, and in how many
         part['begun'] = wake  # written before the turn: a sleep that is cut in it is seen by the next one
         save(profile, state)
@@ -846,6 +905,15 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         try:
             read_one(cfg, profile, part, wake, turn, place)
             read += 1
+        except NotPermitted as why:  # it comes back as it was: nothing was done with it
+            if not why.stop or not (place / 'dispatches').exists():
+                spent, tried = spent - 1, tried - 1
+                part.clear()
+                part.update(before)
+            log.append(f"recovery: {part['title']}, part {part['n']} of {part['of']} [{name_of(part)}] was not read: {why}")
+            if why.stop:
+                save(profile, state)
+                return str(why)
         except Refused as refused:
             part['refused'] = part.get('refused', 0) + 1
             stopped(state, wake, refused.code, part)
@@ -884,8 +952,8 @@ def told(cfg, profile):
     if state.get('ended'):
         return [], False
     left, answers = settle(profile, state)
-    away = not_harvested(cfg)
-    kept_away, left = [p for p in left if p['conversation'] in away], [p for p in left if p['conversation'] not in away]
+    away = {p['id']: permission.part_excluded(cfg, p) for p in left}
+    kept_away, left = [p for p in left if away[p['id']]], [p for p in left if not away[p['id']]]
     fresh = [done for a in answers.values() for done in a.get('applied', {}).values() if not done.get('told_at')]
     written = sum(done['action'] == 'add-text' for done in fresh)
     waiting = sum(len(a['items']) - len(set(a.get('consolidated', []))) for a in answers.values())
@@ -898,8 +966,12 @@ def told(cfg, profile):
               {p['conversation']: p['title'] for p in left if p['reader'] == 'topic' and p['conversation'] in held}.items()]
     lines += [f"recovery: what {one['title']} lived in the core before its first question is not exported: {one['why']}. "
               'Export again when it can be read' for one in state.get('not_yet') or []]
+    lost_core = {p['id']: permission.core_lost(profile, p) for p in left}
+    lines += [f"recovery: {p['title']}, part {p['n']} of {p['of']} [{name_of(p)}] waits: {lost_core[p['id']]}"
+              for p in left if lost_core[p['id']]]
     lines += [f"recovery: {p['title']}, part {p['n']} of {p['of']} [{name_of(p)}] waits: its text is not whole, and "
-              'each sleep tries to make it again from the stores' for p in left if not whole(p)]
+              'each sleep tries to make it again from the stores' for p in left
+              if not lost_core[p['id']] and not sueno_watch.stop_present(cfg) and not whole(cfg, profile, p)]
     if left:
         return lines, False
     lost, unknown = [p for p in state['parts'] if p.get('why')], sum(state.get('unknown_writers', {}).values())
@@ -914,7 +986,7 @@ def told(cfg, profile):
     out = [f"{p['title']}, part {p['n']} of {p['of']}: {p['why']} [{name_of(p)}]{kept(p)}" for p in lost]
     out += [f"{one['title']}, {one['messages']} message(s): {one['why']} [{short_name(one['conversation'])}]"
             for one in state['left_out']]
-    out += [f"{p['title']}, part {p['n']} of {p['of']}: not harvested, {away[p['conversation']]}{kept(p)}" for p in kept_away]
+    out += [f"{p['title']}, part {p['n']} of {p['of']}: not harvested, {away[p['id']]}{kept(p)}" for p in kept_away]
     out += [f'{unknown} text(s) that came through a client, with nothing that says that the person wrote them'] * bool(unknown)
     out += [f"{state['outside']} message(s) of chats that recovery `chats` does not name, and nothing of them was read"] * bool(
         state.get('outside'))
@@ -953,18 +1025,18 @@ def again(cfg, profile, what):
                                                    if what in (one['conversation'], short_name(one['conversation']))}
     if not found:
         raise ValueError(f'nothing that was left out is named {what}')
-    if found & set(not_harvested(cfg)):
-        raise ValueError('that conversation is not to be harvested (not_harvested): only who said so takes it back')
+    if any(permission.excluded(cfg, key, not any(p['conversation'] == key and not permission.is_old(p) for p in parts)) for key in found):
+        raise ValueError('that conversation is not to be harvested (not_harvested, or not in chats): only who said so takes it back')
     if not parts:
         state['wanted'] = sorted({*state.get('wanted', []), *found})
         save(profile, state)
         return export(cfg, profile, apply=True)[1]
-    missing = [p for p in parts if not whole(p)]
+    missing = [p for p in parts if not whole(cfg, profile, p)]
     texts, asked = remade(cfg, profile, state, missing), requests_of(profile)
     if len(texts) < len(missing):
         raise ValueError('the stores do not give now the text that was deleted: nothing was put back')
     for part in missing:
-        write_text(part, texts[part['id']])
+        publish(cfg, profile, part, texts[part['id']])
     for part in parts:
         part.pop('why')
         part.pop('tries', None)

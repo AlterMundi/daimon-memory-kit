@@ -95,7 +95,7 @@ def recovery(cfg):
         return None
     import harvest_recovery
     harvest_recovery.settings(cfg)
-    harvest_recovery.not_harvested(cfg)
+    harvest_recovery.permission.in_force(cfg)
     return harvest_recovery
 
 
@@ -164,13 +164,25 @@ def guard(cfg, effect):
     return None
 
 
-def not_to_ask(cfg, record):
+def recovered(record):
+    """The recovered part that a request or an answer is about, for `harvest_permission`, or None."""
+    return dict(record['recovered'], conversation=record['destination']) if record and record.get('recovered') else None
+
+
+def permitted(cfg, profile, effect, record, do):
+    """Do one effect about a request or an answer: about a recovered part, only through the permission in force."""
+    if not recovered(record):
+        return do()
+    import harvest_permission
+    return harvest_permission.through(cfg, profile, effect, recovered(record), do)
+
+
+def not_to_ask(cfg, profile, record):
     """Why a request about a recovered part may not be sent now, or None. Without the `recovery` block, none is."""
-    if not record.get('recovered'):
+    if not recovered(record):
         return None
     lane = recovery(cfg)
-    return lane.not_to_ask(cfg, dict(record['recovered'], conversation=record['destination'])) if lane else \
-        'the recovery is off'
+    return lane.not_to_ask(cfg, profile, recovered(record)) if lane else 'the recovery is off'
 
 
 def admit(cfg, harvest, profile, rid, wake):
@@ -184,7 +196,8 @@ def admit(cfg, harvest, profile, rid, wake):
     try:
         # DMK names the item: conversation, dedup harvest:<rid> and the module harvest payload, after
         # revalidating the request against current core data.
-        why = not_to_ask(cfg, harvest.pending_requests(profile)[rid][1])
+        record = harvest.pending_requests(profile)[rid][1]
+        why = not_to_ask(cfg, profile, record)
         if why:
             return refuse('unfit', f'request {rid} was not admitted: {why}')
         ingress = harvest.ingress_item(profile, rid, now=sueno_watch.now())
@@ -204,8 +217,13 @@ def admit(cfg, harvest, profile, rid, wake):
     if held:
         return report('held', reason=held, request_id=rid)
     try:
-        code, admitted, err = flag(cfg, 'admit', key, 'old', 'owner_socket', 'return', ingress['dedup'],
-                                   json.dumps(ingress['payload'], ensure_ascii=False))
+        # Again here, after the owner's command and the guard: whatever was slow, the permission is the one of now.
+        code, admitted, err = permitted(cfg, profile, 'send a question', record, lambda: flag(
+            cfg, 'admit', key, 'old', 'owner_socket', 'return', ingress['dedup'], json.dumps(ingress['payload'], ensure_ascii=False)))
+    except ValueError as error:  # NotPermitted, or a sueno.json that cannot be read now
+        if getattr(error, 'stop', False):
+            return report('held', reason=str(error), request_id=rid)
+        return refuse('unfit', f'request {rid} was not admitted: {error}')
     except subprocess.TimeoutExpired as error:  # unknown outcome: the next run admits again, harmlessly
         harvest.mark_admitted(profile, rid, sueno_watch.now())
         return report('unknown', reason=f'the admission did not answer ({error}); it is retried', request_id=rid)
@@ -221,9 +239,10 @@ def admit(cfg, harvest, profile, rid, wake):
     return report('journaled', request_id=rid, conversation=key, duplicate=bool(admitted.get('duplicate')))
 
 
-def read(profile, harvest, rid):
+def read(cfg, profile, harvest, rid, record):
     try:
-        return harvest.collect_answer(profile, rid, now=sueno_watch.now())
+        return permitted(cfg, profile, 'keep an answer', record,
+                         lambda: harvest.collect_answer(profile, rid, now=sueno_watch.now()))
     except Exception as error:  # noqa: BLE001 - one unreadable record never stops the others
         return dict(state='unreadable', reason=f'{type(error).__name__}: {error}')
 
@@ -251,7 +270,7 @@ def collect_late(cfg, profile, harvest, wake, log):
         held = guard(cfg, 'collection')
         if held:
             return None, held
-        name, found = f'request {rid[:8]}', read(profile, harvest, rid)
+        name, found = f'request {rid[:8]}', read(cfg, profile, harvest, rid, record)
         core = found.get('core')
         if core == 'absent':
             core = in_journal(cfg, harvest, conversation, rid)
@@ -280,7 +299,7 @@ def collect(cfg, profile, harvest, wake, log):
         held = guard(cfg, 'collection')
         if held:
             return None, held
-        name, found = f'request {rid[:8]}', read(profile, harvest, rid)
+        name, found = f'request {rid[:8]}', read(cfg, profile, harvest, rid, record)
         states[rid] = found['state']
         if found['state'] == 'answered':
             log.append(f"{name}: collected, {len(found['record']['items'])} item(s)")
@@ -314,7 +333,8 @@ def write(cfg, profile, harvest, run):
     why it was halted, or None. Whatever goes wrong with an item is that item's, and is told."""
     try:
         effects = harvest.consolidate(profile, apply=True, now=sueno_watch.now(), in_sleep=True,
-                                      before_effect=lambda effect: guard(cfg, 'writing'))
+                                      before_effect=lambda effect: guard(cfg, 'writing'),
+                                      permit=lambda answer, do: permitted(cfg, profile, 'write a memory', answer, do))
     except Exception as error:  # noqa: BLE001 - said, and what does not depend on it goes on
         run.otherwise = f'the writing could not run ({type(error).__name__}: {error})'
         run.log.append(run.otherwise)

@@ -565,7 +565,8 @@ def native(night, monkeypatch):
         return json.dumps(dict(answer=reply)), dict(prompt_tokens=1, completion_tokens=1, total_tokens=2)
     monkeypatch.setattr(bounded_native_turn, 'execute', execute)
     s.place = s.tmp / 'place'
-    s.turn = lambda text='a text': recovery.native_turn(json.loads(Path(s.cfg).read_text()), text, s.place)
+    s.turn = lambda text='a text': recovery.native_turn(dict(harvest_sueno.load(s.cfg)[0], _profile=s.profile, _reading=dict(
+        conversation='100:7', events=['update:1'])), text, s.place)
     s.failure = lambda code, **evidence: bounded_native_turn.BoundedTurnFailure(code, 'x', evidence.get('native'))
     return s
 
@@ -1356,7 +1357,7 @@ def test_a_text_with_other_line_ends_is_the_one_that_was_made(night):
     s = night
     s.old.message(7, 'one\r\ntwo\rthree', NOW - 6 * DAY)
     s.export()
-    assert recovery.whole(of(s, '100:7'))
+    assert recovery.whole(harvest_sueno.load(s.cfg)[0], s.profile, of(s, '100:7'))
     s.night()
     assert len(s.asked) == 1 and 'recovery ended' in last_sleep(s)
 
