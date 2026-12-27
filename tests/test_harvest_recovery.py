@@ -1501,3 +1501,79 @@ def test_a_part_that_is_refused_every_night_does_not_grow(night):
     [(summary, _)] = s.told()['recovery']
     assert 'in 5 sleep(s) running' in summary and 'usageLimitExceeded' in summary
     assert len(set(sizes)) == 1 and of(s, '100:7')['refused'] == 5
+
+
+# The third reading of #179: the permission in force, at the effect.
+
+def shared(s):
+    s.configure(recovery=dict(BLOCK, chats=['100', '-300']))
+    s.old.topic(4, 'Shared', chat=-300)
+    for n in range(3):
+        s.old.message(4, f'of the guest {n}', NOW - 6 * DAY, chat=-300, sender=GUEST)
+
+
+def test_a_chat_that_was_withdrawn_after_the_export_is_not_read(night):
+    s = night
+    shared(s)
+    s.export()
+    s.configure(recovery=dict(BLOCK, chats=['100']))
+    s.night()
+    assert len(s.asked) == 1 and 'of the guest' not in s.asked[0]
+    part = of(s, '-300:4')
+    assert not part.get('why') and not part.get('tries') and not part.get('turns') and 'chats' in last_sleep(s)
+    s.configure(recovery=dict(BLOCK, chats=['100', '-300']))
+    for _ in range(2):
+        s.night()
+    assert len(s.asked) == 2 and 'of the guest 2' in s.asked[1]
+
+
+def test_the_exporter_touches_no_text_of_what_is_excluded(night, handled):
+    s = night
+    s.configure(not_harvested={'100:7': 'it moves'})
+    state = s.export()
+    assert state['parts'] == [] and handled == []
+    assert [(one['conversation'], one['messages'], one['why']) for one in state['left_out']] == [('100:7', 3, 'it moves')]
+
+
+def test_an_exclusion_on_return_from_the_owner_flag_sends_nothing(night, admissions, monkeypatch):
+    s, was = night, harvest_sueno.flag
+    lived_there(s)
+    s.export()
+
+    def flag(cfg, *args):
+        found = was(cfg, *args)
+        if args[:2] == ('owner', '100:1'):
+            s.configure(not_harvested={'100:1': 'it moves'})
+        return found
+    monkeypatch.setattr(harvest_sueno, 'flag', flag)
+    s.night()
+    s.sh('night')
+    assert admissions == [] and not of(s).get('why')
+    monkeypatch.setattr(harvest_sueno, 'flag', was)
+    s.configure(not_harvested={})
+    for _ in range(4):
+        for rid in s.night():
+            if not s.pending()[rid][1].get('recovered'):
+                s.nothing(rid)
+        if '100:1' in [r[1]['destination'] for r in s.pending().values() if r[1].get('recovered') and r[1].get('admitted_at')]:
+            break
+    assert any(r.get('recovered') and r.get('admitted_at') for _, r in s.pending().values())
+
+
+def test_an_exclusion_during_the_guard_of_a_reading_reaches_no_reader(night, monkeypatch):
+    s, was = night, harvest_sueno.guard
+    s.export()
+
+    def guard(cfg, effect):
+        found = was(cfg, effect)
+        if effect.startswith('reading'):
+            s.configure(not_harvested={'100:7': 'it moves'})
+        return found
+    monkeypatch.setattr(harvest_sueno, 'guard', guard)
+    s.night()
+    part = of(s, '100:7')
+    assert s.asked == [] and not any(part.get(key) for key in ('why', 'tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
+    monkeypatch.setattr(harvest_sueno, 'guard', was)
+    s.configure(not_harvested={})
+    s.night()
+    assert len(s.asked) == 1 and 'question 0' in s.asked[0]
