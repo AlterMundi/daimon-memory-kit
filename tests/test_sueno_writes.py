@@ -427,6 +427,62 @@ def test_a_refused_question_whose_session_ended_never_silences_the_night(alone, 
     assert len(s.rows()) == 1
 
 
+def test_a_topic_that_came_from_another_engine_keeps_what_it_was_asked(alone):
+    """The core calls its session `~seeded-<n>`. Its answered turns were taken as never asked about: it waited
+    since its first one, ahead of every other Topic, and was asked the same again by its next session."""
+    s = alone
+    clear_turns(s.tmp, 'corecodex')
+    lived(s.tmp, 'corecodex', 3, 2)
+    store = core_store(s.profile)
+    with closing(sqlite3.connect(store)) as con:
+        con.execute("UPDATE docs SET id=replace(id, '100:2~1', '100:2~seeded-7'), "
+                    "body=replace(body, '100:2~1', '100:2~seeded-7')")
+        con.commit()
+    rid = s.by_topic(s.night())['100:2']
+    put_docs(store, harvest_original(rid), *answering_turn(f'o-{rid[:12]}', TWO, session='100:2~seeded-7'))
+    s.night()
+    assert len(s.rows()) == 2
+
+    def topic():
+        state = harvest.load_cursors(harvest.state_paths(s.profile)[1])
+        sessions = harvest.read_sessions(s.profile)[0]
+        return harvest.standing(s.profile, state, sessions, s.at)['100:2'], sessions, state
+    now = topic()[0]
+    assert now['unasked'] == [] and now['since'] is None and 'edge' not in s.told()
+    renew(s, 2, old='seeded-7')
+    now, sessions, state = topic()
+    fresh = next(x for x in sessions if x['core_session'] == '100:2~2')
+    covered = json.loads(s.file(rid).read_text())['through_at']
+    assert harvest.first_since(fresh, state['sessions'], now['start']) == covered
+
+
+def test_what_an_ended_session_lived_is_asked_to_the_one_that_goes_on(alone):
+    """A Topic changed harness after its last question: the new session is told that there is more than it holds."""
+    s = alone
+    clear_turns(s.tmp, 'corecodex')
+    lived(s.tmp, 'corecodex', 3, 2)
+    rid = s.by_topic(s.night())['100:2']
+    s.says(rid, ONE_PRACTICE.format('before'))
+    s.night()
+    assert 'earlier session' not in json.dumps(harvest.load_cursors(harvest.state_paths(s.profile)[1]))
+    stamp = lambda hours: int((s.at + dt.timedelta(hours=hours)).timestamp() * 1000)  # noqa: E731
+    turn = lambda n, session, hours: ('turn', dict(  # noqa: E731
+        id=f't-e{n:010d}', session=session, conversation='100:2', originals=[],
+        state=dict(state='finished', at=stamp(hours), result=dict(result='completed', parts=[]))))
+    put_docs(core_store(s.profile), turn(800, '100:2~1', .1), turn(801, '100:2~1', .2))
+    renew(s, 2)
+    with closing(sqlite3.connect(core_store(s.profile))) as con:
+        con.execute("DELETE FROM docs WHERE kind='turn' AND json_extract(body, '$.session')='100:2~2'")
+        con.commit()
+    put_docs(core_store(s.profile), turn(900, '100:2~2', .3), turn(901, '100:2~2', .4))
+    until = dt.datetime.fromtimestamp(stamp(.2) / 1000, dt.timezone.utc).isoformat()
+    again = s.by_topic(s.night())['100:2']
+    record = harvest.pending_requests(s.profile)[again][1]
+    assert record['earlier'] == dict(count=2, until=until)
+    text = harvest.ingress_item(s.profile, again)['payload']['text']
+    assert f'2 turn(s) of that time, the last one of {until}, were lived in an earlier session' in text
+
+
 @pytest.mark.parametrize('where', ['standing', 'line'])
 def test_the_fault_of_one_topic_is_named_and_the_others_are_told(alone, monkeypatch, where):
     s = alone
