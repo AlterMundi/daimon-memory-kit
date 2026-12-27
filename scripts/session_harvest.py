@@ -1608,14 +1608,8 @@ def tell(profile, worker_profile):
         notices = open_notices(profile)
         if not worker_profile:
             return f'{len(notices)} open, told nowhere: sueno.json names no alerts_worker_profile'
-        from capture_inbox import Inbox
-        from provider_status import Alerts, tell_harvest
-        worker = json.loads(Path(absolute_path(worker_profile, 'config alerts_worker_profile')).read_text())
-        inbox = Path(absolute_path(worker['inbox'], 'worker profile inbox'))
-        if not inbox.is_file():
-            raise ValueError('the worker profile names no existing inbox')
-        binding = json.loads(Path(absolute_path(worker['binding'], 'worker profile binding')).read_text())
-        tell_harvest(Alerts(Inbox(inbox, binding)), str(Path(profile['state_dir']).resolve()), notices)
+        from provider_status import tell_worker
+        tell_worker(worker_profile, str(Path(profile['state_dir']).resolve()), notices)
         return f'{len(notices)} open'
     except Exception as error:  # noqa: BLE001 - said, and the work it speaks of goes on
         return f'{NOT_TOLD} ({type(error).__name__}: {error})'

@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- A store that the silence watcher cannot read for an hour is told through the alerts, by its configured name.
+  It held every sleep, or the one in progress, and nobody was told. It closes when the store can be read again.
+
 ## [3.25.0] — 2026-12-27
 
 - Recovery, off without its `recovery` block in `sueno.json`: what a being lived before its Topics were asked is
