@@ -530,7 +530,7 @@ def sleep(cfg, profile, harvest, run):
             free = budget - len(mine) - len(first) - len(planned['requests'])
             for chosen in first + [p for p in parts[len(first):] + give_way if p[1]['conversation'] not in carried][:free]:
                 rid, part = recovery(cfg).ask(cfg, profile, chosen, wake['id'], sueno_watch.now()), chosen[1]
-                log.append(rid is None and f"recovery: {part['title']} is not asked: it is not to be harvested any more" or
+                log.append(rid is None and f"recovery: {part['title']} is not asked: it may not be read any more" or
                            f"recovery: asked {part['title']}, part {part['n']} of {part['of']}, {rid[:8]}")
         if planned['deferred_by_quota']:
             run.not_asked = 'the account pool is below its minimum'

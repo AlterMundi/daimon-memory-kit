@@ -1287,3 +1287,68 @@ def test_the_lane_reads_no_part_that_was_excluded_while_it_ran(night):
     s.reader = lambda text: (s.configure(not_harvested={'100:7': 'it moves', '100:8': 'it moves'}), 'nothing new')[1]
     s.night()
     assert len(s.asked) == 1
+
+
+# 3: the mark that a part was read is only for the text that was made, whole.
+
+DAMAGE = dict(cut=lambda text: text[:len(text) // 2], no_end=lambda text: text[:text.rindex('\n(The text ends')],
+              changed=lambda text: text.replace('answer 1', 'answer 9'), empty=lambda text: '')
+
+
+@pytest.mark.parametrize('damage', DAMAGE)
+def test_a_text_that_is_not_whole_is_not_read_and_waits_to_be_made_again(night, monkeypatch, damage):
+    s, accepted, was = night, [], harvest.accept_read
+    monkeypatch.setattr(harvest, 'accept_read', lambda *args, **how: accepted.append(args[1]['id']) or was(*args, **how))
+    s.export()
+    [path] = s.files()
+    whole = path.read_text()
+    path.write_text(DAMAGE[damage](whole))
+    s.old.put("UPDATE turns SET private_handoff=1")  # and now the store does not give the same one
+    s.reader = lambda text: '<harvest>{"items":[]}</harvest>'
+    s.night()
+    assert accepted == [] and s.asked == [] and not of(s, '100:7').get('why') and not of(s, '100:7').get('tries')
+    assert 'part_text_unreadable' in last_sleep(s) and 'waits: its text is not whole' in last_sleep(s) and '0 of 1' in last_sleep(s)
+    s.old.put("UPDATE turns SET private_handoff=0")
+    s.night()
+    assert accepted == [of(s, '100:7')['id']] and whole in s.asked[0] and 'recovery ended' in last_sleep(s)
+
+
+def test_a_file_is_published_whole_or_not_at_all(night):
+    s = night
+    s.export()
+    [path] = s.files()
+    before = path.read_text()
+    with pytest.raises(UnicodeEncodeError):  # the writing stops in the middle
+        recovery.write_text(of(s, '100:7'), before + '\ud800')
+    assert path.read_text() == before
+    recovery.write_text(of(s, '100:7'), before + 'more')
+    assert path.read_text() == before + 'more' and s.files() == [path] and stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_topic_is_not_asked_about_a_file_that_is_not_whole(night, admissions, monkeypatch):
+    s, ask = night, recovery.ask
+    lived_there(s)
+    s.export()
+    path = Path(of(s)['file'])
+    whole = path.read_text()
+
+    def then_cut(*args):
+        rid = ask(*args)
+        path.write_text(whole[:90])
+        return rid
+    monkeypatch.setattr(recovery, 'ask', then_cut)
+    [rid] = [r for r in s.night() if s.pending()[r][1].get('recovered')]
+    assert admissions == [] and 'its text is not whole' in s.pending()[rid][1]['held']['reason']
+    cfg, profile, _ = harvest_sueno.load(s.cfg)
+    monkeypatch.setattr(recovery, 'remade', lambda *args: {})
+    assert recovery.askable(cfg, profile, set(), 'a-wake') == ([], [])
+    monkeypatch.undo()
+
+
+def test_a_text_with_other_line_ends_is_the_one_that_was_made(night):
+    s = night
+    s.old.message(7, 'one\r\ntwo\rthree', NOW - 6 * DAY)
+    s.export()
+    assert recovery.whole(of(s, '100:7'))
+    s.night()
+    assert len(s.asked) == 1 and 'recovery ended' in last_sleep(s)

@@ -42,7 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
 import session_harvest as harvest  # noqa: E402
 import sueno_watch  # noqa: E402
-from codex_coordinator import checkpoint  # noqa: E402
+from codex_coordinator import checkpoint, sync_directory  # noqa: E402
 
 SCHEMA = 'dmk.harvest-recovery/v1'
 PART_CHARS = 120_000
@@ -421,9 +421,36 @@ def code_of(text):
 
 
 def write_text(part, text):
-    fd = os.open(part['file'], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-        handle.write(text)
+    """The whole file or none: a cut leaves what there was, and at most a `.new` that nobody reads."""
+    path = Path(part['file'])
+    new = path.with_suffix('.new')
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as handle:
+        handle.write(text.encode())
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(new, path)
+    sync_directory(path.parent)
+
+
+def drop_text(part):
+    for path in (Path(part['file']), Path(part['file']).with_suffix('.new')):
+        path.unlink(missing_ok=True)
+
+
+def whole_text(part):
+    """The text of a part, only when it is the very one that was made, to its last line. ValueError or OSError if not."""
+    text, end = Path(part['file']).read_bytes().decode(), THE_END.format(part['code'])
+    if not text.endswith(end) or code_of(text[:-len(end)]) != part['code']:
+        raise ValueError('it is not the text that was made')
+    return text
+
+
+def whole(part):
+    try:
+        return bool(whole_text(part))
+    except (OSError, ValueError):
+        return False
 
 
 def remade(cfg, profile, state, parts):
@@ -527,7 +554,7 @@ def settle(profile, state):
         pending, bad, in_core = asked.get(part['id'], (None, 0, False))
         if part['id'] in answers:
             changed = part.pop('why', None) is not None or changed  # its answer came late, and it was usable
-            Path(part['file']).unlink(missing_ok=True)
+            drop_text(part)
             shutil.rmtree(folder(profile) / 'turns' / part['id'], ignore_errors=True)
         elif not part.get('why') and not pending and not in_core and bad - part.get('forgiven', 0) >= TRIES:
             part['why'], changed = f'its Topic answered {bad} times, and no answer was usable', True
@@ -538,7 +565,7 @@ def settle(profile, state):
 
 def prepare(cfg, profile):
     """The state to go on with, or None. What waits again after the end (somebody took it out of `not_harvested`) opens
-    the end again, and a text that was deleted is made again."""
+    the end again. A text that was deleted, or is not the one that was made, is made again, or its part goes on waiting."""
     state = load(profile)
     if state is None:
         return None
@@ -546,7 +573,7 @@ def prepare(cfg, profile):
     left = [p for p in settle(profile, state)[0] if p['conversation'] not in away]
     if left and state.pop('ended', None):
         save(profile, state)
-    missing = [p for p in left if not Path(p['file']).exists()]
+    missing = [p for p in left if not whole(p)]
     texts = remade(cfg, profile, state, missing)
     for part in missing:
         if part['id'] in texts:
@@ -568,7 +595,7 @@ def forget(cfg, profile, state):
     texts = remade(cfg, profile, state, over)
     for part in over:
         if part['id'] in texts:
-            Path(part['file']).unlink(missing_ok=True)
+            drop_text(part)
 
 
 def name_of(part):
@@ -629,7 +656,7 @@ def askable(cfg, profile, carried, wake):
     if state is None:
         return [], []
     away = not_harvested(cfg)
-    left = [p for p in settle(profile, state)[0] if p['conversation'] not in away and Path(p['file']).exists()]
+    left = [p for p in settle(profile, state)[0] if p['conversation'] not in away and whole(p)]
     cursors = harvest.load_cursors(harvest.state_paths(profile)[1])['sessions']
     busy = set(harvest.outstanding(cursors, [])[0]) | set(carried)
     named = {spec['conversation']: name for _, spec, name in harvest.named_entries(profile)}
@@ -649,7 +676,8 @@ def not_to_ask(cfg, part):
     """Why the question about a part may not go now, or None. Asked at each step that sends it: when it is planned, and
     at every admission, the first one and those of a later sleep."""
     why = not_harvested(cfg).get(part['conversation'])
-    return f'{part["conversation"]} is not to be harvested: {why}' if why is not None else None
+    return f'{part["conversation"]} is not to be harvested: {why}' if why is not None else \
+        None if whole(part) else 'its text is not whole, and it is made again first'
 
 
 def ask(cfg, profile, chosen, wake, now):
@@ -725,7 +753,7 @@ def native_turn(cfg, text, place):
 def read_one(cfg, profile, part, wake, turn, place):
     """One turn about one part. ValueError: its answer is not usable. Refused: there is none, or it could not be kept."""
     try:
-        question = harvest.file_question(profile['being'], part, text=Path(part['file']).read_text(encoding='utf-8'))
+        question = harvest.file_question(profile['being'], part, text=whole_text(part))
     except (OSError, ValueError) as error:
         raise Refused('part_text_unreadable', type(error).__name__) from None
     try:
@@ -845,6 +873,8 @@ def told(cfg, profile):
               {p['conversation']: p['title'] for p in left if p['reader'] == 'topic' and p['conversation'] in held}.items()]
     lines += [f"recovery: what {one['title']} lived in the core before its first question is not exported: {one['why']}. "
               'Export again when it can be read' for one in state.get('not_yet') or []]
+    lines += [f"recovery: {p['title']}, part {p['n']} of {p['of']} [{name_of(p)}] waits: its text is not whole, and "
+              'each sleep tries to make it again from the stores' for p in left if not whole(p)]
     if left:
         return lines, False
     lost, unknown = [p for p in state['parts'] if p.get('why')], sum(state.get('unknown_writers', {}).values())
@@ -904,7 +934,7 @@ def again(cfg, profile, what):
         state['wanted'] = sorted({*state.get('wanted', []), *found})
         save(profile, state)
         return export(cfg, profile, apply=True)[1]
-    missing = [p for p in parts if not Path(p['file']).exists()]
+    missing = [p for p in parts if not whole(p)]
     texts, asked = remade(cfg, profile, state, missing), requests_of(profile)
     if len(texts) < len(missing):
         raise ValueError('the stores do not give now the text that was deleted: nothing was put back')
