@@ -15,7 +15,8 @@ A later export adds what it did not have: what was written since, and a Topic th
 The night (`harvest_sueno.py`, with a `recovery` block in sueno.json) goes on from there:
 - a part of a Topic that the harvest asks is asked to that Topic: an ordinary request, in an ordinary place;
 - a part of any other conversation is read by the sleep, in a lane of its own: at most PARTS_PER_SLEEP model
-  turns, with DMK's own isolated native turn (`codex_memory_provider`: no tools, no session, no Topic).
+  turns, with an isolated native turn of a body of this same being, in the harness in which it lives today
+  (`reader_of`: no tools, no session, no Topic, and no option to choose another).
   Only an answer about a part counts against it. Whatever else goes wrong (the account, the provider, the
   time, the reader's setup) ends the lane for that night: the part keeps its count and goes to the end of the
   line, the report says why, and a lane that stopped in two sleeps running, for whatever reasons, raises one alert.
@@ -60,7 +61,6 @@ MIN_MESSAGES = 3          # a conversation with fewer is left out, with why
 LANE_SECONDS = 600        # no part is begun later than this: the sleep's unit has an end
 TURN_SECONDS = 300
 OUTPUT_TOKENS = 24_000
-READER = 'codex'          # the harness of DMK's isolated native turn: the body that reads and writes
 COPY = dt.timedelta(minutes=1)
 PERSON_SURFACE = 'daimonapp-web'  # a message with no Telegram update that is known to be the person's
 # What says something about this part. Any other failure is of the account, the provider or the setup.
@@ -68,6 +68,7 @@ OF_THE_PART = {'contextWindowExceeded', 'request_frame_limit', 'response_frame_l
                'response_frame_count_limit', 'unexpected_turn_item', 'unexpected_approval_or_tool_request',
                'invalid_final_message'}
 ONCE_ANSWERED = {'model_or_usage_ceiling', 'terminal_failure', 'missing_completion_evidence'}  # with the usage of an answer
+SYSTEM = 'You read one text for the memory of the being that lived it, and answer its question. '
 THE_END = '\n(The text ends here. Its code: {})\n'
 
 
@@ -729,10 +730,60 @@ def ask(profile, chosen, wake, now):
 
 # ---- the parts that the sleep reads -------------------------------------
 
-def native_turn(cfg, text, place, send):
-    """One model turn over `text`, with DMK's own isolated native turn (the capture worker's reader: its profile names the
-    program, the catalog and the credential). `send` does the one call that lets it go to the provider. Returns the
-    answer's text."""
+def lives_in(spec):
+    """(the harness in which a conversation lives now, that harness's adapter): of its open session, or else of its entry."""
+    entry = harvest.checked_entry(json.loads(harvest.entry_file(spec).read_text()))
+    began = (entry.get('conversation') or {}).get('harness')
+    with closing(harvest.open_core_readonly(Path(entry['dir']) / 'core.sqlite')) as con:
+        row = con.execute("SELECT json_extract(body, '$.harness') FROM docs WHERE kind='session' AND json_extract(body, "
+                          "'$.conversation')=? AND json_extract(body, '$.state.state')='open' ORDER BY id DESC LIMIT 1",
+                          (spec['conversation'],)).fetchone()
+    harness = row[0] if row and row[0] else began
+    return harness, (entry.get('adapters') or {}).get(harness) or (entry.get('adapter') if harness == began else None)
+
+
+def reader_of(profile):
+    """Who reads for this being: {harness, adapter}. It is a body of its own, in the harness in which most of its
+    conversations live today (of two with the same number, the one that the profile names first), with the first of them
+    as its configuration. Nothing chooses another one, and nothing takes its place."""
+    able, bodies = harvest.eligibility(profile), {}
+    for _, spec, name in harvest.named_entries(profile):
+        if able[name] is None:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):  # the others say it
+                harness, adapter = lives_in(spec)
+                bodies.setdefault(harness, []).append(adapter)
+    if not bodies:
+        raise Refused('no_reader', 'no conversation of the profile says in which harness this being lives')
+    harness = max(bodies, key=lambda name: len(bodies[name]))  # the first one of the most
+    if harness not in TURNS:
+        raise Refused('no_reader', f'it lives in {harness}, and there is no isolated turn for it')
+    return dict(harness=harness, adapter=bodies[harness][0])
+
+
+def native_turn(cfg, text, place, send, reader):
+    """One model turn over `text`, isolated, of the body that `reader` says. `send` does the one call that lets it go to
+    the provider. Returns the answer's text."""
+    return TURNS[reader['harness']](cfg, text, place, send, reader)
+
+
+def claude_turn(cfg, text, place, send, reader):
+    """With Claude Code: its program, its model and its account's way are those of the being's own Claude adapter."""
+    import claude_memory_provider
+    try:
+        return claude_memory_provider.dispatch(reader['adapter'], SYSTEM + 'Your reply is your whole answer, with its block.', text,
+                                               place, output_tokens=OUTPUT_TOKENS, timeout=TURN_SECONDS, send=send)
+    except NotPermitted:  # nothing went
+        raise
+    except claude_memory_provider.ClaudeTurnFailure as failed:
+        if failed.of_the_text:
+            raise ValueError(f'the turn failed ({failed.code})') from None
+        raise Refused(failed.code) from None
+    except Exception as error:  # noqa: BLE001 - the program, the model or the account's way did not serve
+        raise Refused('reader_setup', f"the reader's program, model or account did not serve ({type(error).__name__})") from None
+
+
+def codex_turn(cfg, text, place, send, reader):
+    """With native Codex, as the capture worker's reader: its profile names the program, the catalog and the credential."""
     import bounded_native_turn
     import codex_memory_provider
     from capturectl import digest
@@ -749,8 +800,7 @@ def native_turn(cfg, text, place, send):
                    phase='capture', model='gpt-6.2-sol', reasoning_effort='low', output_token_limit=OUTPUT_TOKENS,
                    fresh_context=True, tools_allowed=False, native_memory_allowed=False,
                    response_schema=dict(type='object', required=['answer'], properties=dict(answer=dict(type='string'))),
-                   messages=[dict(role='system', content='You read one text for the memory of the being that lived it, and '
-                                                         'answer its question. "answer" is your whole answer, with its block.'),
+                   messages=[dict(role='system', content=SYSTEM + '"answer" is your whole answer, with its block.'),
                              dict(role='user', content=text)])
     place.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = place / f'{digest(request)}.json'
@@ -780,9 +830,13 @@ def native_turn(cfg, text, place, send):
     return json.loads(json.loads(Path(receipt).read_text())['content'])['answer']
 
 
+TURNS = dict(codex=codex_turn, claude=claude_turn)  # by harness: the isolated turn that DMK has for each
+
+
 def read_one(cfg, profile, part, wake, turn, place):
     """One turn about one part. ValueError: its answer is not usable. Refused: there is none, or it could not be kept.
     NotPermitted: it may not be read now."""
+    reader = reader_of(profile)
     try:
         question = harvest.file_question(profile['being'], part, text=whole_text(cfg, part))
     except NotPermitted:
@@ -790,7 +844,7 @@ def read_one(cfg, profile, part, wake, turn, place):
     except (OSError, ValueError) as error:
         raise Refused('part_text_unreadable', type(error).__name__) from None
     try:
-        answer = turn(cfg, question, place, lambda do: through(cfg, profile, 'give text to a reader', part, do))
+        answer = turn(cfg, question, place, lambda do: through(cfg, profile, 'give text to a reader', part, do), reader)
         harvest.parse_answer(answer)
     except (Refused, ValueError):
         raise
@@ -799,7 +853,7 @@ def read_one(cfg, profile, part, wake, turn, place):
     try:  # The answer is the mark: from here on this part is not read again.
         if not work(cfg, [part]):  # nothing is taken in about it: when it is not excluded any more, it is read again
             raise NotPermitted('it was excluded while it was read, and what its reader answered is not kept', used=True)
-        harvest.accept_read(profile, part, answer, harness=READER, now=sueno_watch.now(),
+        harvest.accept_read(profile, part, answer, harness=reader['harness'], now=sueno_watch.now(),
                             answered_by=dict(sleep=wake, turn=f'recovery:{wake}'))
     except NotPermitted:
         raise

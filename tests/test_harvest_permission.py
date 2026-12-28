@@ -212,13 +212,15 @@ def test_no_kind_of_write_is_done_before_it_is_permitted(tmp_path, effect):
 
 # What is an effect, by where it is and how it is called. In each function, nothing else calls it.
 EFFECTS = {('bounded_native_turn', 'run_turn'): ("wire.send(reply)", 'send'),
+           ('claude_memory_provider', 'ask'): ('run(command, **how)', 'send'),
            ('harvest_sueno', 'flag'): ('subprocess.run(command, **how)', 'send'),
            ('session_harvest', 'ask_writer'): ('runner(command, **how)', 'write'),
            ('session_harvest', 'perform'): ('put_text(target, mode, text)', 'write')}
 # How the permission gets there: each function gives `do` on, and does nothing else with it.
 WAYS = {('harvest_recovery', 'read_one'): 'through', ('harvest_sueno', 'admit'): 'permitted', ('harvest_sueno', 'write'): 'permitted',
         ('harvest_sueno', 'permitted'): 'through', ('session_harvest', 'permit'): 'through', ('session_harvest', 'route_answers'): 'permit'}
-MODULES = ('harvest_recovery', 'harvest_sueno', 'session_harvest', 'harvest_permission', 'codex_memory_provider', 'bounded_native_turn')
+MODULES = ('harvest_recovery', 'harvest_sueno', 'session_harvest', 'harvest_permission', 'codex_memory_provider', 'bounded_native_turn',
+           'claude_memory_provider')
 GATES = {'through', 'permitted', 'permit', 'send', 'write'}
 
 

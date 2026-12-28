@@ -24,7 +24,8 @@ from tests.test_sueno import HUMAN, human_turn, nights  # noqa: F401 - fixture
 from tests.test_sueno_writes import DAY, alone, last_sleep  # noqa: F401 - fixture
 
 SINCE = NOW - 20 * DAY
-TURN, GATHER = recovery.native_turn, recovery.gather  # the real ones
+TURN, GATHER, READER = recovery.native_turn, recovery.gather, recovery.reader_of  # the real ones
+CODEX = dict(harness='codex', adapter=None)
 BLOCK = dict(since=SINCE.isoformat(), person='Nic', chats=['100'])
 LESSON = ONE_PRACTICE.format('{}')
 SAID = ('<harvest>{"items":[{"kind":"lesson","text":"Ada taught us to wait","destination":"dmk","why_durable":"w",'
@@ -107,12 +108,13 @@ def night(alone, old, monkeypatch):  # noqa: F811
     monkeypatch.setattr(recovery, 'gather', lambda cfg, *args, **how: GATHER(dict(cfg, gateway_db=str(old.path)), *args, **how))
     s.reader = lambda text: LESSON.replace('{}', f'lesson{len(s.asked)}')
 
-    def turn(cfg, text, place, send=lambda do: do()):
+    def turn(cfg, text, place, send, reader):
         def give():
             s.asked.append(text)
             return s.reader(text)
         return send(give)  # as the adapter does
     monkeypatch.setattr(recovery, 'native_turn', turn)
+    monkeypatch.setattr(recovery, 'reader_of', lambda profile: dict(CODEX))  # which one it is has its own tests
 
     s.export = lambda: recovery.export(harvest_sueno.load(s.cfg)[0], harvest.load_profile(str(s.profile_path)), apply=True)[0]
     s.by_id = lambda asked: {rid: record for rid, record in s.pending().items() if rid in asked}
@@ -612,7 +614,7 @@ def native(night, monkeypatch):
     monkeypatch.setattr(bounded_native_turn, 'Stdio', Wire)
     monkeypatch.setattr(bounded_native_turn, 'run_turn', run)
     s.place = s.tmp / 'place'
-    s.turn = lambda text='a text': recovery.native_turn(harvest_sueno.load(s.cfg)[0], text, s.place, lambda do: do())
+    s.turn = lambda text='a text': recovery.native_turn(harvest_sueno.load(s.cfg)[0], text, s.place, lambda do: do(), dict(CODEX))
     s.failure = lambda code, **evidence: bounded_native_turn.BoundedTurnFailure(code, 'x', evidence.get('native'))
     return s
 

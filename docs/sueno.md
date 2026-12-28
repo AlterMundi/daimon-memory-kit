@@ -346,9 +346,19 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    of the file's last line. After two answers that are not usable the part is left out; a question that was
    refused, or that nobody answered, counts nothing.
 3. **The sleep reads the others**, at most three parts each night, after its questions are
-   on their way. It uses the isolated native turn that DMK already has for the capture worker
-   (`codex_memory_provider`), with the program, catalog and credential of `review` in
-   `alerts_worker_profile`: no tools, no kept session, no Topic, no goal. STOP and the person's
+   on their way. **Who reads is a body of this same being, in the harness in which it lives today**: the one of most of
+   the conversations that the harvest profile names, by their open session (of two with the same number, the first that the
+   profile names). There is no option to choose another, and nobody takes its place: with no isolated turn for that harness
+   (DMK has Codex and Claude) the lane stops and says `no_reader`. Each memory says who lived it and who read it.
+   The turn has no tools, no kept session, no Topic and no goal, and its configuration is the being's own:
+   - **Codex** (`codex_memory_provider`): the program, catalog and credential of `review` in `alerts_worker_profile`.
+   - **Claude** (`claude_memory_provider`): what its Claude adapter has in the first of those entries: `claude`, `model` (with
+     `model-registry` for a family), `effort`, and the way to its account. That is either `account-pool` with
+     `account-pool-broker`, or a proxy on the same machine in `--env`: `ANTHROPIC_BASE_URL` (`http://localhost`, or a port
+     of it), with `ANTHROPIC_UNIX_SOCKET` if it listens there. A key, another token and other providers are never
+     given to it. It takes one seat, once: a limit is not tried again, nor on another seat.
+
+   STOP and the person's
    return are checked before each part. Only an answer about a part counts against it, and two that are
    not usable leave it out. Anything else (a limit of the account, the provider, the time, the catalog, the
    login, a sleep that was cut) ends the lane for that night: the part keeps its text and its count and goes
