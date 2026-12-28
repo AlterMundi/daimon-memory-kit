@@ -44,7 +44,7 @@ def native_category(native_error):
 
 
 def limits_reading(params):
-    """What one `account/rateLimits/updated` says of paying by use, and nothing else of the account. None: it does not say it."""
+    """A summary of one `account/rateLimits/updated`: what it says of paying by use, and nothing else of the account. None: it does not say it."""
     said = params.get("rateLimits")
     said = said if isinstance(said, dict) else {}
     credits, *windows = (value if isinstance(value, dict) else {} for value in map(said.get, ("credits", "primary", "secondary")))
@@ -313,6 +313,7 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
             if turn_id != completed_turn or observed_turn != turn_id or not (attempt and usage and final):
                 raise BoundedTurnFailure("missing_completion_evidence", "bounded native completion lacks a matched reservation, usage or message")
             json.loads(final)
+            retain("native_response_content", final)  # before its program is waited for: a cut there loses no answer
             return final, usage
     raise BoundedTurnFailure("response_frame_count_limit", "too many native frames")
 

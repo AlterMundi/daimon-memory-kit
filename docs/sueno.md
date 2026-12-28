@@ -346,21 +346,20 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
 3. **The others are read by hand, one at a time.** No sleep asks a model for them: its report says how many parts are left,
    and nothing else. `harvest_recovery.py read --config <sueno.json> [<part>]` gives one part to a reader, in one turn, and ends;
    without a name it is the next one that can be read. Nothing asks for another part by itself: whoever ran it looks at what it said, and decides.
-   - **What it says**: which part it was; whether the answer is saved, and was read again; the file of the turn, which is the raw output of
-     its program; how the program ended; and each thing that its provider said of use, word for word, as `within the plan`,
-     `paid by use` or `it does not say`. It never concludes that nothing was charged. It exits with 0 when the answer is
-     saved, 1 when there was a turn and it is not, and 2 when nothing was asked.
-   - **What those words are worth**: a program can end with an error without having written its last line, so read them beside how it
-     ended. A `rate_limit_info` that is null is not `within the plan`: it does not say. Codex always is `it does not say`, because
-     past its plan it goes on with the credits of the account and does not tell. Its readings are given whole, each with when it
-     came (`before its attempt`, `during its answer`, `after its usage`): one from before an answer says nothing of what that
-     answer used.
+   - **What it says**: which part it was; whether the answer is saved, and was read again; the file of the turn;
+     how the program ended; and what its provider said of use, as it said it, with no conclusion. It exits with 0 when the answer
+     is saved, 1 when there was a turn and it is not, or nobody knows, and 2 only when nothing was asked.
+   - **What to look at**: a program can end with an error without having written its last line, so read the use beside how it
+     ended. A `rate_limit_info` that is null does not mean that it was within the plan. Codex goes on with the credits of the account past
+     its plan, and does not tell. Of each of its readings a summary is kept, and not all of it: whether there are credits
+     (`has_credits`, `unlimited`), the highest `used_percent` of its windows, `limit_reached`, and when it came (`at`, and `came`: `before its
+     attempt`, `during its answer`, `after its usage`). One from before an answer says nothing of what that answer used.
    - **A part with an earlier turn and no saved answer is not asked again** until somebody says so. `read` tells what is known of that turn.
      `read <part> --save` saves what it left, with no model, and `read <part> --ask-again` asks again, which is another turn.
      While the reader of an earlier turn is still working, both are refused.
-   - The file of a turn is never deleted by `read`. `harvest_recovery.py clean --config <sueno.json>` deletes those of
-     the parts whose answer is saved.
-   - One `read` or `clean` at a time, and none while a sleep runs: the second is refused.
+   - When the earlier turns of a part cannot be listed, that is said, and nothing is asked.
+   - Nothing deletes the files of the turns: whoever runs the readings removes `<state_dir>/recovery/turns` when all is saved.
+   - One `read` at a time, and none while a sleep runs: the second is refused.
 
    **Who reads is a body of this same being, in the harness in which it lives today**: the one of most of
    the conversations that the harvest profile names, by their open session (of two with the same number, the first that the

@@ -179,8 +179,9 @@ def command(request, catalog, empty_cwd, logs, binary='codex'):
 
 def said(root):
     """What the one bounded turn of `root` left, as `claude_memory_provider.said`. Past its plan, native Codex goes on with the credits
-    of its account when it has them, and does not say that it did: each reading says what there was, and when it came."""
-    [path] = [*(Path(root) / "dispatches").glob("*.json")] or [None]
+    of its account when it has them, and does not say that it did: each reading is a summary of what there was, and when it came."""
+    folder = Path(root) / "dispatches"
+    [path] = [folder / name for name in (os.listdir(folder) if folder.is_dir() else []) if name.endswith(".json")] or [None]
     receipt = json.loads(path.read_text()) if path else {}
     text, state = None, receipt.get("state")
     with contextlib.suppress(ValueError, KeyError, TypeError):
@@ -190,7 +191,7 @@ def said(root):
     ended = dict(completed="its turn was completed, and then it was stopped", failed=f"its turn failed ({why})").get(
         state, "nobody knows how it ended: who asked it was cut")
     return dict(text=text if isinstance(text, str) else None, why=why, ended=ended, working=False, file=path or Path(root),
-                use=[(reading, "it does not say") for reading in receipt.get("provider_limits", [])])
+                use=receipt.get("provider_limits", []))
 
 
 def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex',
@@ -316,6 +317,8 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
 
             def retain(key, evidence):
                 receipt[key] = evidence
+                if key == "native_response_content":
+                    receipt["content"] = native_response_schema.decode(evidence, original_schema, wrapped)
                 checkpoint(receipt_path, receipt)
 
             content, usage = bounded_native_turn.execute(

@@ -2,8 +2,8 @@
 
 - No sleep calls a model for the recovery any more. The parts that no Topic answers for are read by hand, one at a time:
   `harvest_recovery.py read` asks about one part, in one turn, says whether its answer is saved, how the program ended and what its provider
-  said of use, word for word, and ends. A part with an earlier turn is not asked again without `--ask-again`; `--save` saves
-  what that turn left, with no model, and `clean` deletes the files of the parts that were read. The report of a night
+  said of use, and ends. A part with an earlier turn is not asked again without `--ask-again`; `--save` saves
+  what that turn left, with no model, and nothing deletes the files of the turns. The report of a night
   says how many parts are left, and the `recovery` alert is gone. A Topic that is asked today still answers for its own.
 - The reader is a body of the same being, in the harness in which it lives today, and no longer always Codex: the one
   of most of the conversations that the harvest profile names. Codex reads as before. Claude reads with the program, model and account of

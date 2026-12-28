@@ -13,9 +13,11 @@ from pathlib import Path
 
 import pytest
 
+import bounded_native_turn
 import claude_memory_provider as claude
 import harvest_permission as permission
 import harvest_recovery as recovery
+import harvest_sueno
 from tests.test_harvest_recovery import (  # noqa: F401 - fixtures
     LESSON, READER, alone, limits, native, night, nights, of, old, profile)
 from tests.test_session_harvest import core_profile, core_store, put_docs  # noqa: F401 - fixture
@@ -427,19 +429,15 @@ def test_one_order_is_one_turn_and_it_says_what_there_is_to_look_at(body, capsys
     [place] = turns(s)
     assert title == f"Asleep, part 1 of 1 [{of(s, '100:7')['id'][:8]}]" and answer == 'answer: saved, and read again: 1 item(s)'
     assert file == f'file of the turn: {place}/events.jsonl' and Path(file.partition(': ')[2]).is_file()
-    assert program == 'program: it ended with exit code 0' and use == f'use: within the plan: {json.dumps(PLAN)}'
+    assert program == 'program: it ended with exit code 0' and use == f'use: {json.dumps(PLAN)}'
 
 
-@pytest.mark.parametrize('readings,said', [
-    ([PLAN, dict(PLAN, isUsingOverage=True)], ['within the plan', 'paid by use']), ([PLAN, None], ['within the plan', 'it does not say']),
-    ([{}], ['it does not say']), ([dict(isUsingOverage=False)], ['it does not say']), ([dict(rateLimitType='overage')], ['paid by use'])])
-def test_each_reading_of_use_is_said_as_it_came_and_an_empty_one_is_not_the_plan(body, capsys, readings, said):
-    reply = answered('nothing new')
+def test_each_reading_of_use_is_said_as_it_came_and_nothing_is_concluded(body, capsys):
+    reply, readings = answered('nothing new'), [PLAN, dict(PLAN, isUsingOverage=True), None, {}, dict(isUsingOverage=False, rateLimitType='unknown')]
     reply[2:3] = [dict(type='rate_limit_event', rate_limit_info=one) for one in readings]
     s = asleep(body, reply)
     assert s.read() == 0
-    assert [line for line in capsys.readouterr().out.splitlines() if line.startswith('use')] == [
-        f'use: {word}: {json.dumps(one)}' for word, one in zip(said, readings)]
+    assert [line for line in capsys.readouterr().out.splitlines() if line.startswith('use')] == [f'use: {json.dumps(one)}' for one in readings]
 
 
 def test_with_no_reading_of_use_it_says_so(body, capsys):
@@ -467,7 +465,7 @@ except OSError:
 ''')
     assert s.read() == 0
     out = capsys.readouterr().out
-    assert 'program: it ended with exit code 1' in out and 'answer: saved' in out and 'paid by use' not in out and len(s.calls()) == 1
+    assert 'program: it ended with exit code 1' in out and 'answer: saved' in out and 'use: ' in out and json.dumps(dict(PLAN, isUsingOverage=True)) not in out and len(s.calls()) == 1
 
 
 def test_a_line_that_nobody_can_read_is_told(body, capsys):
@@ -514,29 +512,26 @@ def test_what_was_cut_is_an_earlier_turn_and_what_it_left_can_be_saved(body, die
     assert s.read(name) == 2 and s.read(name, '--save') == (0 if dies == 'after' else 1) and len(s.calls()) == (dies == 'after')
 
 
-def test_while_its_reader_works_nothing_is_asked_saved_or_deleted(body, capsys):
+def test_while_its_reader_works_nothing_is_asked_or_saved(body, capsys):
     s = asleep(body, answered(LESSON))
     name = of(s, '100:7')['id'][:8]
     assert s.read(name) == 0
     [saved], [place] = answers(s), turns(s)
-    whole = saved.read_text()
     saved.unlink()
     with open(place / claude.EVENTS, 'rb') as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         assert s.read(name) == s.read(name, '--save') == s.read(name, '--ask-again') == 2 and 'still working' in capsys.readouterr().err
-        saved.write_text(whole)
-        assert recovery.main(['clean', '--config', s.cfg]) == 0 and turns(s) == [place]
     assert len(s.calls()) == 1
 
 
 def test_of_two_at_once_the_second_is_refused(body, capsys):
     s = asleep(body, answered('nothing new'))
     with recovery.alone(s.profile):
-        assert s.read() == recovery.main(['clean', '--config', s.cfg]) == 2 and 'another `read` or `clean` is at work' in capsys.readouterr().err
+        assert s.read() == 2 and 'another `read` is at work' in capsys.readouterr().err
     assert s.calls() == [] and s.read() == 0
 
 
-def test_only_clean_deletes_what_a_turn_left_and_only_of_what_is_saved(body, capsys):
+def test_nothing_deletes_what_a_turn_left(body):
     s = asleep(body, answered(LESSON))
     assert s.read() == 0
     s.replies([])
@@ -544,9 +539,45 @@ def test_only_clean_deletes_what_a_turn_left_and_only_of_what_is_saved(body, cap
     s.night()
     s.night()
     assert len(turns(s)) == 2 and all((place / claude.EVENTS).exists() for place in turns(s))
-    assert recovery.main(['clean', '--config', s.cfg]) == 0 and '1 part(s)' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('way', ['pool', 'proxy'])
+def test_turns_that_cannot_be_listed_are_not_none_and_nothing_of_them_is_lost(body, monkeypatch, capsys, way):
+    s = asleep(body, answered(LESSON), way)
+    accept, name = recovery.harvest.accept_read, of(s, '100:7')['id'][:8]
+    monkeypatch.setattr(recovery.harvest, 'accept_read', lambda *a, **k: (_ for _ in ()).throw(OSError(28, 'no space')))
+    assert s.read(name) == 1
+    monkeypatch.setattr(recovery.harvest, 'accept_read', accept)
     [place] = turns(s)
-    assert place.parent.name not in [path.stem for path in answers(s)]
+    place.parent.chmod(0o300)  # it can be reached and deleted by its name, and not listed
+    try:
+        for args in ((), ('--save',), ('--ask-again',)):
+            assert s.read(name, *args) == 2 and 'nobody knows which turns' in capsys.readouterr().err
+        assert recovery.main(['status', '--config', s.cfg]) == 0 and 'nobody knows which turns' in capsys.readouterr().out
+        with pytest.raises(ValueError, match='nobody knows which turns'):
+            recovery.askable(harvest_sueno.load(s.cfg)[0], s.profile, set(), 'a-wake')
+        with monkeypatch.context() as m:  # and what a call did not make, it does not delete
+            m.setattr(recovery, 'turns_of', lambda *args: [])
+            assert s.read(name) == 2
+    finally:
+        place.parent.chmod(0o700)
+    assert len(s.calls()) == 1 and s.read(name, '--save') == 0 and len(s.calls()) == 1 and len(answers(s)) == 1
+
+
+def test_what_fails_after_it_was_asked_is_not_told_as_nothing_asked(body, monkeypatch, capsys):
+    s = asleep(body, answered(LESSON))
+    real, name = Path.read_bytes, of(s, '100:7')['id'][:8]
+
+    def broken(path):
+        if path.name == claude.EVENTS:
+            raise OSError(5, 'Input/output error')
+        return real(path)
+    with monkeypatch.context() as m:
+        m.setattr(Path, 'read_bytes', broken)
+        assert s.read(name) == 1
+    [place], out = turns(s), capsys.readouterr().out
+    assert 'nobody knows how it went' in out and f'file of the turn: {place}/events.jsonl' in out and len(s.calls()) == 1
+    assert s.read(name, '--save') == 0 and len(s.calls()) == 1
 
 
 def test_a_saved_answer_that_cannot_be_read_stops_every_question(body, capsys):
@@ -582,7 +613,7 @@ def test_codex_says_each_reading_of_its_credits_and_when_it_came(native, monkeyp
     s.reply, s.limits = LESSON, [limits(), limits((True, False), 40, secondary=dict(usedPercent=100), rateLimitReachedType='x')]
     assert s.read() == 0 and len(s.wire) == 1
     out = capsys.readouterr().out.splitlines()
-    readings = [json.loads(line.partition('it does not say: ')[2]) for line in out if line.startswith('use: it does not say: ')]
+    readings = [json.loads(line.partition(': ')[2]) for line in out if line.startswith('use: ')]
     assert [{k: v for k, v in one.items() if k != 'at'} for one in readings] == [
         dict(has_credits=False, unlimited=False, used_percent=3, limit_reached=False, came='after its usage'),
         dict(has_credits=True, unlimited=False, used_percent=100, limit_reached=True, came='after its usage')]
@@ -596,3 +627,35 @@ def test_a_codex_turn_that_failed_says_why_and_is_not_asked_again_without_a_word
     s.reply = lambda request: s.failure('terminal_failure', native=dict(codexErrorInfo='usageLimitExceeded'))
     assert s.read() == 1 and 'its turn failed (usageLimitExceeded)' in capsys.readouterr().out
     assert s.read() == 2 and len(s.wire) == 1
+
+
+@pytest.mark.parametrize('dies', ['before its program is closed', 'while it is closed'])
+def test_an_answer_of_codex_is_kept_before_its_program_is_waited_for(native, monkeypatch, dies):  # noqa: F811
+    s, run_turn = native, bounded_native_turn.run_turn
+    s.export()
+    s.reply, name = LESSON, of(s, '100:7')['id'][:8]
+
+    def then(*args, **how):
+        content, _ = run_turn(*args, **how)
+        assert json.loads(content)['answer'] == LESSON
+        if dies == 'while it is closed':
+            raise TimeoutError
+        os.kill(os.getpid(), signal.SIGKILL)
+    child = os.fork()
+    if not child:
+        bounded_native_turn.run_turn = then
+        s.read(name)
+        os._exit(0)
+    os.waitpid(child, 0)
+    if dies.startswith('before'):
+        assert s.read(name) == 2 and answers(s) == []
+        assert s.read(name, '--save') == 0
+    assert s.wire == [] and len(answers(s)) == 1
+
+
+def test_an_answer_of_codex_that_is_not_valid_is_not_kept_as_one(native, capsys):  # noqa: F811
+    s = native
+    s.export()
+    s.reply = 7
+    assert s.read() == 1 and 'NOT saved: no answer that can be used' in capsys.readouterr().out
+    assert s.read(of(s, '100:7')['id'][:8], '--save') == 1 and answers(s) == [] and len(s.wire) == 1

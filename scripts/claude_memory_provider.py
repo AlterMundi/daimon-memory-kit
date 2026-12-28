@@ -114,16 +114,6 @@ def ask(command, how, send, run=subprocess.run):
     return send(lambda: run(command, **how))
 
 
-def use_in(reading):
-    """What a reading of use says, in words: only what Claude Code says itself. An empty one says nothing."""
-    if not isinstance(reading, dict):
-        return 'it does not say'
-    if reading.get('isUsingOverage') is True or reading.get('overageInUse') is True or reading.get('rateLimitType') == 'overage':
-        return 'paid by use'
-    # Without a limit of the plan it is only what Claude Code supposes when its provider said nothing.
-    return 'within the plan' if reading.get('isUsingOverage') is False and isinstance(reading.get('rateLimitType'), str) else 'it does not say'
-
-
 def still_working(place):
     """Whether the program that was asked in a place has not ended, whoever asked it: it has its file until then (`dispatch`)."""
     try:
@@ -137,8 +127,8 @@ def still_working(place):
 
 
 def said(place):
-    """What the turn of `place` left: `text`, its whole answer, or None and then `why`; `use`: [(each reading, what it says in
-    words)]; `ended`: how its program did; `working`: whether it still runs; `file`: where all of it is, as it came."""
+    """What the turn of `place` left: `text`, its whole answer, or None and then `why`; `use`: each reading, as
+    it came; `ended`: how its program did; `working`: whether it still runs; `file`: where all of it is, as it came."""
     path, events, unread = Path(place) / EVENTS, [], 0
     working = still_working(place)
     for line in path.read_bytes().splitlines() if path.exists() else []:
@@ -153,8 +143,7 @@ def said(place):
         'nobody knows how it ended: who asked it was cut'
     return dict(text=text, why=why, file=path, working=working,
                 ended=ended + (f'; {unread} line(s) of its file cannot be read, and what they said is not known' if unread else ''),
-                use=[(reading, use_in(reading)) for reading in (
-                    event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event')])
+                use=[event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event'])
 
 
 def answer_in(events):
