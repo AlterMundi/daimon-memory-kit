@@ -216,6 +216,13 @@ def words(found):
     return f"{PAID[found['paid']]}; {ANSWER[found['answer']]}" + (f" ({found['why']})" if found['why'] else '')
 
 
+def label(found):
+    """Why it is still in progress, in one fixed word: the reader's own label when it has one."""
+    if found['answer'] == 'missing':
+        return found['why'] if found['why'].isidentifier() else 'answer_not_usable'
+    return dict(saved='paid_use' if found['paid'] else 'paid_use_not_known', whole='answer_not_saved', unknown='not_readable')[found['answer']]
+
+
 def way_out(found):
     """What ends it."""
     if found['answer'] == 'whole' and found['paid'] is False:
@@ -782,9 +789,8 @@ def notice(profile):
     about = dict(state='recovery', request=str(uuid.uuid5(harvest.NAMESPACE, f"recovery:{profile['being']}")))
     found = in_progress(profile)
     if found:
-        return dict(about, off=True, paid=found['paid'], answer=found['answer'], since=found['at'], count=1, reasons=[
-            {True: 'paid_use', False: 'answer_not_saved', None: 'not_known'}[found['paid']]], parts=[
-            found['record']['part'][:8]] if found['record'] else [])
+        return dict(about, off=True, paid=found['paid'], answer=found['answer'], since=found['at'], count=1, reasons=[label(found)],
+                    parts=[found['record']['part'][:8]] if found['record'] else [])
     path = folder(profile) / 'recovery.json'
     if not path.exists():
         return None
@@ -1251,7 +1257,7 @@ def off_now(profile):
     """For `status`: what switched the lane off, or None."""
     found = in_progress(profile)
     return found and dict(since=found['at'], part=found['record'] and found['record']['part'][:8], paid_by_use=found['paid'],
-                          answer=found['answer'], why=found['why'])
+                          answer=found['answer'], reason=label(found), why=found['why'])
 
 
 def main(argv=None):

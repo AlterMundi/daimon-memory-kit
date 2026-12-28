@@ -168,8 +168,8 @@ def harvest_notice(harvest):
         paid, answer = harvest.get('paid'), RECOVERY_ANSWERS.get(harvest.get('answer'))
         if paid not in RECOVERY_PAID or answer is None:
             return None
-        return (f'The recovery of what was lived before is switched off since {since}: {RECOVERY_PAID[paid]}. No sleep '
-                'reads a part until somebody switches it on.',
+        return (f'The recovery of what was lived before is switched off since {since} ({reasons_said(harvest["reasons"])}): '
+                f'{RECOVERY_PAID[paid]}. No sleep reads a part until somebody switches it on.',
                 f'{answer} The harvest of each night goes on. ' + (
                     'Each sleep tries to save it, and asks nobody again. If it goes on: ' if paid is False and harvest['answer'] == 'whole' else
                     'Take that account out of its pool and then: ' if paid else 'Look at the report of the night, and then: ')

@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 PLACEHOLDER = 'seat-proxy-placeholder-not-a-credential'  # what a seat proxy replaces by the login that it holds
 EVENTS = 'events.jsonl'  # in the place of a turn: what Claude Code said of it
+LATE = 'late'  # next to it, when it was stopped because it took too long: only a word for the report
 NEVER_MOVED = '/daimon/never-moved'  # a seat proxy answers 204 when it honours the header below
 NEVER_MOVED_HEADER = 'x-daimon-never-moved: 1'  # what a limit refuses comes back, and goes to no other account
 PROXY_SECONDS = 5
@@ -150,7 +151,8 @@ def said(place):
         whole = whole and isinstance(event, dict)
         events += [event] if isinstance(event, dict) else []
     whole = whole and any(event.get('type') == 'result' for event in events)
-    text, why, of_the_text = answer_in(events) if whole else (None, 'no_result', False)
+    text, why, of_the_text = answer_in(events) if whole else (
+        None, 'timeout' if (Path(place) / LATE).is_file() else 'no_result', False)
     limits = limits_in(events)
     paid = True if any(map(by_use, limits)) else False if whole and limits and all(map(within_the_plan, limits)) else None
     return dict(text=text, why=why, of_the_text=of_the_text, paid=paid, read=True)
@@ -171,7 +173,7 @@ def answer_in(events):
                                   (final.get('stop_reason') == 'refusal', 'the_model_refused')):
             if of_the_text:
                 return None, code, True
-        if any(info.get('status') == 'rejected' for info in limits_in(events)):
+        if status in (None, 429) and any(info.get('status') == 'rejected' for info in limits_in(events)):
             return None, 'usageLimitExceeded', False
         return None, REFUSALS.get(status) or (f'http_{status}' if type(status) is int else
                                               'unauthorized' if 'authentication_failed' in errors else 'terminal_failure'), False
@@ -208,4 +210,7 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
         account, HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_MAX_RETRIES='0', CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(output_tokens)))
     with open(Path(place) / EVENTS, 'wb') as events:
-        ask(command, dict(how, stdout=events), send)
+        try:
+            ask(command, dict(how, stdout=events), send)
+        except subprocess.TimeoutExpired:
+            (Path(place) / LATE).touch()

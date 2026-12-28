@@ -333,7 +333,8 @@ def test_the_first_refusal_for_quota_ends_the_lane_with_one_call(body, way, repl
         assert s.selected() == ['[]']  # no second seat
     s.replies(answered('nothing new'))
     s.night()
-    assert len(s.calls()) == 1 and closed(s) and resume(s) == 0
+    assert len(s.calls()) == 1 and closed(s) and f'({code})' in s.told()['recovery'][0][0]  # to see which ones come often
+    assert recovery.off_now(s.profile)['reason'] == code and resume(s) == 0
     s.night()
     assert 'recovery' not in s.told() and s.files() == []
 
@@ -489,6 +490,7 @@ def test_paid_use_with_no_answer_to_keep_switches_it_off_too(body, monkeypatch, 
     s.night()
     monkeypatch.setattr(claude.ask, '__defaults__', (real,))
     assert len(s.calls()) == 1 and len(s.files()) == 3 and switched_off(s, answer='missing')
+    assert {'not usable': '(answer_not_usable)', 'refused': '(http_500)', 'slow': '(timeout)'}[reply] in s.told()['recovery'][0][0]
     only_resume_ends_it(s, left=3)
 
 
@@ -865,7 +867,7 @@ def test_a_turn_that_takes_too_long_is_not_of_the_text(body, monkeypatch):
     def slow(command, **how):
         raise subprocess.TimeoutExpired(command, how['timeout'])
     monkeypatch.setattr(claude.ask, '__defaults__', (slow,))
-    with pytest.raises(recovery.Refused, match='reader_setup.*TimeoutExpired'):
+    with pytest.raises(recovery.Refused, match='^timeout$'):
         body.turn(body.ways['proxy']())
 
 

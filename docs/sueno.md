@@ -377,7 +377,7 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
      text go again. After paid use, take that account out of its pool before.
    - An answer whose conversation was excluded meanwhile is not taken in: it waits in its file until it is not excluded.
    - The alert opens at once. It says, as each report and `status` do, only what was checked: whether it was paid by use, or that
-     nobody knows; and whether the answer is saved, is whole and not saved yet, is missing, or that it is not known.
+     nobody knows; whether the answer is saved, is whole and not saved yet, is missing, or that it is not known; and why, in one word (`usageLimitExceeded`, `timeout`, `answer_not_usable`, ...).
    - Native Codex says nothing of paid use: a turn that it completes counts as within its plan.
 
    The harvest of each night does not look at that file, and the Topics that answer for themselves go on.
