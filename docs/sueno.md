@@ -378,7 +378,11 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    - An answer whose conversation was excluded meanwhile is not taken in: it waits in its file until it is not excluded.
    - The alert opens at once. It says, as each report and `status` do, only what was checked: whether it was paid by use, or that
      nobody knows; whether the answer is saved, is whole and not saved yet, is missing, or that it is not known; and why, in one word (`usageLimitExceeded`, `timeout`, `answer_not_usable`, ...).
-   - Native Codex says nothing of paid use: a turn that it completes counts as within its plan.
+   - Native Codex goes on with the credits of the account when its plan is over, and does not say that it did. It says whether there are
+     any, and the receipt of the turn keeps that (`provider_limits`: `has_credits`, `unlimited`, `used_percent`, `limit_reached`). With
+     none, it was the plan. With credits, or with no reading, nobody knows, and it waits for `resume`: what was left of the plan is said
+     before the answer is complete, and not at its end.
+   - Two sleeps at once (the unit runs once at a time, but `night` can be run by hand) give one text: only one can create the file.
 
    The harvest of each night does not look at that file, and the Topics that answer for themselves go on.
 

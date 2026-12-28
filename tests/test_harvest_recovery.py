@@ -1,11 +1,13 @@
 """What was lived before the harvest asked: exported once from the old store and from a Topic's own core, read by the
 sleep or by the Topic that lived it, and written on the path of every night. All of it is invented; no model runs."""
+import contextlib
 import datetime as dt
 import json
 import re
 import sqlite3
 import stat
 import subprocess
+import threading
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -148,7 +150,7 @@ def night(alone, old, monkeypatch):  # noqa: F811
             s.asked.append(text)
             left = dict(state='failed', error_type='BoundedTurnFailure', failure=dict(code='usageLimitExceeded'))
             try:
-                left = dict(state='completed', content=json.dumps(dict(answer=s.reader(text))))
+                left = dict(state='completed', content=json.dumps(dict(answer=s.reader(text))), provider_limits=[dict(has_credits=False, unlimited=False)])
             except KeyboardInterrupt:
                 left = dict(state='started')
                 raise
@@ -594,6 +596,13 @@ def test_a_topic_that_wakes_after_it_was_recovered_is_asked_only_about_what_it_l
 
 # The turn itself, with the provider replaced at its wire.
 
+def limits(credits=(False, False), used=3, **more):
+    """What the app-server of Codex 0.167.0 says of the account, before a turn completes, as seen with a false provider."""
+    return dict(dict(limitId='codex', limitName=None, normalModelSlug=None, primary=dict(usedPercent=used, windowDurationMins=10080, resetsAt=9),
+                     secondary=None, credits=credits and dict(hasCredits=credits[0], unlimited=credits[1], balance='5'),
+                     individualLimit=None, spendControlReached=None, planType='pro', rateLimitReachedType=None), **more)
+
+
 @pytest.fixture
 def native(night, monkeypatch):
     import bounded_native_turn
@@ -606,7 +615,7 @@ def native(night, monkeypatch):
     credential.write_text('{}')
     worker = json.loads(s.worker.read_text())
     s.worker.write_text(json.dumps(dict(worker, review=dict(binary='/bin/codex', catalog=str(catalog), credential_file=str(credential)))))
-    s.wire, run_turn = [], bounded_native_turn.run_turn
+    s.wire, s.limits, run_turn = [], [limits()], bounded_native_turn.run_turn
 
     class Wire:
         """The reader's program, up to its provider: `s.wire` has what the provider would get, and only once it is authorized."""
@@ -638,6 +647,8 @@ def native(night, monkeypatch):
             yield dict(id=3, result=dict(turn=dict(id='n')))
             yield dict(method='item/completed', params=dict(threadId='t', turnId='n', item=dict(
                 type='agentMessage', text=json.dumps(dict(answer=reply)))))
+            for said in s.limits:
+                yield dict(method='account/rateLimits/updated', params=dict(rateLimits=said))
             yield dict(method='turn/completed', params=dict(threadId='t', turn=dict(id='n', status='completed')))
 
     class Program:
@@ -778,6 +789,80 @@ def test_a_fault_of_one_part_counts_against_it_and_not_against_another(native, c
     s.night()
     said = last_sleep(s)
     assert 'recovery ended: 3 part(s)' in said and f'read 2 times with no usable answer ({code})' in said and len(s.wire) == 5
+
+
+@pytest.mark.parametrize('said', [
+    [], [limits(None)], [limits((True, False))], [limits((True, False), 100)], [limits((False, True))], [limits(), limits((True, False))],
+    [dict(limits(), credits=dict(hasCredits='false', unlimited=False))], [None]],
+    ids=['no reading', 'nothing of credits', 'credits', 'credits and no plan', 'unlimited', 'one of two', 'another form', 'no form'])
+def test_codex_goes_on_only_when_it_says_that_there_are_no_credits(native, said):
+    """It goes on with the credits of the account when the plan is over, and does not say that it did."""
+    s = native
+    s.asleep(8, 9, 10)
+    s.export()
+    s.reply, s.limits = LESSON.replace('{}', 'ORIGINAL'), said
+    for _ in range(2):
+        s.night()
+        assert closed(s) and len(s.wire) == 1 and 'whether it was paid by use is not known; its answer is saved' in last_sleep(s)
+    s.reply, s.limits = 'nothing new', [limits(used=100)]
+    assert resume(s) == 0
+    s.night()
+    texts = [request['text'] for _, request in s.wire]
+    assert 'recovery' not in s.told() and len(texts) == len(set(texts)) == 4 and s.files() == []
+
+
+def test_the_receipt_keeps_of_the_account_only_its_credits_and_its_plan(native):
+    s = native
+    s.reply, s.limits = 'nothing new', [limits(), limits(), limits((True, False), 40, secondary=dict(usedPercent=100), rateLimitReachedType='x')]
+    s.turn()
+    [receipt] = (s.place / 'dispatches').iterdir()
+    assert json.loads(receipt.read_text())['provider_limits'] == [
+        dict(has_credits=False, unlimited=False, used_percent=3, limit_reached=False),
+        dict(has_credits=True, unlimited=False, used_percent=100, limit_reached=True)]
+
+
+@pytest.mark.parametrize('ends', [True, False], ids=['it ended', 'it was cut'])
+def test_of_two_sleeps_at_once_only_one_gives_a_part(night, monkeypatch, ends):
+    """The second one runs whole after the first one saw that nothing was in progress, and before it wrote that it is."""
+    s = night
+    s.asleep(8, 9, 10)
+    s.export()
+    write, reader, others = recovery.checkpoint, s.reader, []
+
+    def second(path, value):
+        write(path, value)
+        if value.get('schema') == recovery.OPEN and not others:
+            others.append(path)
+            if not ends:
+                s.reader = lambda text: (_ for _ in ()).throw(KeyboardInterrupt)
+            with contextlib.suppress(KeyboardInterrupt):
+                recovery.read_lane(harvest_sueno.load(s.cfg)[0], s.profile, 'another', lambda effect: None, [])
+            s.reader = reader
+    monkeypatch.setattr(recovery, 'checkpoint', second)
+    s.night()
+    assert others and len(s.asked) == len(set(s.asked)) and len(s.asked) >= (3 if ends else 1)
+    assert ends or len(s.asked) == 1 and closed(s)
+    assert not list(recovery.folder(s.profile).glob('*.new'))
+
+
+def test_of_many_that_begin_at_the_same_time_one_does(night):
+    s = night
+    part = dict(s.export()['parts'][0], turns=1)
+    together, begun = threading.Barrier(8), []
+
+    def begin(name):
+        together.wait()
+        with contextlib.suppress(recovery.Refused):
+            recovery.begin(s.profile, part, 'codex', name)
+            begun.append(name)
+    for times in range(1, 21):
+        threads = [threading.Thread(target=begin, args=(str(n),)) for n in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(begun) == times and json.loads(recovery.record_of(s.profile).read_text())['wake'] == begun[-1]
+        recovery.close(s.profile)
 
 
 def test_another_model_than_the_one_asked_is_of_the_setup(native):

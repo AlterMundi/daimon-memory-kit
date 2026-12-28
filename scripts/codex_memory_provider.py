@@ -184,8 +184,11 @@ ONCE_ANSWERED = {'model_or_usage_ceiling', 'terminal_failure', 'missing_completi
 
 
 def said(root):
-    """What the one bounded turn of `root` said, whatever happened to who asked it, as `claude_memory_provider.said`. Its
-    receipt has no word of a payment by use: native Codex answers within its plan, or refuses."""
+    """What the one bounded turn of `root` said, whatever happened to who asked it, as `claude_memory_provider.said`.
+    `paid`: past its plan, native Codex goes on with the credits of the account when it has them, and does not say that it did. It says
+    whether there are any (`provider_limits`). False: every reading of the turn says that there are none, so it was the plan. None: there
+    are credits, or no reading. Each reading comes before the answer is complete, so what was left of the plan then is kept, and proves
+    nothing of how the turn ended."""
     out = dict(text=None, why='no_result', of_the_text=False, paid=None, read=True)
     try:
         receipts = [json.loads(path.read_text()) for path in (Path(root) / "dispatches").iterdir() if path.suffix == ".json"]
@@ -201,12 +204,14 @@ def said(root):
     [receipt] = receipts
     state, usage, failure = receipt.get("state"), receipt.get("provider_usage"), receipt.get("failure") or {}
     if state == "completed":
+        limits = receipt.get("provider_limits")
+        paid = False if limits and all(one["has_credits"] is False and one["unlimited"] is False for one in limits) else None
         try:
             text = json.loads(receipt["content"])["answer"]
         except (ValueError, KeyError, TypeError):
             text = None
-        return dict(out, text=text, why=None, paid=False) if isinstance(text, str) else dict(
-            out, why='the answer has not the form that was asked', of_the_text=True, paid=False)
+        return dict(out, text=text, why=None, paid=paid) if isinstance(text, str) else dict(
+            out, why='the answer has not the form that was asked', of_the_text=True, paid=paid)
     if state != "failed":  # it was cut
         return out
     if failure:

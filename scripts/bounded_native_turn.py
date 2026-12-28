@@ -43,6 +43,17 @@ def native_category(native_error):
     return evidence
 
 
+def limits_reading(params):
+    """What one `account/rateLimits/updated` says of paying by use, and nothing else of the account. None: it does not say it."""
+    said = params.get("rateLimits")
+    said = said if isinstance(said, dict) else {}
+    credits, *windows = (value if isinstance(value, dict) else {} for value in map(said.get, ("credits", "primary", "secondary")))
+    has, unlimited = (value if type(value) is bool else None for value in map(credits.get, ("hasCredits", "unlimited")))
+    used = [window["usedPercent"] for window in windows if type(window.get("usedPercent")) is int]
+    return dict(has_credits=has, unlimited=unlimited, used_percent=max(used, default=None),
+                limit_reached=said.get("rateLimitReachedType") is not None or said.get("spendControlReached") is True)
+
+
 class BoundedTurnFailure(ValueError):
     """A fixed protocol failure label, separate from private provider messages."""
 
@@ -146,6 +157,7 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
     final = None
     observed_turn = None
     scheduled_retries = 0
+    limits = []
     step = 1
     wire.send({"id": step, "method": "initialize", "params": {
         "clientInfo": {"name": "dmk-bounded-generation", "version": "1"},
@@ -256,6 +268,11 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
                     raise BoundedTurnFailure("model_or_usage_ceiling", "provider response model or usage outside the ceiling")
             else:
                 raise BoundedTurnFailure("unexpected_approval_or_tool_request", "unexpected native approval or tool request")
+        elif method == "account/rateLimits/updated":  # of the account: it names no thread, and comes before the turn completes
+            reading = limits_reading(params)
+            if reading not in limits:
+                limits.append(reading)
+                retain("provider_limits", limits)
         elif thread is not None and params.get("threadId") == thread:
             if method in ("item/started", "item/completed"):
                 item = params["item"]

@@ -130,11 +130,23 @@ def is_there(path):
 
 
 def begin(profile, part, harness, wake):
-    """The one place where a part begins to be in progress: right before its text goes. Any error: it may not go."""
-    if is_there(record_of(profile)) or is_there(answer_of(profile, part['id'])):
+    """The one place where a part begins to be in progress: right before its text goes. Any error: it may not go.
+    No lock keeps two sleeps apart (the unit runs once at a time, and `night` can also be run by hand). This does: the record is
+    made whole under another name and linked to its own, and of two links only one is made. The saved answer is
+    looked for after that: another sleep may have read this same part, and closed, a moment ago."""
+    record, mine = record_of(profile), record_of(profile).with_name(f'in-progress.{uuid.uuid4()}.new')
+    try:
+        checkpoint(mine, dict(schema=OPEN, part=part['id'], turn=part['turns'], harness=harness, wake=wake,
+                              at=sueno_watch.now().isoformat()))
+        os.link(mine, record)
+    except FileExistsError:
+        raise Refused('something_is_in_progress') from None
+    finally:
+        mine.unlink(missing_ok=True)
+    sync_directory(record.parent)
+    if is_there(answer_of(profile, part['id'])):
+        close(profile)
         raise Refused('something_is_in_progress')
-    checkpoint(record_of(profile), dict(schema=OPEN, part=part['id'], turn=part['turns'], harness=harness, wake=wake,
-                                        at=sueno_watch.now().isoformat()))
 
 
 def close(profile):
