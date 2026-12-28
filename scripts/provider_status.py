@@ -104,7 +104,6 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
                     'unapplied': ('consolidation', 'response_incomplete'),
                     'edge': ('selection', 'dispatch_unresolved'),
                     'damaged': ('consolidation', 'response_incomplete'),
-                    'recovery': ('selection', 'provider_error'),
                     'unread': ('selection', 'service_unavailable')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
@@ -115,26 +114,10 @@ HARVEST_CAUSES = {
     'not_admitted': 'its admission was refused',
     'refused': 'its admission was refused or the engine-flag command failed, which writes STOP: no sleep runs until a being reviews it',
 }
-# Of the turn of the recovery that nobody ended: only what was read when it was told.
-RECOVERY_PAID = {True: 'an account of its reader was paid by use, past its plan', None: 'nobody knows whether its last turn was paid by use',
-                 False: 'its last turn, within its plan, could not be ended'}
-RECOVERY_ANSWERS = dict(saved='Its answer is saved.', whole='Its answer is whole in the file of its turn, and is not saved yet.',
-                        unreadable='Its saved answer cannot be used, and it is whole in the file of its turn.',
-                        missing='That turn left no usable answer: its part waits.', unknown='Whether that turn left an answer is not known.')
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
-SAFE_PART = re.compile(r'[0-9a-f]{8}')
 SAFE_SOURCE = re.compile(r'[A-Za-z0-9_.:-]{1,80}')
-
-
-def reasons_said(reasons):
-    """All of them, in the room that the summary has: when they are too many, the last ones and how many before."""
-    for first in range(len(reasons)):
-        said = ', '.join(reasons[first:]) + (f' (and {first} before)' if first else '')
-        if len(said) <= 150:
-            break
-    return said
 
 
 def harvest_notice(harvest):
@@ -147,8 +130,6 @@ def harvest_notice(harvest):
         if (state not in HARVEST_PROBLEMS or not SAFE_REQUEST.fullmatch(request or '')
                 or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
                 or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)
-                or state == 'recovery' and not (harvest['reasons'] and all(map(SAFE_TYPE.fullmatch, harvest['reasons']))
-                                                and all(map(SAFE_PART.fullmatch, harvest['parts'])))
                 or state == 'unread' and not (SAFE_SOURCE.fullmatch(harvest['source'])
                                               and SAFE_TYPE.fullmatch(harvest['error']))):
             return None
@@ -165,25 +146,6 @@ def harvest_notice(harvest):
                 'A person may be writing where it cannot see. Look at that store: its entry.json, core.sqlite and its -wal '
                 'and -shm files, their permissions and the disk. If the entry was retired, take it out of watch.entries '
                 'in sueno.json. It closes when a check reads it.')
-    if state == 'recovery' and harvest.get('off') is True:
-        paid, answer = harvest.get('paid'), RECOVERY_ANSWERS.get(harvest.get('answer'))
-        if paid not in RECOVERY_PAID or answer is None:
-            return None
-        return (f'The recovery of what was lived before is switched off since {since} ({reasons_said(harvest["reasons"])}): '
-                f'{RECOVERY_PAID[paid]}. No sleep reads a part until somebody switches it on.',
-                f'{answer} The harvest of each night goes on. ' + (
-                    'Each sleep tries to end it, asks nobody again and says why in its report. If it goes on: '
-                    if paid is False and harvest['answer'] in ('whole', 'saved') else
-                    'Take that account out of its pool and then: ' if paid else 'Look at the report of the night, and then: ')
-                + 'harvest_recovery.py resume --config <sueno.json>. It saves first what there is of the answer.')
-    if state == 'recovery':
-        parts = harvest['parts']
-        at = f" It stopped at: {', '.join(parts[-6:])}{f' and {len(parts) - 6} more' if len(parts) > 6 else ''}." if parts else ''
-        return (f'The recovery of what was lived before is stopped in {count} sleep(s) running, since {since}: '
-                f'{reasons_said(harvest["reasons"])}.',
-                f'No part is lost, and each sleep tries again.{at} A limit of the account ends by itself; otherwise look at '
-                '`review` in the worker profile or, for state_unreadable, at recovery/recovery.json. A part that is always '
-                'refused: harvest_recovery.py leave-out <its name>. It closes when a sleep is not stopped.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):

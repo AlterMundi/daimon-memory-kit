@@ -7,7 +7,6 @@ semantic qualification.
 """
 
 import contextlib
-import fcntl
 import json
 import hashlib
 import os
@@ -178,77 +177,20 @@ def command(request, catalog, empty_cwd, logs, binary='codex'):
     return (argv if bounded else argv + ["-"]), stdin
 
 
-# What says something about the request itself. Any other failure is of the account, the provider or the setup.
-OF_THE_REQUEST = {'contextWindowExceeded', 'request_frame_limit', 'response_frame_limit', 'response_wire_limit',
-                  'response_frame_count_limit', 'unexpected_turn_item', 'unexpected_approval_or_tool_request',
-                  'invalid_final_message'}
-ONCE_ANSWERED = {'model_or_usage_ceiling', 'terminal_failure', 'missing_completion_evidence'}  # with the usage of an answer
-
-
-@contextlib.contextmanager
-def at_work(root):
-    """While somebody asks the one bounded turn of `root`: its receipt gets the answer only at the end, and `said` waits for it."""
-    with open(Path(root) / "at-work.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-
-
-def being_asked(root):
-    """Whether that is so now. Its program does not outlive who asks (`--die-with-parent`)."""
-    try:
-        with open(Path(root) / "at-work.lock", "rb") as lock:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: who looks at the same time asks nothing
-    except FileNotFoundError:
-        return False
-    except BlockingIOError:
-        return True
-    return False
-
-
 def said(root):
-    """What the one bounded turn of `root` said, whatever happened to who asked it, as `claude_memory_provider.said`.
-    `paid`: past its plan, native Codex goes on with the credits of the account when it has them, and does not say that it did. It says
-    whether there are any (`provider_limits`). False: every reading of the turn says that there are none, so it was the plan. None: there
-    are credits, or no reading. Each reading comes before the answer is complete, so what was left of the plan then is kept, and proves
-    nothing of how the turn ended."""
-    out = dict(text=None, why='no_result', of_the_text=False, paid=None, read=True)
-    try:
-        if being_asked(root):
-            return dict(out, why="its reader has not ended", read=False)
-        receipts = [json.loads(path.read_text()) for path in (Path(root) / "dispatches").iterdir() if path.suffix == ".json"]
-    except FileNotFoundError:
-        return out
-    except (OSError, ValueError) as error:
-        return dict(out, why=f'its file cannot be read ({type(error).__name__})', read=False)
-    receipts = [one for one in receipts if one.get("state") != "not_sent"]
-    if len(receipts) > 1:
-        return dict(out, why='it has more than one receipt', read=False)
-    if not receipts:
-        return out
-    [receipt] = receipts
-    state, usage, failure = receipt.get("state"), receipt.get("provider_usage"), receipt.get("failure") or {}
-    if state == "completed":
-        limits = receipt.get("provider_limits")
-        paid = False if limits and all(one["has_credits"] is False and one["unlimited"] is False for one in limits) else None
-        try:
-            text = json.loads(receipt["content"])["answer"]
-        except (ValueError, KeyError, TypeError):
-            text = None
-        return dict(out, text=text, why=None, paid=paid) if isinstance(text, str) else dict(
-            out, why='the answer has not the form that was asked', of_the_text=True, paid=paid)
-    if state != "failed":  # it was cut
-        return out
-    if failure:
-        code = failure.get("native_error") or failure["code"]
-        return dict(out, why=code, of_the_text=code in OF_THE_REQUEST or code in ONCE_ANSWERED and bool(usage) and usage.get(
-            "observed_model") in (None, receipt["requested_model"]))
-    if receipt["error_type"] == "TimeoutError":  # the provider refused, and native Codex was waiting to try again; or it was slow
-        retry = receipt.get("native_retry_scheduled")
-        return dict(out, why='timeout' if retry is None else retry.get("native_error") or 'provider_retry_scheduled')
-    if usage and receipt["error_type"] in ("ValueError", "JSONDecodeError", "KeyError", "TypeError"):
-        return dict(out, why='the answer has not the form that was asked', of_the_text=True)
-    # Interrupted with its answer in hand: it is in the receipt, and nobody checked it.
-    return dict(out, why=receipt["error_type"], read="native_response_content" not in receipt)
+    """What the one bounded turn of `root` left, as `claude_memory_provider.said`. Past its plan, native Codex goes on with the credits
+    of its account when it has them, and does not say that it did: each reading says what there was, and when it came."""
+    [path] = [*(Path(root) / "dispatches").glob("*.json")] or [None]
+    receipt = json.loads(path.read_text()) if path else {}
+    text, state = None, receipt.get("state")
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        text = json.loads(receipt["content"])["answer"]
+    failure = receipt.get("failure") or {}
+    why = failure.get("native_error") or failure.get("code") or receipt.get("error_type") or f"its receipt says: {state}"
+    ended = dict(completed="its turn was completed, and then it was stopped", failed=f"its turn failed ({why})").get(
+        state, "nobody knows how it ended: who asked it was cut")
+    return dict(text=text if isinstance(text, str) else None, why=why, ended=ended, working=False, file=path or Path(root),
+                use=[(reading, "it does not say") for reading in receipt.get("provider_limits", [])])
 
 
 def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex',

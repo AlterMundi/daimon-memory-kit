@@ -26,11 +26,11 @@ OLD = ('update:', 'result:', 'turn:', 'input:')  # the events of the old store, 
 
 class NotPermitted(NotSent):
     """It may not be done now, and it was not. `stop`: for nobody. Otherwise only for this conversation, and nothing is held
-    against it. `used`: a turn of the reader was spent before that."""
+    against it."""
 
-    def __init__(self, why, stop=False, used=False):
+    def __init__(self, why, stop=False):
         super().__init__(why)
-        self.stop, self.used = stop, used
+        self.stop = stop
 
 
 def in_force(cfg):
@@ -83,14 +83,14 @@ def core_lost(profile, part):
 
 
 def reader_lost(profile, reader):
-    """Why who reads is not, now, what was proved to be a body of this being, or None: the entry that it was taken from is still
-    its own, and still says exactly the same."""
+    """Why who reads is not, now, the body of this being that was chosen, or None: its entry still says exactly the same, and
+    is its own."""
     if reader is None:
         return None
-    why = harvest.decide(reader['spec'], profile['being'], json.loads(reader['entry']))
-    if why:
-        return f'the entry of its reader is not its own now: {why}'
-    return None if harvest.entry_file(reader['spec']).read_text() == reader['entry'] else 'the entry of its reader changed'
+    if harvest.entry_file(reader['spec']).read_text() != reader['entry']:
+        return 'the entry of its reader changed'
+    why = harvest.decide(reader['spec'], profile['being'])
+    return why and f'the entry of its reader is not its own now: {why}'
 
 
 def through(cfg, profile, effect, part, do, reader=None):

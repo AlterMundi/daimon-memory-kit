@@ -1,15 +1,14 @@
 ## [Unreleased]
 
-- The recovery is read by a body of the same being, in the harness in which it lives today, and no longer always by
-  Codex. The harness is the one of most of the conversations that the harvest profile names; nothing chooses another. Codex
-  reads as before. Claude reads with the program, model and account of the being's own Claude adapter, through its pool of
-  seats or a proxy on the same machine that guarantees not to change it. The first refusal for a limit still ends the lane, with no second seat, and
-  each memory still says who lived it and who read it. A harness with no isolated turn says `no_reader`.
-- The recovery is closed unless there is proof. `recovery/in-progress.json` says which part is being read, from before its
-  text is sent until its answer is saved, read again and known not to be paid by use. The next sleep ends a turn that was cut
-  with the answer that it left, and asks nobody again. Paid use, no usable answer, or not knowing wait for
-  `harvest_recovery.py resume`, which saves first what there is of the answer. Codex is known not to be paid by use only
-  when it says that its account has no credits. The alert opens at once and says only what was checked.
+- No sleep calls a model for the recovery any more. The parts that no Topic answers for are read by hand, one at a time:
+  `harvest_recovery.py read` asks about one part, in one turn, says whether its answer is saved, how the program ended and what its provider
+  said of use, word for word, and ends. A part with an earlier turn is not asked again without `--ask-again`; `--save` saves
+  what that turn left, with no model, and `clean` deletes the files of the parts that were read. The report of a night
+  says how many parts are left, and the `recovery` alert is gone. A Topic that is asked today still answers for its own.
+- The reader is a body of the same being, in the harness in which it lives today, and no longer always Codex: the one
+  of most of the conversations that the harvest profile names. Codex reads as before. Claude reads with the program, model and account of
+  the being's own Claude adapter, through its pool of seats or a proxy on the same machine that guarantees not to change it.
+  Each memory still says who lived it and who read it.
 
 ## [3.25.1] — 2026-12-28
 

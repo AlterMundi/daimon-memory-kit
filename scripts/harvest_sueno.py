@@ -39,14 +39,13 @@ pending request, then its answer), and every step can run again without duplicat
 - one refused admission holds its own conversation and never the others. STOP is written only when the
   engine-flag command failed for every conversation it was called for.
 
-With a `recovery` block in sueno.json, a sleep also goes on with what was lived before (harvest_recovery.py).
+With a `recovery` block in sueno.json, a Topic is also asked about what it lived before (harvest_recovery.py).
 
 The question is a routine `harvest` module original with an internal return address, written by
 the owner into the engine-flag journal; the answer is read later from the core's record.
 Documented in docs/sueno.md.
 """
 import argparse
-import contextlib
 import json
 import os
 import subprocess
@@ -358,8 +357,7 @@ def account(cfg, profile, harvest, run, now):
     except Exception as error:  # noqa: BLE001 - what was learned stays untold, for the next report
         run.log.append(f'what was learned could not be said ({type(error).__name__}: {error})')
     try:
-        lines, run.recovered = recovery(cfg).told(cfg, profile) if recovery(cfg) else ([], False)
-        run.log += lines
+        run.log += recovery(cfg).left_unread(cfg, profile) if recovery(cfg) else []
     except Exception as error:  # noqa: BLE001 - said, and it is told by the next sleep
         run.log.append(f'the recovery could not be said ({type(error).__name__}: {error})')
     try:
@@ -397,23 +395,6 @@ def askable_parts(cfg, profile, carried, wake, log):
         return [], []
 
 
-def read_recovered(cfg, profile, harvest, wake, run):
-    """The parts that the sleep reads itself, after its questions are on their way, and what they gave, written.
-    Returns why it is held, or None."""
-    lane = None
-    try:
-        lane = recovery(cfg)
-        if lane is None or lane.load(profile) is None:
-            return None
-        held = lane.read_lane(cfg, profile, wake['id'], lambda effect: guard(cfg, effect), run.log)
-    except Exception as error:  # noqa: BLE001 - said, and the sleep ends as it should
-        run.log.append(f'recovery: it could not go on ({type(error).__name__}: {error})')
-        with contextlib.suppress(Exception):  # a state that cannot be read is a notice by itself
-            lane.could_not(profile, wake['id'], error)
-        return None
-    return held or (write(cfg, profile, harvest, run) if cfg['consolidate_in_sleep'] else None)
-
-
 def waiting_line(topic, excluded, not_asked):
     why = 'it has a question with no answer yet' if topic['pending'] else topic['reason'] or (
         'its earlier question expired tonight, or its core still holds it' if excluded else not_asked)
@@ -427,10 +408,6 @@ def tell_and_report(cfg, profile, harvest, wake, run):
     """The end of a run that got past its first check: the open notices are made current, and the
     night report gets what this sleep did, whether or not it planned a question."""
     now = sueno_watch.now()
-    if recovery(cfg) is None:
-        import harvest_recovery
-        with contextlib.suppress(OSError, ValueError):
-            harvest_recovery.off(profile)
     topics, never = account(cfg, profile, harvest, run, now)
     notices = harvest.tell(profile, cfg.get('alerts_worker_profile'))
     log = run.log + ['notices: ' + notices]
@@ -445,8 +422,6 @@ def tell_and_report(cfg, profile, harvest, wake, run):
         text += heading
     text += ''.join(f'- {line}\n' for line in log)
     path.write_text(text)
-    if run.recovered:
-        recovery(cfg).end(profile, now)
     harvest.duplicates_told(profile, text, now=sueno_watch.now())
     harvest.learned_told(profile, text, now=sueno_watch.now())
     harvest.history_told(profile, never, now)
@@ -465,7 +440,7 @@ def coverage(cfg, profile, harvest):
 def night(cfg, profile, harvest):
     _, wake = wake_of(cfg)
     run = SimpleNamespace(  # what the report needs of this run and no record keeps
-        log=[], reasons={}, excluded=set(), recovered=False, not_asked='the sleep ended before asking',
+        log=[], reasons={}, excluded=set(), not_asked='the sleep ended before asking',
         otherwise='the sleep ended before writing it' if cfg['consolidate_in_sleep'] else
         'written by hand (sueno.json does not set consolidate_in_sleep)')
     outcome = sleep(cfg, profile, harvest, run)
@@ -574,9 +549,6 @@ def sleep(cfg, profile, harvest, run):
         return stop(cfg, reason)
     if 'unknown' in outcomes.values():
         return report('held', reason='an admission did not answer; the sleep goes on with it')
-    held = read_recovered(cfg, profile, harvest, wake, run)
-    if held:
-        return report('held', reason=held)
     unowned = sorted(rid for rid, (_, record) in pending.items() if not record.get('wake'))
     refused = sorted(rid for rid, outcome in outcomes.items() if outcome != 'journaled')
     end_wake(cfg, 'done', f'{len(mine) - len(refused)} request(s) carried to their core; the next sleep collects',

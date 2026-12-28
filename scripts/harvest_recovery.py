@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Recovery: what a being lived before its Topics were asked, read once from its text, inside the sleep.
+"""Recovery: what a being lived before its Topics were asked, read once from its text.
 
   harvest_recovery.py export --config sueno.json [--apply]   make the parts; without --apply only counts
-  harvest_recovery.py status --config sueno.json             how many parts are read and how many are left
+  harvest_recovery.py status --config sueno.json             how many parts are read, and which are left
+  harvest_recovery.py read [PART] --config sueno.json        give one part to a reader, once, and say how it went
+  harvest_recovery.py clean --config sueno.json              delete the files of the turns of the parts that were read
   harvest_recovery.py again WHAT --config sueno.json         put back what was left out: a part or a conversation
   harvest_recovery.py leave-out PART --why WHY --config ...  leave one part out
-  harvest_recovery.py resume --config sueno.json             end by hand the turn that switched it off
 
 `export` reads, read-only, what a person and the daimon wrote to each other: in the Gateway store, for the
 conversations that lived there, and in a Topic's own core, before its first question. No tools, no messages
@@ -13,24 +14,18 @@ between Topics, no notices, no commands. Each conversation is cut in parts of at
 0600 files in the harvest's own state (`<state_dir>/recovery`), next to `recovery.json`, which has no text.
 A later export adds what it did not have: what was written since, and a Topic that could not be read then.
 
-The night (`harvest_sueno.py`, with a `recovery` block in sueno.json) goes on from there:
-- a part of a Topic that the harvest asks is asked to that Topic: an ordinary request, in an ordinary place;
-- a part of any other conversation is read by the sleep, in a lane of its own: at most PARTS_PER_SLEEP model
-  turns, with an isolated native turn of a body of this same being, in the harness in which it lives today
-  (`reader_of`: no tools, no session, no Topic, and no option to choose another).
-  What goes wrong before anything is sent (the pool, the proxy, the reader's setup) ends the lane for that night:
-  the part goes to the end of the line, the report says why, and a lane that stopped in two sleeps running, for
-  whatever reasons, raises one alert.
-
-That lane is closed unless there is proof. A small file of its own (`in-progress.json`) says which part is being read,
-from before its text is given to a reader (`begin`) until its answer is saved and read again, and it is known that it
-was not paid by use (`finish`). While that file is there, or cannot be read, no text goes to anybody. `finish` is
-the one evaluation of a turn, in the sleep that asked it and in every later one, and asks no model: a sleep that was cut is
-ended by the next one with what the reader had left. What it cannot end (paid use, no answer, or nobody knows) waits
-for `resume`. The harvest of each night does not look at that file.
+Then:
+- a part of a Topic that the harvest asks is asked to that Topic by the sleep (`harvest_sueno.py`, with a `recovery` block
+  in sueno.json): an ordinary request, in an ordinary place;
+- a part of any other conversation is read by hand, with `read`: one part, one isolated model turn, and it ends. The
+  reader is a body of this same being, in the harness in which it lives today (`reader_of`: no tools, no session, no Topic, and
+  no option to choose another). No sleep calls a model for this, and nothing here decides to go on with another part: it says what
+  was saved, where the file of the turn is, what its provider said of use and how its program ended. Who runs it looks at that.
+  What a turn left is kept until `clean`. A part with an earlier turn whose answer is not saved is not asked again without a
+  word: `--save` saves what that turn left, with no model, and `--ask-again` asks again.
 
 There is no second path after that: an answer is accepted, compared with the memory, written and told by
-session_harvest. The accepted answer is the mark that its part was read, and only then its file is deleted. What
+session_harvest. The accepted answer is the mark that its part was read, and only then its text is deleted. What
 is left out, or excluded, keeps its file: excluding stops reading and remembering, and deletes nothing.
 
 Two things need the permission in force (harvest_permission.py), asked once, beside each one: giving a part to a
@@ -47,7 +42,6 @@ import os
 import shutil
 import sqlite3
 import sys
-import time
 import uuid
 from collections import defaultdict
 from contextlib import closing
@@ -64,31 +58,14 @@ from codex_coordinator import checkpoint, sync_directory  # noqa: E402
 
 SCHEMA = 'dmk.harvest-recovery/v1'
 PART_CHARS = 120_000
-PARTS_PER_SLEEP = 3
-TRIES = 2                 # how many unusable answers about a part leave it out, with why
-KEPT = 8                  # how many reasons and parts of a stop are kept: the last ones
-STOPS = 2                 # in how many sleeps running the lane stops before it is an alert
+TRIES = 2                 # how many unusable answers of its Topic leave a part out, with why
 MIN_MESSAGES = 3          # a conversation with fewer is left out, with why
-LANE_SECONDS = 600        # no part is begun later than this: the sleep's unit has an end
 TURN_SECONDS = 300
 OUTPUT_TOKENS = 24_000
 COPY = dt.timedelta(minutes=1)
 PERSON_SURFACE = 'daimonapp-web'  # a message with no Telegram update that is known to be the person's
 SYSTEM = 'You read one text for the memory of the being that lived it, and answer its question. '
-OPEN = 'dmk.recovery-in-progress/v1'
-PAID = {True: 'its account was paid by use, past its plan', False: 'it was not paid by use', None: 'whether it was paid by use is not known'}
-ANSWER = dict(saved='its answer is saved', whole='its answer is whole in the file of its turn, and is not saved yet',
-              unreadable='its saved answer cannot be used, and it is whole in the file of its turn', missing='it left no usable answer',
-              unknown='whether there is an answer of it is not known')
 THE_END = '\n(The text ends here. Its code: {})\n'
-
-
-class Refused(Exception):
-    """Nothing went to a reader, and nothing is known against the part. `code` is why, and is safe to tell."""
-
-    def __init__(self, code, words=None):
-        super().__init__(f'{code}: {words}' if words else code)
-        self.code = code
 
 
 def folder(profile):
@@ -107,172 +84,6 @@ def load(profile):
 
 def save(profile, state):
     checkpoint(folder(profile) / 'recovery.json', state)
-
-
-# ---- the part in progress ------------------------------------------------
-# The permission to give a text to a reader is that nothing is in progress. It is never deduced from what else can be read.
-
-def record_of(profile):
-    return folder(profile) / 'in-progress.json'
-
-
-def answer_of(profile, part):
-    """Where the answer that the sleep reads about a part is saved."""
-    return harvest.state_paths(profile)[2] / f'{part}.json'
-
-
-def is_there(path):
-    """Whether there is something at a path. OSError when that cannot be known."""
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return True
-
-
-@contextlib.contextmanager
-def alone(profile):
-    """The lane, for one at a time: a sleep, from before it reads the state until its last turn is over, or an order by hand
-    that writes. The unit runs once at a time, but `night` can also be run by hand. Refused when another one has it.
-    No reader inherits it; it ends with who has it, also when that is killed."""
-    folder(profile).mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(folder(profile) / 'lane.lock', 'a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refused('another_one_has_the_lane', 'a sleep, or an order by hand, is at work in the recovery') from None
-        yield
-
-
-def taken(profile):
-    """Whether somebody has the lane now: then a turn in progress is being read, and it waits for nobody."""
-    try:
-        with open(folder(profile) / 'lane.lock', 'rb') as lock:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    except OSError:  # nobody ever had it, or nobody knows: what is in progress is told
-        return False
-    return False
-
-
-def begin(profile, part, harness, wake):
-    """The one place where a part begins to be in progress: right before its text goes. Any error: it may not go. Two sleeps
-    cannot be here at once: each one has the lane, whole, while it reads (`alone`)."""
-    if is_there(record_of(profile)) or is_there(answer_of(profile, part['id'])):
-        raise Refused('something_is_in_progress')
-    checkpoint(record_of(profile), dict(schema=OPEN, part=part['id'], turn=part['turns'], harness=harness, wake=wake,
-                                        at=sueno_watch.now().isoformat()))
-
-
-def close(profile):
-    """The one place where it stops being so."""
-    record_of(profile).unlink()
-    sync_directory(record_of(profile).parent)
-
-
-def turn_of(profile, part, turn):
-    return folder(profile) / 'turns' / part / str(turn)
-
-
-def in_progress(profile):
-    """What is known now of the turn in progress, or None when nothing is. It changes nothing, and never raises: what cannot be
-    read is in progress too. `answer`: a key of ANSWER; `text`, `why`, `of_the_text` and `paid` as its provider's `said`; `record`:
-    None when it cannot be read; `blocked`: what there is in the place of its saved answer: 'damaged', or 'error' when it cannot be read."""
-    path, now = record_of(profile), sueno_watch.now().isoformat()
-    try:
-        record = json.loads(path.read_text())
-        if record['schema'] != OPEN or type(record['turn']) is not int or record['harness'] not in SAID or not all(
-                isinstance(record[key], str) for key in ('part', 'wake')):
-            raise ValueError('not a record of a turn')
-        harvest.parse_time(record['at'])
-        uuid.UUID(record['part'])
-    except FileNotFoundError:
-        return None
-    except Exception as error:  # noqa: BLE001 - whatever it has, it is no word that nothing is in progress
-        return dict(record=None, at=now, answer='unknown', text=None, paid=None, of_the_text=False, blocked=None,
-                    why=f'in-progress.json cannot be read ({type(error).__name__})')
-    try:
-        said = SAID[record['harness']](turn_of(profile, record['part'], record['turn']))
-    except Exception as error:  # noqa: BLE001 - who cannot tell does not go on
-        said = dict(text=None, why=f'its file is not understood ({type(error).__name__})', of_the_text=False, paid=None, read=False)
-    if said['text'] is not None:
-        said['text'] = said['text'].encode('utf-8', 'replace').decode()  # half a letter cannot be saved
-        try:
-            harvest.parse_answer(said['text'])
-        except Exception as error:  # noqa: BLE001 - whatever it is, it cannot be taken in
-            why = type(error).__name__ if isinstance(error, json.JSONDecodeError) else str(error)[:200]
-            said.update(text=None, why=why, of_the_text=True)
-    answer, blocked = 'whole' if said['text'] is not None else 'missing' if said['read'] else 'unknown', None
-    try:
-        if is_there(answer_of(profile, record['part'])):
-            check_saved(profile, record['part'], said['text'])
-            answer = 'saved'
-    except Exception as error:  # noqa: BLE001 - it is left as it is
-        answer, blocked = 'unreadable' if said['text'] is not None else 'unknown', 'error' if isinstance(error, OSError) else 'damaged'
-        said['why'] = f'its saved answer cannot be used ({type(error).__name__})'
-    return dict(said, record=record, at=record['at'], answer=answer, blocked=blocked)
-
-
-def check_saved(profile, part, text):
-    """Read the saved answer of a part, and raise when it is none, or not the one that its turn gave, when that `text` is there."""
-    saved = json.loads(answer_of(profile, part).read_text())
-    harvest.check_answer(saved)
-    if saved['recovered']['id'] != part:
-        raise ValueError('what is saved is of another part')
-    if text is not None and (saved['answer_sha256'] != hashlib.sha256(text.encode()).hexdigest() or [
-            item['text'] for item in saved['items']] != [item['text'] for item in harvest.parse_answer(text)]):
-        raise ValueError('what is saved is not what was answered')
-
-
-def finish(cfg, profile, state):
-    """End the turn in progress with what it left, and with no model: save its answer, read it again, and close it if it was not
-    paid by use. Returns None when nothing is in progress; otherwise what is known of it (`in_progress`), and in `ended` whether
-    that is over: only then may another text go. No error comes out of here: it stays in progress."""
-    found = in_progress(profile)
-    if found is None:
-        return None
-    record, found['ended'] = found['record'], False
-    try:
-        if found['answer'] == 'whole':
-            part = next((p for p in state['parts'] if p['id'] == record['part']), None)
-            if part is None:
-                return dict(found, why='its part is not in recovery.json')
-            if not work(cfg, [part]):  # nothing is taken in about it: its answer waits where it is
-                return dict(found, why='its conversation is excluded')
-            wake = record['wake']
-            harvest.accept_read(profile, part, found['text'], harness=record['harness'], now=sueno_watch.now(),
-                                answered_by=dict(sleep=wake, turn=f'recovery:{wake}'))
-            check_saved(profile, part['id'], found['text'])
-            found['answer'] = 'saved'
-        if found['answer'] == 'saved' and found['paid'] is False:
-            close(profile)
-            found['ended'] = True
-            shutil.rmtree(turn_of(profile, record['part'], record['turn']), ignore_errors=True)  # it has the text
-    except Exception as error:  # noqa: BLE001 - whatever it is, nothing else goes
-        what = 'closed' if found['answer'] == 'saved' else 'saved'
-        return dict(in_progress(profile) or found, ended=False, why=f'it could not be {what} ({type(error).__name__})')
-    return found
-
-
-def words(found):
-    """What is known of the turn in progress, for a person."""
-    return f"{PAID[found['paid']]}; {ANSWER[found['answer']]}" + (f" ({found['why']})" if found['why'] else '')
-
-
-def label(found):
-    """Why it is still in progress, in one fixed word: the reader's own label when it has one."""
-    if found['answer'] == 'missing':
-        return found['why'] if found['why'].isidentifier() else 'answer_not_usable'
-    return dict(saved={True: 'paid_use', None: 'paid_use_not_known', False: 'not_closed'}[found['paid']], whole='answer_not_saved',
-                unreadable='saved_answer_unreadable', unknown='not_readable')[found['answer']]
-
-
-def way_out(found):
-    """What ends it."""
-    if found['answer'] in ('whole', 'saved') and found['paid'] is False:
-        return 'Each sleep tries to end it, and asks nobody again. If it goes on: harvest_recovery.py resume --config <sueno.json>'
-    return ('Once that account is out of its pool: ' if found['paid'] else '') + 'harvest_recovery.py resume --config <sueno.json>'
 
 
 def settings(cfg):
@@ -698,7 +509,6 @@ def export(cfg, profile, *, apply=False):
         raise ValueError('sueno.json has no recovery block')
     person, since = chosen['person'], chosen['since']
     state = load(profile) or dict(schema=SCHEMA, parts=[], left_out=[])
-    before_it = json.dumps([state['left_out'], state.get('not_yet')])
     taken, wanted = defaultdict(set), set(state.get('wanted', []))
     for part in state['parts']:
         taken[part['conversation']].update(part['events'])
@@ -738,15 +548,13 @@ def export(cfg, profile, *, apply=False):
             state['parts'].append(dict(
                 part, id=pid, conversation=key, title=conversation['title'], person=person, n=n, of=len(had) + len(parts),
                 since=part['since'].isoformat(), through=part['through'].isoformat(), code=code,
-                reader='topic' if key in named else 'sleep', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
+                reader='topic' if key in named else 'hand', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
     for key, lost in not_whole.items():
         gave = sum(p['id'] in files for p in lost)
         if gave < len(lost):
             state['short'][key] = dict(title=lost[0]['title'], cut=len(lost), gave=gave)
     state.update(left_out=left_out, not_yet=not_yet, exported_at=now.isoformat())
     made = len(files)
-    if files or json.dumps([left_out, not_yet]) != before_it:
-        state.pop('ended', None)  # there is something that no report has told
     if apply:
         home = folder(profile) / 'parts'
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -807,73 +615,9 @@ def settle(profile, state, damaged=None):
     return [p for p in state['parts'] if p['id'] not in answers and not p.get('why')], answers
 
 
-def prepare(cfg, profile):
-    """The state to go on with, or None. What waits again after the end (somebody took it out of `not_harvested`) opens
-    the end again."""
-    state = load(profile)
-    if state and work(cfg, settle(profile, state)[0]) and state.pop('ended', None):
-        save(profile, state)
-    return state
-
-
 def name_of(part):
     """How the report, the alert and `status` call a part, and how `again` and `leave-out` take it."""
     return part['id'][:8]
-
-
-def stopped(state, wake, code, part=None):
-    """Write down that this sleep's lane stopped: since when, in how many sleeps running (`sleeps`) and how many times, and the
-    last KEPT reasons and parts, each one once, the last one last, with how many times. What it is told by does not grow."""
-    was = state.setdefault('stopped', dict(since=sueno_watch.now().isoformat(), sleeps=0, times=0, wake=None, reasons={}, parts={}))
-    was.update(sleeps=was['sleeps'] + (was['wake'] != wake), times=was['times'] + 1, wake=wake, at=sueno_watch.now().isoformat())
-    for name, value in (('reasons', code), ('parts', part and name_of(part))):
-        if value:
-            times = was[name].pop(value, [0, 0])[0] + 1
-            was[name][value] = [times, was['times']]  # and which time was the last
-            was[name] = dict(sorted(was[name].items(), key=lambda one: one[1][1])[-KEPT:])
-
-
-def in_order(kept):
-    """The kept reasons or parts of a stop, the last one last: the state file keeps them by name."""
-    return sorted(kept, key=lambda name: kept[name][1])
-
-
-def notice(profile):
-    """The lane as an open notice (`session_harvest.open_notices`), or None: a turn is in progress and nobody ended it, or
-    it stopped in STOPS sleeps running, for whatever reasons, or nobody can read where it is."""
-    about = dict(state='recovery', request=str(uuid.uuid5(harvest.NAMESPACE, f"recovery:{profile['being']}")))
-    found = in_progress(profile)
-    if found and taken(profile):
-        return None
-    if found:
-        return dict(about, off=True, paid=found['paid'], answer=found['answer'], since=found['at'], count=1, reasons=[label(found)],
-                    parts=[found['record']['part'][:8]] if found['record'] else [])
-    path = folder(profile) / 'recovery.json'
-    if not path.exists():
-        return None
-    try:
-        state = load(profile) or {}
-        held = state.get('stopped') or {}
-        return dict(about, reasons=in_order(held['reasons']), parts=in_order(held['parts']), since=held['since'],
-                    count=held['sleeps']) if held and held['sleeps'] >= STOPS else None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return dict(about, reasons=['state_unreadable'], parts=[], count=1,
-                    since=dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat())
-
-
-def could_not(profile, wake, error):
-    """The lane itself broke: it stopped too, for a reason of its own."""
-    state = load(profile)
-    stopped(state, wake, type(error).__name__)
-    save(profile, state)
-
-
-def off(profile):
-    """sueno.json has no recovery block any more: nothing of it runs, so nothing holds it."""
-    if (folder(profile) / 'recovery.json').exists():
-        state = load(profile)
-        if state.pop('stopped', None):
-            save(profile, state)
 
 
 # ---- the Topics that answer for themselves ------------------------------
@@ -881,15 +625,14 @@ def off(profile):
 def askable(cfg, profile, carried, wake):
     """The next part of each Topic that can be asked now: one question at a time, its oldest part first. Returns (the ones
     that may take the place of a part, the ones whose Topic was asked about a part last: for one sleep it can be
-    asked what it lives now, and its part only takes a place that nobody needs). The part whose turn nobody ended is not asked."""
-    state = prepare(cfg, profile)
+    asked what it lives now, and its part only takes a place that nobody needs). A part that was given to a reader by hand is not asked."""
+    state = load(profile)
     if state is None:
         return [], []
-    damaged, now = [], in_progress(profile)
-    left = settle(profile, state, damaged)[0]
-    if damaged or now and now['record'] is None:  # nobody knows which part has its answer, or is being read
+    damaged = []
+    left = [part for part in work(cfg, settle(profile, state, damaged)[0]) if not turns_of(profile, part)]
+    if damaged:  # nobody knows which part has its answer
         return [], []
-    left = [part for part in left if not now or part['id'] != now['record']['part']]
     cursors = harvest.load_cursors(harvest.state_paths(profile)[1])['sessions']
     busy = set(harvest.outstanding(cursors, [])[0]) | set(carried)
     named = {spec['conversation']: name for _, spec, name in harvest.named_entries(profile)}
@@ -926,7 +669,7 @@ def ask(profile, chosen, wake, now):
     return rid
 
 
-# ---- the parts that the sleep reads -------------------------------------
+# ---- one part, read by hand ----------------------------------------------
 
 def lives_in(spec, entry):
     """(the harness in which a conversation lives now, that harness's adapter): of its open session, or else of its `entry`."""
@@ -943,47 +686,26 @@ def reader_of(profile):
     """Who reads for this being: {harness, adapter, spec, entry}. It is a body of its own, in the harness in which most of its
     conversations live today (of two with the same number, the one that the profile names first), with the first of them
     as its configuration. Nothing chooses another one, and nothing takes its place.
-    Each entry is read once: whose it is and its adapter come from the same text, `entry`, and beside the effect the
-    permission asks that it is still that one (`harvest_permission.reader_lost`)."""
+    `entry` is the text that its adapter was taken from: beside the effect the permission asks that it still says the same
+    (`harvest_permission.reader_lost`)."""
     bodies = {}
     for _, spec, _ in harvest.named_entries(profile):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):  # the others say it
             text = harvest.entry_file(spec).read_text()
             entry = json.loads(text)
-            if harvest.decide(spec, profile['being'], entry) is None:
+            if harvest.decide(spec, profile['being']) is None:
                 harness, adapter = lives_in(spec, entry)
                 bodies.setdefault(harness, []).append(dict(adapter=adapter, spec=spec, entry=text))
     if not bodies:
-        raise Refused('no_reader', 'no conversation of the profile says in which harness this being lives')
+        raise ValueError('no_reader: no conversation of the profile says in which harness this being lives')
     harness = max(bodies, key=lambda name: len(bodies[name]))  # the first one of the most
     if harness not in TURNS:
-        raise Refused('no_reader', f'it lives in {harness}, and there is no isolated turn for it')
+        raise ValueError(f'no_reader: it lives in {harness}, and there is no isolated turn for it')
     return dict(bodies[harness][0], harness=harness)
-
-
-def native_turn(cfg, text, place, send, reader):
-    """Ask one model turn over `text`, isolated, of the body that `reader` says. `send` does the one call that lets it go to
-    the provider. What it said stays in `place`, and only `in_progress` reads it. Refused or ValueError, before `send`:
-    it cannot be asked; ValueError, when that is of the text."""
-    TURNS[reader['harness']](cfg, text, place, send, reader)
-
-
-def claude_turn(cfg, text, place, send, reader):
-    """With Claude Code: its program, its model and its account's way are those of the being's own Claude adapter."""
-    try:
-        claude_memory_provider.dispatch(reader['adapter'], SYSTEM + 'Your reply is your whole answer, with its block.', text,
-                                        place, output_tokens=OUTPUT_TOKENS, timeout=TURN_SECONDS, send=send)
-    except NotPermitted:  # nothing went
-        raise
-    except claude_memory_provider.ClaudeTurnFailure as failed:
-        raise Refused(failed.code) from None
-    except Exception as error:  # noqa: BLE001 - the program, the model or the account's way did not serve
-        raise Refused('reader_setup', f"the reader's program, model or account did not serve ({type(error).__name__})") from None
 
 
 def codex_turn(cfg, text, place, send, reader):
     """With native Codex, as the capture worker's reader: its profile names the program, the catalog and the credential."""
-    import bounded_native_turn
     from capturectl import digest
     from memory_models import BOUNDED_FORMATS
     try:
@@ -992,7 +714,7 @@ def codex_turn(cfg, text, place, send, reader):
         binary, catalog, credential = (sueno_watch.absolute_path(review[key], f'worker profile review.{key}')
                                        for key in ('binary', 'catalog', 'credential_file'))
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise Refused('no_reader', f'the worker profile names no native reader ({type(error).__name__})') from None
+        raise ValueError(f'no_reader: the worker profile names no native reader ({type(error).__name__})') from None
     [selected] = [name for name in BOUNDED_FORMATS if '-selected-' in name]  # the reader's own name for it
     request = dict(format=selected, source_scope='human-authorized-selected-context',
                    phase='capture', model='gpt-6.2-sol', reasoning_effort='low', output_token_limit=OUTPUT_TOKENS,
@@ -1002,170 +724,141 @@ def codex_turn(cfg, text, place, send, reader):
                              dict(role='user', content=text)])
     place.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = place / f'{digest(request)}.json'
-    try:
-        checkpoint(path, request)
-        with codex_memory_provider.at_work(place):
-            codex_memory_provider.dispatch(path, place, catalog, credential_file=credential, binary=binary, timeout=TURN_SECONDS, send=send)
-    except NotPermitted:  # nothing went: the request stays where it is, and goes later
-        raise
-    except bounded_native_turn.BoundedTurnFailure as failed:
-        code = failed.evidence.get('native_error') or failed.evidence['code']
-        if code in codex_memory_provider.OF_THE_REQUEST:
-            raise ValueError(f'it cannot be asked ({code})') from None
-        raise Refused(code) from None
-    except TimeoutError:
-        raise Refused('timeout') from None
-    except Exception as error:  # noqa: BLE001 - what the worker profile names did not serve
-        raise Refused('reader_setup', f"the reader's program, catalog or credential did not serve ({type(error).__name__})") from None
+    checkpoint(path, request)
+    codex_memory_provider.dispatch(path, place, catalog, credential_file=credential, binary=binary, timeout=TURN_SECONDS, send=send)
+
+
+def claude_turn(cfg, text, place, send, reader):
+    """With Claude Code: its program, its model and its account's way are those of the being's own Claude adapter."""
+    claude_memory_provider.dispatch(reader['adapter'], SYSTEM + 'Your reply is your whole answer, with its block.', text, place,
+                                    output_tokens=OUTPUT_TOKENS, timeout=TURN_SECONDS, send=send)
 
 
 TURNS = dict(codex=codex_turn, claude=claude_turn)  # by harness: the isolated turn that DMK has for each
 SAID = dict(codex=codex_memory_provider.said, claude=claude_memory_provider.said)  # and what it left
 
 
-def read_one(cfg, profile, part, wake, turn, place):
-    """Give one part to its reader. NotPermitted: it may not be read now. ValueError and Refused: it could not be asked. After
-    its text went, whatever this returns or raises says nothing: only `finish` does."""
-    reader = reader_of(profile)
+@contextlib.contextmanager
+def alone(profile):
+    """One `read` or `clean` at a time: refused while another one is at work. It ends with who has it, also when that is killed."""
+    with open(folder(profile) / 'read.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('another `read` or `clean` is at work: nothing was done') from None
+        yield
+
+
+def turns_of(profile, part):
+    """The place of each turn that was asked about a part, the last one last: `<number>-<harness of its reader>`."""
+    return sorted((folder(profile) / 'turns' / part['id']).glob('*-*'), key=lambda place: int(place.name.partition('-')[0]))
+
+
+def said(place):
+    return SAID[place.name.partition('-')[2]](place)
+
+
+def title_of(part):
+    return f"{part['title']}, part {part['n']} of {part['of']} [{name_of(part)}]"
+
+
+def how_it_went(place, saved):
+    """What is known of a turn, for who decides whether to ask for another part. What its provider said of use is as it said it."""
+    left = said(place)
+    return [f'answer: {saved}', f"file of the turn: {left['file']}", f"program: {left['ended']}",
+            *(f'use: {word}: {json.dumps(reading, ensure_ascii=False)}' for reading, word in left['use'] or []),
+            *([] if left['use'] else ['use: its provider said nothing of it'])]
+
+
+def save_answer(cfg, profile, part, place):
+    """Take in what a turn left, read it again, and say so. Returns (whether it is saved, that in words)."""
+    left = said(place)
+    if left['text'] is None:
+        return False, f"NOT saved: no answer that can be used ({left['why']})"
+    if permission.part_excluded(cfg, part):
+        return False, 'NOT saved: its conversation is excluded'
     try:
-        question = harvest.file_question(profile['being'], part, text=whole_text(cfg, part))
-    except NotPermitted:
-        raise
-    except (OSError, ValueError) as error:
-        raise Refused('part_text_unreadable', type(error).__name__) from None
+        harvest.accept_read(profile, part, left['text'], harness=place.name.partition('-')[2],
+                            answered_by=dict(turn=f"recovery:{name_of(part)}:{place.name}"))
+        kept = read_parts(profile).get(part['id']) or {}
+        if kept.get('answer_sha256') != hashlib.sha256(left['text'].encode()).hexdigest():
+            raise ValueError('what is saved is not what was answered')
+    except Exception as error:  # noqa: BLE001 - whatever it is, it is said, and the file of the turn stays
+        return False, f'NOT saved: {type(error).__name__}: {error}'
+    return True, f"saved, and read again: {len(kept['items'])} item(s)"
+
+
+def read(cfg, profile, what=None, *, save_it=False, ask_again=False):
+    """One part, at most one model turn, and it ends. Returns (whether its answer is saved, what is said of it). ValueError: nothing
+    went to anybody."""
+    state, damaged = load(profile), []
+    if state is None:
+        raise ValueError('nothing exported')
+    answers = read_parts(profile, damaged)
+    if damaged:
+        raise ValueError(f"nothing was asked: these saved answers cannot be read, and one may be of any part: {', '.join(map(str, damaged))}")
+    left = [p for p in by_hand(cfg, profile, state) if p['id'] not in answers and not p.get('why')]
+    part = only_one(left, what, 'that waits to be read by hand') if what else next((p for p in left if condition(cfg, p) == 'whole'), None)
+    if part is None:
+        raise ValueError(f'nothing to read by hand now: {len(left)} part(s) are left, and `status` says what each waits for')
+    before = turns_of(profile, part)
+    for place in before:
+        if said(place)['working']:
+            raise ValueError(f"nothing was asked: the reader of an earlier turn of {title_of(part)} is still working, on {said(place)['file']}")
+    if save_it and not before:
+        raise ValueError(f'{title_of(part)} has no earlier turn to save')
+    if before and not save_it and not ask_again:
+        raise ValueError('\n'.join([
+            f'nothing was asked: {title_of(part)} has an earlier turn, and its answer is not saved.', *how_it_went(before[-1], 'not saved'),
+            f'To save what it left, with no model: read {name_of(part)} --save. To ask again, which is another turn: read {name_of(part)} --ask-again']))
+    if save_it:
+        place = next((place for place in reversed(before) if said(place)['text'] is not None), before[-1])
+    else:
+        place = ask_reader(cfg, profile, part, len(before) + 1)
+    saved, words = save_answer(cfg, profile, part, place)
+    return saved, [title_of(part), *how_it_went(place, words)]
+
+
+def by_hand(cfg, profile, state):
+    """The parts that no Topic answers for: those of a Topic that the harvest does not ask any more too, once no question about them waits."""
+    named, asked = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}, requests_of(profile)
+    return [p for p in work(cfg, state['parts']) if p['reader'] == 'hand' or p['conversation'] not in named and not asked.get(
+        p['id'], (None,))[0]]
+
+
+def ask_reader(cfg, profile, part, number):
+    """Give one part to its reader, and return the place of its turn. ValueError: it did not go, and there is no turn."""
+    reader = reader_of(profile)
+    text = harvest.file_question(profile['being'], part, text=whole_text(cfg, part))
+    place, went = folder(profile) / 'turns' / part['id'] / f"{number}-{reader['harness']}", False
 
     def send(do):
-        begin(profile, part, reader['harness'], wake)  # before the permission: between that one and the effect there is nothing
+        nonlocal went
+        went = True
         try:
             return through(cfg, profile, 'give text to a reader', part, do, reader)
-        except NotPermitted:  # it did not go
-            close(profile)
+        except NotPermitted:
+            went = False
             raise
-    turn(cfg, question, place, send, reader)
-
-
-def tidy(profile, waiting):
-    """Delete what a turn that is over left: it has text. The place of the next turn of a part that waits is kept: what
-    was prepared there and not sent goes on. It is never called while a turn is in progress."""
-    keep = {(part['id'], str(part.get('turns', 0) + 1)) for part in waiting}
-    for place in (folder(profile) / 'turns').glob('*/*'):
-        if (place.parent.name, place.name) not in keep:
-            shutil.rmtree(place, ignore_errors=True)
-    for home in [*(folder(profile) / 'turns').glob('*'), folder(profile) / 'turns']:
-        with contextlib.suppress(OSError):  # it has something that is kept
-            home.rmdir()
-
-
-def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic):
-    """The parts that the sleep reads, at most PARTS_PER_SLEEP. Returns why it is held, or None. `guard` is asked before
-    each part. What does not end as it should ends the lane for this sleep; and, once a text went, until `finish` can end it."""
     try:
-        with alone(profile):
-            return read_waiting(cfg, profile, wake, guard, log, turn or native_turn, clock)
-    except Refused as busy:  # nothing else comes out as a Refused: each one of a part ends in it
-        log.append(f'recovery: this sleep reads no part ({busy})')
-        return None
+        place.mkdir(parents=True, mode=0o700)
+        TURNS[reader['harness']](cfg, text, place, send, reader)
+    except Exception as error:  # noqa: BLE001 - once it went, what its file says is what is known
+        if not went:
+            shutil.rmtree(place, ignore_errors=True)
+            raise ValueError(f'nothing was sent of {title_of(part)}: {type(error).__name__}: {error}') from None
+    return place
 
 
-def read_waiting(cfg, profile, wake, guard, log, turn, clock):
-    """`read_lane`, for the only one that has the lane."""
-    state = prepare(cfg, profile)
-    left_over = finish(cfg, profile, state)  # of a sleep that did not end it
-    if left_over and not left_over['ended']:  # the report says that it is switched off (`told`)
-        if left_over['why']:
-            log.append(f"recovery: the turn in progress could not be ended: {left_over['why']}")
-        return None
-    if left_over:
-        log.append('recovery: an earlier sleep did not end a turn. Its answer was in its file: it is saved, and nobody was asked again')
-    named, damaged = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}, []
-    waiting, answers = settle(profile, state, damaged)
-    tidy(profile, waiting)
-    if damaged:  # one of them may be the answer of a part that seems to wait
-        stopped(state, wake, 'saved_answer_unreadable')
-        save(profile, state)
-        log.append(f'recovery: nothing read, {len(damaged)} saved answer(s) cannot be read, and nobody knows of which part')
-        return None
-    asked = requests_of(profile)
-    # A Topic that the harvest does not ask any more gives its parts to the sleep, once no question about them waits. The part
-    # that was refused goes last: when the reason is its own, the others are read before it.
-    left = sorted((p for p in work(cfg, waiting) if p['reader'] == 'sleep' or p['conversation'] not in named and not asked.get(
-        p['id'], (None,))[0]),
-        key=lambda p: p.get('refused', 0))
-    if not left:
-        state.pop('stopped', None)
-        save(profile, state)
-        return None
-    if wake == (state.get('stopped') or {}).get('wake'):
-        save(profile, state)
-        log.append(f"recovery: it stopped in this sleep ({in_order(state['stopped']['reasons'])[-1]}); the next one goes on")
-        return None
-    if harvest.quota_state(profile)['state'] == 'insufficient':
-        stopped(state, wake, 'pool_below_minimum')
-        save(profile, state)
-        log.append('recovery: nothing read, the account pool is below its minimum')
-        return None
-    begun, read, tried = clock(), 0, 0
-    spent = sum(p.get('wake') == wake for p in state['parts'])  # this sleep, when it was cut and started again
-    for part in left:
-        if part.get('wake') == wake:
-            continue
-        if spent >= PARTS_PER_SLEEP or clock() - begun > LANE_SECONDS:
-            break
-        held = guard('reading of a recovered part')
-        if held:
-            save(profile, state)
-            return held
-        spent, tried, before = spent + 1, tried + 1, dict(part)
-        part.update(wake=wake, turns=part.get('turns', 0) + 1)  # the last sleep that took it up, and in how many
-        save(profile, state)
-        place, title = turn_of(profile, part['id'], part['turns']), f"{part['title']}, part {part['n']} of {part['of']} [{name_of(part)}]"
-        why = Refused('nothing_was_asked')
-        try:
-            read_one(cfg, profile, part, wake, turn, place)
-        except Exception as error:  # noqa: BLE001 - what it is worth, `finish` says
-            why = error
-        found = finish(cfg, profile, state)
-        if found and found['ended']:
-            read += 1
-            continue
-        if found:
-            log.append(f'recovery: {title}: {words(found)}. No other part is read in this sleep')
-            save(profile, state)
-            return None
-        if isinstance(why, NotPermitted):  # it goes back as it was, and it waits: nothing counts against it
-            spent, tried = spent - 1, tried - 1
-            part.clear()
-            part.update(before)
-            save(profile, state)
-            log.append(f'recovery: {title} was not read: {why}')
-            if why.stop:
-                return str(why)
-            continue
-        shutil.rmtree(place, ignore_errors=True)
-        if isinstance(why, ValueError):  # of its text: the others go on
-            unusable(part, str(why)[:200])
-            save(profile, state)
-            log.append(f'recovery: {title}: {why}')
-            continue
-        code = why.code if isinstance(why, Refused) else type(why).__name__
-        part['refused'] = part.get('refused', 0) + 1
-        stopped(state, wake, code, part)
-        log.append(f'recovery: it stopped at a refusal ({why if isinstance(why, Refused) else code}), at {title}; nothing was sent, nothing counts '
-                   'against its part, and the next sleep goes on')
-        break
-    if tried and wake != (state.get('stopped') or {}).get('wake'):
-        state.pop('stopped', None)
-    save(profile, state)
-    log.append(f'recovery: the sleep read {read} part(s)')
-    settle(profile, state)
-    return None
-
-
-def unusable(part, why):
-    """One turn about a part gave nothing, and that was of its text. The same turn is counted once."""
-    part['tries'] = sorted({*part.get('tries', []), part['turns']})
-    if len(part['tries']) >= TRIES:
-        part['why'] = f"read {len(part['tries'])} times with no usable answer ({why})"
+def clean(profile):
+    """Delete the files of the turns of the parts whose answer is saved. Returns of how many parts."""
+    state, answers, done = load(profile) or dict(parts=[]), read_parts(profile), 0
+    for part in state['parts']:
+        turns = turns_of(profile, part)
+        if turns and part['id'] in answers and not any(said(place)['working'] for place in turns):
+            shutil.rmtree(turns[0].parent)
+            done += 1
+    return done
 
 
 # ---- what is told -------------------------------------------------------
@@ -1176,71 +869,18 @@ def warnings(cfg):
             for key in permission.unexplained(cfg)]
 
 
-def told(cfg, profile):
-    """(the lines of this night, whether they say that it ended). From the saved records."""
-    state, warned = load(profile), [f'recovery: {line}' for line in warnings(cfg)]
-    if (found := in_progress(profile)) and not taken(profile):
-        warned.append(f"recovery: it is switched off since {stamp(harvest.parse_time(found['at']))}, and no sleep reads a part. Of its last "
-                      f'turn: {words(found)}. {way_out(found)}')
-    if state is None or state.get('ended'):
-        return warned, False
-    left, answers = settle(profile, state)
-    away = {p['id']: permission.part_excluded(cfg, p) for p in left}
-    kept_away, left = [p for p in left if away[p['id']]], [p for p in left if not away[p['id']]]
-    fresh = [done for a in answers.values() for done in a.get('applied', {}).values() if not done.get('told_at')]
-    written = sum(done['action'] == 'add-text' for done in fresh)
-    waiting = sum(len(a['items']) - len(set(a.get('consolidated', []))) for a in answers.values())
-    lines = warned + [f"recovery: {len(answers)} of {len(state['parts'])} part(s) read, {len(left)} left; written now: {written} "
-             f"memory(ies), {len(fresh) - written} other item(s)"
-             + (f'; {waiting} item(s) not decided yet' if waiting else '')]
-    able = harvest.eligibility(profile)
-    held = {spec['conversation']: able[name] for _, spec, name in harvest.named_entries(profile) if able[name]}
-    lines += [f'recovery: {title} answers for itself, and it cannot be asked: {held[key]}' for key, title in
-              {p['conversation']: p['title'] for p in left if p['reader'] == 'topic' and p['conversation'] in held}.items()]
-    lines += [f"recovery: what {one['title']} lived in the core before its first question is not exported: {one['why']}. "
-              'Export again when it can be read' for one in state.get('not_yet') or []]
-    lost_core = {p['id']: permission.core_lost(profile, p) for p in left}
-    lines += [f"recovery: {p['title']}, part {p['n']} of {p['of']} [{name_of(p)}] waits: {lost_core[p['id']]}"
-              for p in left if lost_core[p['id']]]
-    lines += [f"recovery: {p['title']}, part {p['n']} of {p['of']} [{name_of(p)}] waits: its text is not whole. "
-              '`harvest_recovery.py export --apply` gives it again, when its messages give the very same one'
-              for p in left if not lost_core[p['id']] and condition(cfg, p) == 'damaged']
-    lines += [f"recovery: the last export gave again {one['gave']} of the {one['cut']} part(s) of {one['title']} whose text is not "
-              'whole. The others wait: what their messages give now is not the text that was cut'
-              for one in state.get('short', {}).values()]
-    if left:
-        return lines, False
-    lost, unknown = [p for p in state['parts'] if p.get('why')], sum(state.get('unknown_writers', {}).values())
-    try:
-        later = sum(p['messages'] for p in export(cfg, profile)[0]['parts'][len(state['parts']):])
-        since = later and f'{later} message(s) written after the export of {stamp(harvest.parse_time(state["exported_at"]))}'
-    except (OSError, ValueError, sqlite3.Error) as error:
-        since = f'whatever was written after the export, which could not be looked at ({type(error).__name__})'
-
-    out = [f"{p['title']}, part {p['n']} of {p['of']}: {p['why']} [{name_of(p)}]" for p in lost]
-    out += [f"{one['title']}, {one['messages']} message(s): {one['why']} [{short_name(one['conversation'])}]"
-            for one in state['left_out']]
-    out += [f"{p['title']}, part {p['n']} of {p['of']}: not harvested, {away[p['id']]}" for p in kept_away]
-    out += [f'{unknown} text(s) that came through a client, with nothing that says that the person wrote them'] * bool(unknown)
-    out += [f"{state['outside']} message(s) of chats that recovery `chats` does not name, and nothing of them was read"] * bool(
-        state.get('outside'))
-    out += [f'{since}: `harvest_recovery.py export --apply` adds it'] * bool(since)
-    lines.append(f"recovery ended: {len(answers)} part(s) of {len({a['destination'] for a in answers.values()})} "
-                 'conversation(s) read. ' + ('Left out:' if out or state.get('not_yet') else 'Nothing was left out.'))
-    lines += [f'left out: {line}' for line in out]
-    if lost or state['left_out']:
-        lines.append('to put one back: harvest_recovery.py again <what is between [ ]> --config <sueno.json>')
-    if waiting:
-        lines.append(f'{waiting} item(s) of it are not written, each one named here with why. To give one up: session_harvest.py '
-                     'consolidate --apply --drop <request>#<item>')
-    return lines, True
-
-
-def end(profile, now):
-    """The report that says it ended is written: it is not said again."""
+def left_unread(cfg, profile):
+    """For the report of a night: how many parts nobody read yet."""
     state = load(profile)
-    state['ended'] = now.isoformat()
-    save(profile, state)
+    left = work(cfg, settle(profile, state)[0]) if state else []
+    return [f'recovery: {len(left)} part(s) not read yet'] if left else []
+
+
+def waits_for(cfg, profile, part):
+    """Why a part that is left cannot be read as it is, or None."""
+    return permission.part_excluded(cfg, part) or permission.core_lost(profile, part) or (
+        'its text is not whole: `export --apply` gives it again, when its messages give the very same one'
+        if condition(cfg, part) == 'damaged' else None)
 
 
 # ---- by hand ------------------------------------------------------------
@@ -1248,6 +888,17 @@ def end(profile, now):
 def named_parts(state, what, chosen):
     return [p for p in state['parts'] if chosen(p) and (what == p['conversation'] or what == short_name(p['conversation'])
                                                         or len(what) >= 8 and p['id'].startswith(what))]
+
+
+def only_one(parts, what, which):
+    """The one part of these that a name says: a name of several is refused."""
+    parts = named_parts(dict(parts=parts), what, lambda p: True)
+    if not parts:
+        raise ValueError(f'no part {which} is named {what}')
+    if len(parts) > 1:
+        raise ValueError(f"that is the name of {len(parts)} parts, and it is one at a time: "
+                         + ', '.join(f"{name_of(p)} (part {p['n']} of {p['of']})" for p in parts))
+    return parts[0]
 
 
 def again(cfg, profile, what):
@@ -1270,9 +921,7 @@ def again(cfg, profile, what):
     asked = requests_of(profile)
     for part in parts:
         part.pop('why')
-        part.pop('tries', None)
         part['forgiven'] = asked.get(part['id'], (None, 0))[1]  # what counted until now does not count any more
-    state.pop('ended', None)
     save(profile, state)
     return len(parts)
 
@@ -1280,95 +929,30 @@ def again(cfg, profile, what):
 def leave_out(cfg, profile, what, why):
     """Leave one part out by hand. No other is touched: a name of several is refused."""
     state = load(profile) or dict(parts=[])
-    left, asked = {p['id'] for p in settle(profile, state)[0]}, requests_of(profile)
-    parts = named_parts(state, what, lambda p: p['id'] in left)
-    if not parts:
-        raise ValueError(f'no part that waits to be read is named {what}')
-    if len(parts) > 1:
-        raise ValueError(f"that is the name of {len(parts)} parts, and one is left out at a time: "
-                         + ', '.join(f"{name_of(p)} (part {p['n']} of {p['of']})" for p in parts))
-    if asked.get(parts[0]['id'], (None,))[0]:
+    part = only_one(settle(profile, state)[0] if state['parts'] else [], what, 'that waits to be read')
+    if requests_of(profile).get(part['id'], (None,))[0]:
         raise ValueError('its Topic has a question about it: it can be left out once that is over')
-    parts[0]['why'] = why
-    held = state.get('stopped') or {}
-    if name_of(parts[0]) in held.get('parts', {}):
-        held['parts'].pop(name_of(parts[0]))
+    part['why'] = why
     save(profile, state)
     return 1
 
 
-def resume(cfg, profile, lose=False):
-    """Let the lane go on after a turn that no sleep could end. First its answer is saved, if it left one; and with an answer that
-    cannot be saved, or when nobody knows whether there is one, it is refused unless `lose`. Nothing else does it."""
-    state = load(profile)
-    found = finish(cfg, profile, state or dict(parts=[]))
-    if found is None or state is None and not lose:
-        raise ValueError('nothing exported' if found else 'it is not switched off')
-    nobody_works(profile)
-    if found['blocked'] and (lose or found['blocked'] == 'damaged' and found['answer'] == 'unreadable'):  # it is kept, with another name, and what the turn left is saved
-        path = answer_of(profile, found['record']['part'])
-        os.rename(path, path.with_name(f'{path.name}.damaged-{sueno_watch.now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}'))
-        sync_directory(path.parent)
-        found = finish(cfg, profile, state or dict(parts=[]))
-    if not found['ended']:
-        if found['answer'] not in ('saved', 'missing') and not lose:
-            raise ValueError(f'it stays switched off: {words(found)}. Fix that and try again; or, to delete whatever there is of that '
-                             'answer and ask for it again, resume --lose-the-answer')
-        record = found['record']
-        for part in state['parts'] if state and record and found['answer'] == 'missing' else []:
-            if part['id'] == record['part'] and found['of_the_text']:
-                unusable(part, found['why'])
-            elif part['id'] == record['part']:
-                part['refused'] = part.get('refused', 0) + 1
-        if state:
-            save(profile, state)  # before it is closed: a cut here leaves it switched off
-        if is_there(record_of(profile)):
-            close(profile)
-        if record:
-            shutil.rmtree(turn_of(profile, record['part'], record['turn']), ignore_errors=True)
-    if state and state.pop('stopped', None):
-        save(profile, state)
-    return 0
-
-
-def nobody_works(profile):
-    """ValueError when the reader of any turn still works, or that cannot be known: also when the record cannot be read."""
-    path = folder(profile) / 'turns'
-    try:
-        for part in sorted(os.listdir(path)) if is_there(path) else []:
-            path = folder(profile) / 'turns' / part
-            for turn in sorted(os.listdir(path)):
-                path = folder(profile) / 'turns' / part / turn / claude_memory_provider.EVENTS
-                if is_there(path) and claude_memory_provider.still_working(path.parent):
-                    raise ValueError(f'it stays switched off: {claude_memory_provider.STILL_WORKING}. Try again when what has {path} open '
-                                     'ends, or stop it')
-    except OSError as error:
-        raise ValueError(f'it stays switched off: nobody can tell whether its reader ended, {path} cannot be read ({type(error).__name__}). '
-                         'Repair it, or move it away, and try again') from None
-
-
-def off_now(profile):
-    """For `status`: what switched the lane off, or None."""
-    found = in_progress(profile)
-    return found and dict(since=found['at'], part=found['record'] and found['record']['part'][:8], paid_by_use=found['paid'],
-                          answer=found['answer'], reason=label(found), why=found['why'])
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('action', choices=('export', 'status', 'again', 'leave-out', 'resume'))
-    p.add_argument('what', nargs='?', help='again, leave-out: a part, or a conversation: the name in [ ] of the report, or its '
-                                           'key (after `--` when it begins with a dash)')
+    p.add_argument('action', choices=('export', 'status', 'read', 'clean', 'again', 'leave-out'))
+    p.add_argument('what', nargs='?', help='read, again, leave-out: a part, or a conversation: the name in [ ] that `status` gives, or its '
+                                           'key (after `--` when it begins with a dash). read without it: the next part')
     p.add_argument('--config', required=True)
-    p.add_argument('--apply', action='store_true', help='export: write the parts')
-    p.add_argument('--why', help='leave-out: the reason, which the report says')
-    p.add_argument('--lose-the-answer', action='store_true', help='resume: also when the answer cannot be saved or read. It is '
-                                                                 'deleted, and its text goes to a reader again')
+    p.add_argument('--apply', action='store_true')
+    p.add_argument('--why', help='leave-out: why that part is not read')
+    p.add_argument('--save', action='store_true', help='read: save what an earlier turn left, with no model')
+    p.add_argument('--ask-again', action='store_true', help='read: ask again, though an earlier turn left no saved answer. It is another turn')
     a = p.parse_args(argv)
-    if (a.action in ('again', 'leave-out')) != bool(a.what) or (a.action == 'leave-out') != bool((a.why or '').strip()):
+    if a.action in ('again', 'leave-out') and not a.what or a.action in ('export', 'status', 'clean') and a.what or (
+            a.action == 'leave-out') != bool((a.why or '').strip()):
         p.error('again and leave-out take one part or conversation, and leave-out its --why')
-    if a.lose_the_answer and a.action != 'resume':
-        p.error('--lose-the-answer is only of resume')
+    if (a.save or a.ask_again) and (a.action != 'read' or not a.what or a.save and a.ask_again):
+        p.error('--save or --ask-again is only of read, with its part')
     os.umask(0o077)
     import harvest_sueno
     made = 0
@@ -1376,17 +960,26 @@ def main(argv=None):
         cfg, profile, _ = harvest_sueno.load(a.config)
         for line in warnings(cfg):
             print(f'harvest_recovery: {line}', file=sys.stderr)
-        if (a.apply or a.what or a.action == 'resume') and harvest_sueno.wake_of(cfg)[1]:
+        if (a.apply or a.action in ('read', 'clean', 'again', 'leave-out')) and harvest_sueno.wake_of(cfg)[1]:
             raise ValueError('a sleep is running, and it writes the same state: try again when it ends')
-        with alone(profile) if a.apply or a.what or a.action == 'resume' else contextlib.nullcontext():
-            if a.action == 'export':
-                state, made = export(cfg, profile, apply=a.apply)
-            else:
-                made = again(cfg, profile, a.what) if a.action == 'again' else \
-                    leave_out(cfg, profile, a.what, a.why.strip()) if a.action == 'leave-out' else \
-                    resume(cfg, profile, a.lose_the_answer) if a.action == 'resume' else 0
-                state = load(profile)
-    except (ValueError, OSError, sqlite3.Error, Refused) as error:
+        if a.action in ('read', 'clean') and not folder(profile).is_dir():
+            raise ValueError('nothing exported')
+        if a.action == 'read':
+            with alone(profile):
+                saved, said_of_it = read(cfg, profile, a.what, save_it=a.save, ask_again=a.ask_again)
+            print('\n'.join(said_of_it))
+            return 0 if saved else 1
+        if a.action == 'clean':
+            with alone(profile):
+                print(f'the files of the turns of {clean(profile)} part(s) were deleted')
+            return 0
+        if a.action == 'export':
+            state, made = export(cfg, profile, apply=a.apply)
+        else:
+            made = again(cfg, profile, a.what) if a.action == 'again' else \
+                leave_out(cfg, profile, a.what, a.why.strip()) if a.action == 'leave-out' else 0
+            state = load(profile)
+    except (ValueError, OSError, sqlite3.Error) as error:
         print(f'harvest_recovery: {error}', file=sys.stderr)
         return 2
     if state is None:
@@ -1399,15 +992,16 @@ def main(argv=None):
         row.update(title=part['title'], reader=part['reader'], parts=row['parts'] + 1, read=row['read'] + (part['id'] in answers),
                    left_out=row['left_out'] + bool(part.get('why')),
                    **{k: row[k] + part[k] for k in ('messages', 'answers', 'chars')})
-    held = state.get('stopped')
-    if held:
-        held = dict(sleeps=held['sleeps'], times=held['times'], since=held['since'], reasons=in_order(held['reasons']), parts=[
-            dict(part=name_of(p), title=p['title'], n=p['n'], of=p['of']) for p in state['parts'] if name_of(p) in held['parts']])
+    written = bool(a.apply and made or a.what)
     print(json.dumps(dict(
-        made=made, written=bool(a.apply and made or a.what), conversations=rows, left_out=state['left_out'],
+        made=made, written=written, conversations=rows, left_out=[dict(one, name=short_name(one['conversation'])) for one in state['left_out']],
         parts_left_out=[dict(part=name_of(p), title=p['title'], n=p['n'], why=p['why']) for p in state['parts'] if p.get('why')],
-        not_exported=state.get('not_yet', []), not_given_again=state.get('short', {}), unknown_writers=state.get('unknown_writers', {}), outside=state.get('outside', 0), stopped=held,
-        switched_off=off_now(profile), ended=state.get('ended')), ensure_ascii=False, indent=1))
+        parts_left=[] if a.action == 'export' and not a.apply else [
+            dict(part=name_of(p), title=p['title'], n=p['n'], of=p['of'], reader=p['reader'], chars=p['chars'],
+                 turns=[str(place) for place in turns_of(profile, p)], waits_for=waits_for(cfg, profile, p))
+            for p in state['parts'] if p['id'] not in answers and not p.get('why')],
+        not_exported=state.get('not_yet', []), not_given_again=state.get('short', {}), unknown_writers=state.get('unknown_writers', {}),
+        outside=state.get('outside', 0)), ensure_ascii=False, indent=1))
     return 0
 
 

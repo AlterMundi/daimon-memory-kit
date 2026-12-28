@@ -269,10 +269,9 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
             else:
                 raise BoundedTurnFailure("unexpected_approval_or_tool_request", "unexpected native approval or tool request")
         elif method == "account/rateLimits/updated":  # of the account: it names no thread, and comes before the turn completes
-            reading = limits_reading(params)
-            if reading not in limits:
-                limits.append(reading)
-                retain("provider_limits", limits)
+            limits.append(dict(limits_reading(params), at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                               came="before its attempt" if attempt is None else "during its answer" if usage is None else "after its usage"))
+            retain("provider_limits", limits)
         elif thread is not None and params.get("threadId") == thread:
             if method in ("item/started", "item/completed"):
                 item = params["item"]

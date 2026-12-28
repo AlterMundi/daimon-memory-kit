@@ -13,8 +13,7 @@ import harvest_recovery as recovery
 import harvest_sueno
 import session_harvest as harvest
 from tests.test_harvest_recovery import (  # noqa: F401 - fixtures
-    BLOCK, LESSON, NOW, DAY, admissions, alone, core_profile, early, lived_there, native, night, nights, of, old, profile)
-from tests.test_sueno_writes import last_sleep
+    LESSON, NOW, DAY, admissions, alone, core_profile, early, lived_there, native, night, nights, of, old, profile)
 
 SCRIPTS = Path(recovery.__file__).parent
 GIVE, WRITE = 'give text to a reader', 'write a memory'
@@ -38,7 +37,7 @@ def answer_the_others(s):
 
 
 def without(s, conversation):
-    """The harvest does not ask this Topic any more: the sleep reads its parts."""
+    """The harvest does not ask this Topic any more: its parts are read by hand."""
     value = json.loads(s.profile_path.read_text())
     for source in harvest.inventory_sources(value):
         source['entries'] = [e for e in source['entries'] if e['conversation'] != conversation]
@@ -54,19 +53,19 @@ def test_a_reason_that_is_empty_excludes_the_same_and_is_warned_of(night, capsys
     assert recovery.main(['export', '--config', s.cfg, '--apply']) == 0
     assert '100:7 is in not_harvested with no reason' in capsys.readouterr().err
     s.configure(gateway_db=watched)
+    capsys.readouterr()
+    assert s.read() == 2 and '100:7 is in not_harvested with no reason' in capsys.readouterr().err
     s.night()
     assert s.state()['parts'] == [] and s.asked == [] and s.rows() == []
-    assert '100:7 is in not_harvested with no reason' in last_sleep(s)
 
 
-def test_an_empty_reason_after_the_export_reads_nothing_either(native):  # noqa: F811
+def test_an_empty_reason_after_the_export_reads_nothing_either(native, capsys):  # noqa: F811
     s = native
     s.reply = LESSON
     s.export()
     s.configure(not_harvested={'100:7': ''})
-    for _ in range(2):
-        s.night()
-        assert '100:7 is in not_harvested with no reason' in last_sleep(s)
+    assert s.read() == 2 and '100:7 is in not_harvested with no reason' in capsys.readouterr().err
+    s.night()
     assert s.wire == [] and s.rows() == [] and len(s.files()) == 1
 
 
@@ -89,7 +88,7 @@ def owned(monkeypatch):
 
 
 @pytest.mark.parametrize('change', CHANGES)
-@pytest.mark.parametrize('effect', ['sleep', 'topic', 'write'])
+@pytest.mark.parametrize('effect', ['read', 'topic', 'write'])
 def test_what_changes_while_the_core_is_asked_holds_the_effect(native, admissions, owned, effect, change):  # noqa: F811
     s = native
     s.old.put('DELETE FROM incoming_updates')
@@ -99,14 +98,16 @@ def test_what_changes_while_the_core_is_asked_holds_the_effect(native, admission
     if effect != 'topic':
         without(s, '100:2')
     if effect == 'write':
-        s.configure(consolidate_in_sleep=False)
-        s.night()
-        s.configure(consolidate_in_sleep=True)
-        assert len(s.wire) == 1 and s.rows() == []
+        assert s.read() == 0 and s.rows() == []
     owned.then(lambda: CHANGES[change][0](s))
-    s.night()
+    if effect == 'read':
+        assert s.read() == 2
+    else:
+        s.night()
     assert owned.left == [] and admissions == [] and s.rows() == [] and len(s.wire) == (effect == 'write')
     CHANGES[change][1](s)
+    if effect == 'read':
+        s.by_hand()
     assert (admissions, len(s.rows()), len(s.wire)) == ((['100:2'], 0, 0) if effect == 'topic' else ([], 1, 1))
 
 
@@ -134,23 +135,18 @@ BOUNDARIES = {
 
 @pytest.mark.parametrize('change', CHANGES)
 @pytest.mark.parametrize('boundary', BOUNDARIES)
-def test_nothing_goes_to_the_reader_of_the_sleep_after_a_cut_in_its_preparation(native, monkeypatch, boundary, change):  # noqa: F811
-    s, requests, dispatch = native, [], codex_memory_provider.dispatch
-    monkeypatch.setattr(codex_memory_provider, 'dispatch', lambda path, *args, **how: (
-        requests.append((path, path.read_bytes())), dispatch(path, *args, **how))[1])
+def test_nothing_goes_to_a_reader_after_a_cut_in_its_preparation(native, monkeypatch, boundary, change):  # noqa: F811
+    s = native
     s.export()
     [file], s.reply = s.files(), LESSON
     before = file.read_bytes()
     module, name, when = BOUNDARIES[boundary]
     left = after(monkeypatch, module, name, lambda: CHANGES[change][0](s), when)
-    s.night()
-    part = of(s, '100:7')
-    assert left == [] and s.wire == [] and s.rows() == [] and file.read_bytes() == before
-    assert not any(part.get(key) for key in ('why', 'tries', 'refused', 'turns')) and 'stopped' not in s.state()
-    assert requests[0][0].exists()  # what was prepared is kept
+    assert s.read() == 2 and left == [] and s.wire == [] and file.read_bytes() == before and not of(s, '100:7').get('why')
+    assert not list((recovery.folder(s.profile) / 'turns').glob('*/*'))  # nothing went: there was no turn
     CHANGES[change][1](s)
-    assert len(s.wire) == 1 and len(s.rows()) == 1 and len(requests) == 2 and requests[0] == requests[1]
-    assert s.files() == [] and not requests[0][0].exists()
+    s.by_hand()
+    assert len(s.wire) == 1 and len(s.rows()) == 1 and s.files() == []
 
 
 @pytest.mark.parametrize('change', CHANGES)
@@ -184,9 +180,16 @@ def test_nothing_is_written_after_a_cut_in_its_preparation(native, monkeypatch, 
         'the memory is searched': (harvest, 'possible_duplicate', lambda *args: True),
         'the guard has passed': (harvest_sueno, 'guard', lambda cfg, effect: effect == 'writing')}[boundary]
     left = after(monkeypatch, module, name, lambda: CHANGES[change][0](s), when)
-    s.night()
+    assert s.read() == 0
+    held = s.stop.exists()  # by STOP, before a sleep began
+    if not held:
+        s.night()
     assert left == [] and len(s.wire) == 1 and s.rows() == []
-    CHANGES[change][1](s)
+    if held:
+        s.stop.unlink()
+        s.night()
+    else:
+        CHANGES[change][1](s)
     assert len(s.wire) == 1 and len(s.rows()) == 1
     s.night()
     assert len(s.rows()) == 1
@@ -217,7 +220,7 @@ EFFECTS = {('bounded_native_turn', 'run_turn'): ("wire.send(reply)", 'send'),
            ('session_harvest', 'ask_writer'): ('runner(command, **how)', 'write'),
            ('session_harvest', 'perform'): ('put_text(target, mode, text)', 'write')}
 # How the permission gets there: each function gives `do` on, and does nothing else with it.
-WAYS = {('harvest_recovery', 'read_one'): 'through', ('harvest_recovery', 'send'): 'through', ('harvest_sueno', 'admit'): 'permitted', ('harvest_sueno', 'write'): 'permitted',
+WAYS = {('harvest_recovery', 'ask_reader'): 'through', ('harvest_recovery', 'send'): 'through', ('harvest_sueno', 'admit'): 'permitted', ('harvest_sueno', 'write'): 'permitted',
         ('harvest_sueno', 'permitted'): 'through', ('session_harvest', 'permit'): 'through', ('session_harvest', 'route_answers'): 'permit'}
 MODULES = ('harvest_recovery', 'harvest_sueno', 'session_harvest', 'harvest_permission', 'codex_memory_provider', 'bounded_native_turn',
            'claude_memory_provider')
@@ -321,7 +324,7 @@ def test_an_answer_cut_in_parts_is_the_same_after_a_night_excluded_and_nothing_o
     OPENED.clear()
     WATCHED.append(str(recovery.folder(s.profile) / 'parts') + '/')
     try:
-        s.night()
+        assert s.read() == 2
         s.night()
     finally:
         WATCHED.clear()
@@ -329,37 +332,28 @@ def test_an_answer_cut_in_parts_is_the_same_after_a_night_excluded_and_nothing_o
     s.configure(not_harvested={})
     assert {path: path.read_bytes() for path in s.files()} == before
     s.reader = lambda text: 'nothing new'
-    s.night()
+    s.by_hand()
     assert len(s.asked) == len(before) and s.files() == []
 
 
-@pytest.mark.parametrize('reader', ['sleep', 'topic'])
-def test_an_exclusion_that_arrives_in_the_night_leaves_the_files_shut_from_then_on(night, admissions, monkeypatch, reader):  # noqa: F811
-    s = night
-    if reader == 'topic':
-        lived_there(s)
-        of_it = lambda: of(s)
-    else:
-        s.asleep(8)
-        of_it = lambda: of(s, '100:8')
-
-    def away(*_):
-        if not WATCHED:
-            s.configure(not_harvested=dict(AWAY, **{'100:8': 'it moves'}))
-            WATCHED.append(str(recovery.folder(s.profile) / 'parts') + '/')
-        return 'nothing new'
+def test_an_exclusion_that_arrives_in_the_night_leaves_the_files_shut_from_then_on(night, admissions, monkeypatch):  # noqa: F811
+    s, ask = night, recovery.ask
+    lived_there(s)
     s.export()
-    s.reader = away
-    if reader == 'topic':  # its question is written, and not sent yet
-        ask = recovery.ask
-        monkeypatch.setattr(recovery, 'ask', lambda *args: (ask(*args), away())[0])
+
+    def asked_and_away(*args):  # its question is written, and not sent yet
+        rid = ask(*args)
+        s.configure(not_harvested=AWAY)
+        WATCHED.append(str(recovery.folder(s.profile) / 'parts') + '/')
+        return rid
+    monkeypatch.setattr(recovery, 'ask', asked_and_away)
     OPENED.clear()
     try:
         s.night()
-        assert WATCHED and not [path for _, path in OPENED if path.endswith(of_it()['file'].rpartition('/')[2])]
+        assert WATCHED and not [path for _, path in OPENED if path.endswith(of(s)['file'].rpartition('/')[2])]
     finally:
         WATCHED.clear()
-    assert admissions == [] and len(s.asked) == (reader == 'sleep')
+    assert admissions == [] and s.asked == []
 
 
 def shut(s, part):
@@ -371,7 +365,7 @@ def shut(s, part):
     return away
 
 
-@pytest.mark.parametrize('path', ['the sleep takes it up', 'a topic is chosen', 'the night is told', 'an export looks at another',
+@pytest.mark.parametrize('path', ['a reader is given it', 'a topic is chosen', 'they are counted', 'an export looks at another',
                                   'an export gives it again', 'it is put back', 'a question is made ready'])
 def test_an_exclusion_after_a_part_was_chosen_leaves_its_file_shut(native, admissions, monkeypatch, path):  # noqa: F811
     """Each path that opens a file, with the exclusion written between the choice of the part and the opening."""
@@ -393,9 +387,9 @@ def test_an_exclusion_after_a_part_was_chosen_leaves_its_file_shut(native, admis
         recovery.leave_out(cfg, profile, part['id'][:8], 'no')
     away = shut(s, part)
     module, name, when, do = {
-        'the sleep takes it up': (recovery, 'save', lambda _, state: any(p.get('turns') for p in state['parts']), s.night),
+        'a reader is given it': (recovery, 'by_hand', lambda *_: True, s.read),
         'a topic is chosen': (harvest, 'eligibility', lambda *_: True, lambda: recovery.askable(cfg, profile, set(), 'a-wake')),
-        'the night is told': (harvest, 'eligibility', lambda *_: True, lambda: recovery.told(cfg, profile)),
+        'they are counted': (recovery, 'load', lambda *_: True, lambda: recovery.left_unread(cfg, profile)),
         'an export looks at another': (recovery, 'code_of', lambda *_: True, s.export),
         'an export gives it again': (recovery.os, 'chmod', lambda *_: True, s.export),
         'it is put back': (permission, 'excluded', lambda *_: True, lambda: recovery.again(cfg, profile, part['id'][:8])),
@@ -411,7 +405,7 @@ def test_an_exclusion_after_a_part_was_chosen_leaves_its_file_shut(native, admis
     finally:
         WATCHED.clear()
     assert s.wire == [] and admissions == [] and Path(part['file']).read_bytes() == before
-    assert not any(of(s, conversation).get(key) for key in ('tries', 'refused', 'turns')) and 'stopped' not in s.state()
+    assert not any(of(s, conversation).get(key) for key in ('tries', 'refused'))
 
 
 def harvest_pending(s):
@@ -456,24 +450,23 @@ def test_a_question_whose_file_was_not_looked_at_waits_and_is_checked_when_it_is
     assert admissions == ['100:1']
 
 
-def test_a_request_that_waits_is_the_same_after_an_export_that_adds_a_part(native, monkeypatch):  # noqa: F811
-    s, requests, dispatch = native, [], codex_memory_provider.dispatch
-    monkeypatch.setattr(codex_memory_provider, 'dispatch', lambda path, *args, **how: (
-        requests.append((path, path.read_bytes())), dispatch(path, *args, **how))[1])
-    s.reply = 'nothing new'
+def test_a_part_whose_reading_was_held_is_the_same_after_an_export_that_adds_another(native, monkeypatch):  # noqa: F811
+    s, asked = native, []
+    s.reply = lambda request: (asked.append(request), 'nothing new')[1]
     s.export()
+    [path] = s.files()
+    before = path.read_bytes()
     module, name, when = BOUNDARIES['the reservation is written']
     after(monkeypatch, module, name, lambda: CHANGES['excluded'][0](s), when)
-    s.night()
-    assert len(requests) == 1 and s.wire == []
+    assert s.read() == 2 and s.wire == []
     s.configure(not_harvested={})
     s.old.message(7, 'written later', NOW - 1 * DAY)
-    assert len(s.export()['parts']) == 2
-    s.night()
-    assert len(requests) == 3 and requests[1] == requests[0] and len(s.wire) == 2
+    assert len(s.export()['parts']) == 2 and path.read_bytes() == before
+    s.by_hand()
+    assert len(s.wire) == 2
 
 
-def test_an_export_that_gives_fewer_parts_than_were_cut_says_so_and_the_others_wait(night):  # noqa: F811
+def test_an_export_that_gives_fewer_parts_than_were_cut_says_so_and_the_others_wait(night, capsys):  # noqa: F811
     s = night
     s.old.message(7, 'a question with a long answer', NOW - 9 * DAY, answer='a word ' * (125_000 // 7))
     s.export()
@@ -481,8 +474,10 @@ def test_an_export_that_gives_fewer_parts_than_were_cut_says_so_and_the_others_w
     for path in before:
         path.unlink()
     s.reader = lambda text: 'nothing new'
-    s.night()
-    assert last_sleep(s).count('its text is not whole') == len(before) and s.asked == []
+    assert s.read() == 2 and s.asked == []
+    capsys.readouterr()
+    assert recovery.main(['status', '--config', s.cfg]) == 0
+    assert [('its text is not whole' in p['waits_for']) for p in json.loads(capsys.readouterr().out)['parts_left']] == [True] * len(before)
     s.export()
     assert {path: path.read_bytes() for path in s.files()} == before  # also the message that is in two parts by one id
     for path in before:
@@ -491,10 +486,11 @@ def test_an_export_that_gives_fewer_parts_than_were_cut_says_so_and_the_others_w
     s.export()
     given = {path: path.read_bytes() for path in s.files()}
     assert 0 < len(given) < len(before) and all(before[path] == text for path, text in given.items())
-    s.night()
-    said = last_sleep(s)
-    assert f'gave again {len(given)} of the {len(before)} part(s) of Asleep' in said
-    assert len(s.asked) == len(given) and 'recovery ended' not in said
+    capsys.readouterr()
+    assert recovery.main(['status', '--config', s.cfg]) == 0
+    assert json.loads(capsys.readouterr().out)['not_given_again']['100:7'] == dict(title='Asleep', cut=len(before), gave=len(given))
+    s.by_hand()
+    assert len(s.asked) == len(given)
 
 
 def test_a_topic_that_is_excluded_for_many_nights_is_asked_once_when_that_ends(night, admissions):  # noqa: F811
@@ -522,7 +518,7 @@ def test_an_exclusion_keeps_nothing_that_is_read_already(night):  # noqa: F811
     s.export()
     [path] = s.files()
     s.reader = lambda text: 'nothing new'
-    s.night()
+    s.by_hand()
     path.write_text('what a cut left of a part that was read')
     s.configure(not_harvested={'100:7': 'it moves'})
     s.night()
@@ -543,14 +539,14 @@ def test_a_part_is_one_of_the_pieces_of_its_own_messages(monkeypatch):
 
 # 6. What worked goes on working.
 
-def test_a_stop_during_a_turn_keeps_its_answer_and_the_same_sleep_writes_it(native):  # noqa: F811
+def test_a_stop_during_a_turn_keeps_its_answer_and_the_next_sleep_writes_it(native):  # noqa: F811
     s = native
     s.export()
     s.reply = lambda request: (stop(s), LESSON)[1]
-    s.night()
+    assert s.read() == 0
     assert len(s.wire) == 1 and s.rows() == []
     s.stop.unlink()
-    s.sh('night')
+    s.night()
     assert len(s.wire) == 1 and len(s.rows()) == 1
 
 
@@ -558,26 +554,23 @@ def test_an_answer_that_ends_when_its_part_is_excluded_is_not_taken_in_and_waits
     s = native
     s.export()
     s.reply = lambda request: (s.configure(not_harvested=AWAY), LESSON)[1]
-    for _ in range(2):
-        s.night()
-        assert len(s.wire) == 1 and s.rows() == [] and recovery.read_parts(s.profile) == {}
-        assert 'its conversation is excluded' in last_sleep(s) and 'is not saved yet' in s.told()['recovery'][0][1]
-    assert recovery.main(['resume', '--config', s.cfg]) == 2 and '--lose-the-answer' in capsys.readouterr().err
-    s.reply = 'nothing new'
+    assert s.read() == 1 and 'NOT saved: its conversation is excluded' in capsys.readouterr().out
+    s.night()
+    assert len(s.wire) == 1 and s.rows() == [] and recovery.read_parts(s.profile) == {}
     s.configure(not_harvested={})
+    assert s.read(recovery.name_of(of(s, '100:7')), '--save') == 0
     s.night()  # and nobody is asked again
-    assert len(s.wire) == 1 and len(s.rows()) == 1 and 'recovery' not in s.told()
+    assert len(s.wire) == 1 and len(s.rows()) == 1
 
 
 def test_an_accepted_answer_waits_while_the_recovery_is_off_and_is_written_once(native):  # noqa: F811
     s = native
-    s.configure(consolidate_in_sleep=False)
     s.export()
     s.reply = LESSON
-    s.night()
+    assert s.read() == 0
     config = json.loads(Path(s.cfg).read_text())
     block = config.pop('recovery')
-    Path(s.cfg).write_text(json.dumps(dict(config, consolidate_in_sleep=True)))
+    Path(s.cfg).write_text(json.dumps(config))
     s.night()
     assert len(recovery.read_parts(s.profile)) == 1 and s.rows() == []
     s.configure(recovery=block)

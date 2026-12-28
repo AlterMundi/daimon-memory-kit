@@ -426,13 +426,12 @@ def turn_ordinal(turn_id):
     return int(match.group(1))
 
 
-def not_owned(spec, being, entry=None):
+def not_owned(spec, being):
     """Why a pair's store is not read as this being's own conversation, or None: its entry is of `being` and serves exactly
-    that conversation, and its core has it, with no arbiter. Whatever reading it raises is a reason too. `entry`: what was
-    read of entry.json, when it is that version that is asked about."""
+    that conversation, and its core has it, with no arbiter. Whatever reading it raises is a reason too."""
     key = spec['conversation']
     try:
-        entry = require(json.loads(entry_file(spec).read_text()) if entry is None else entry, dict, 'entry.json')
+        entry = require(json.loads(entry_file(spec).read_text()), dict, 'entry.json')
         if not isinstance(entry.get('being'), str) or entry['being'].casefold() != being.casefold():
             return f"entry.json is not {being}'s"
         if (entry.get('conversation') if isinstance(entry.get('conversation'), dict) else {}).get('id') != key:
@@ -450,19 +449,19 @@ def not_owned(spec, being, entry=None):
     return None
 
 
-def decide(spec, being, entry=None):
+def decide(spec, being):
     """One pair's decision, from its own declarations only: None (ask) or why it is held.
 
     A conjunction of exact equalities, so anything absent, empty, padded or of another type
     matches nothing and holds; nothing another entry declares can hold or release the pair.
     It never raises: whatever reading the pair's own data raises holds that pair only, and a
-    path of its own that is not absolute holds it as `path_rejected:<field>`. `entry` as in `not_owned`.
+    path of its own that is not absolute holds it as `path_rejected:<field>`.
     """
-    key, why = spec['conversation'], not_owned(spec, being, entry)
+    key, why = spec['conversation'], not_owned(spec, being)
     if why:
         return why
     try:
-        flags = (json.loads(entry_file(spec).read_text()) if entry is None else entry).get('flag_store')
+        flags = json.loads(entry_file(spec).read_text()).get('flag_store')
         if not isinstance(flags, str) or ownership([flags], key, {}) != ('owner', 'new'):
             return f'its own engine flag store does not say new for {key}'
     except Exception as error:  # noqa: BLE001 - anything from the pair's own data holds that pair only
@@ -615,13 +614,6 @@ def outstanding(cursors, notes):
     return by_destination, unmapped
 
 
-def check_answer(answer):
-    """ValueError, KeyError, TypeError or AttributeError when it has not the form of an accepted answer."""
-    if not isinstance(answer['request_id'], str) or not isinstance(answer['items'], list):
-        raise ValueError('not an accepted answer')
-    parse_time(answer['answered_at'])
-
-
 def saved_answers(profile, damaged=None):
     """(path, answer) for every accepted answer. A file that is not one is left as it is, its path is
     added to `damaged`, and the others go on: one broken file never stops a sleep or an apply."""
@@ -629,7 +621,9 @@ def saved_answers(profile, damaged=None):
     for path in sorted(folder.glob('*.json')) if folder.exists() else []:
         try:
             answer = json.loads(path.read_text())
-            check_answer(answer)
+            if not isinstance(answer['request_id'], str) or not isinstance(answer['items'], list):
+                raise ValueError('not an accepted answer')
+            parse_time(answer['answered_at'])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             if damaged is not None:
                 damaged.append(path)
@@ -1166,11 +1160,6 @@ def scrub(text):
     return text, found
 
 
-def block_of(match):
-    """The value of a harvest block. Half a letter (a lone surrogate), which no file can have, is a `?`."""
-    return json.loads(json.dumps(json.loads(match.group(1)), ensure_ascii=False).encode('utf-8', 'replace'))
-
-
 def parse_answer(raw):
     """Extract the closed harvest block; anything else in the answer stays retained only."""
     match = re.search(r'<harvest>(.*?)</harvest>', raw, re.S)
@@ -1178,7 +1167,7 @@ def parse_answer(raw):
         if re.search(r'(?i)\bnothing new\b|\bnada nuevo\b', raw):
             return []
         raise ValueError('answer has no <harvest> block')
-    value = block_of(match)
+    value = json.loads(match.group(1))
     if not isinstance(value, dict):  # `<harvest>[]</harvest>` and other shapes are invalid, not a crash
         raise ValueError('the harvest block must be a JSON object with an items list')
     items = value.get('items')
@@ -1245,7 +1234,7 @@ def parse_project_updates(raw):
     Raises ValueError when it is malformed; acceptance then treats it as absent and records why.
     The answering Topic updated its own project record; nothing here writes project files."""
     match = re.search(r'<harvest>(.*?)</harvest>', raw, re.S)
-    value = block_of(match) if match else {}
+    value = json.loads(match.group(1)) if match else {}
     updates = value.get('project_updates') if isinstance(value, dict) else None
     if updates is None:
         return None
@@ -1322,8 +1311,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
 
 
 def accept_read(profile, part, raw_answer, *, harness, answered_by, now=None):
-    """Accept what the sleep itself read in a given text: the same record, checks and attribution as any answer.
-    No session was asked, so no cursor moves: the saved answer is the mark that the part was read."""
+    """Accept what was read in a given text, with no session asked: the same record, checks and attribution as any answer.
+    No cursor moves: the saved answer is the mark that the part was read."""
     asked = dict(destination=part['conversation'], since_turn=0, through_turn=0, since=part['since'],
                  through_at=part['through'], first=True, recovered=part)
     record = answer_record(profile, part['id'], f"recovered:{part['conversation']}", asked, raw_answer, harness=harness,
@@ -1547,7 +1536,6 @@ def open_notices(profile):
     - unapplied: an accepted answer with items `consolidate --apply` has not written;
     - edge: a conversation with turns nobody asked about that will soon leave its lookback, as the last
       sleep found it (`mark_edges`), until a question covers them or the profile no longer names it;
-    - recovery: the lane that reads what was lived before stopped for the same reason in two sleeps running;
     - damaged: an answer file that cannot be read (one not named by a request ID is only in the
       sleep's report: its name is not repeated)."""
     def stamp(at):
@@ -1611,10 +1599,6 @@ def open_notices(profile):
         if REQUEST_ID.fullmatch(path.stem):
             changed = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
             found.append(notice('damaged', path.stem, changed, 0))
-    if (state_paths(profile)[0] / 'recovery').is_dir():
-        import harvest_recovery
-        held = harvest_recovery.notice(profile)
-        found += [dict(held, since=stamp(held['since']))] if held else []
     return found
 
 

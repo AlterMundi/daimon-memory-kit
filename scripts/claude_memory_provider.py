@@ -14,11 +14,10 @@ anybody, no memory and no kept session, in a home of its own that the caller del
 its own metadata, a copy of its configuration and a cache of plugins in the seat's directory, with nothing of the text.
 It tries once: no second seat, and no retry of what a limit refused.
 
-`dispatch` asks, and `said` is the one evaluation of what Claude Code left of it in the turn's place: whether there is an
-answer, and whether it was paid by use, past the plan of its account, which a seat does without being asked. The pool is
-told nothing from here, and nothing of an account is kept.
+`dispatch` asks, and `said` reads what Claude Code left of it in the turn's place: its answer, how its program ended, and each
+reading of use as its provider gave it, with what it says in words. It concludes nothing from them. The pool is told
+nothing from here, and nothing of an account is kept.
 """
-import contextlib
 import fcntl
 import http.client
 import importlib.util
@@ -32,12 +31,10 @@ from urllib.parse import urlsplit
 
 PLACEHOLDER = 'seat-proxy-placeholder-not-a-credential'  # what a seat proxy replaces by the login that it holds
 EVENTS = 'events.jsonl'  # in the place of a turn: what Claude Code said of it
-STILL_WORKING = 'its reader is still working'
-LATE = 'late'  # next to it, when it was stopped because it took too long: only a word for the report
+ENDED = 'ended'  # next to it: the exit code of its program, or that it was stopped because it took too long
 NEVER_MOVED = '/daimon/never-moved'  # a seat proxy answers 204 when it honours the header below
 NEVER_MOVED_HEADER = 'x-daimon-never-moved: 1'  # what a limit refuses comes back, and goes to no other account
 PROXY_SECONDS = 5
-REFUSALS = {401: 'unauthorized', 429: 'rateLimitExceeded', 529: 'serverOverloaded'}
 
 
 class ClaudeTurnFailure(ValueError):
@@ -117,98 +114,63 @@ def ask(command, how, send, run=subprocess.run):
     return send(lambda: run(command, **how))
 
 
-def limits_in(events):
-    said = [event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event']
-    return [info for info in said if isinstance(info, dict)]
-
-
-def by_use(info):
-    """Whether a reading says that its seat is past its plan and paid by use, in the three ways that Claude Code says it."""
-    return info.get('isUsingOverage') is True or info.get('overageInUse') is True or info.get('rateLimitType') == 'overage'
-
-
-def within_the_plan(info):
-    """Whether a reading says that it is not: which limit of the plan it is of, and that nothing past it is used. Without a
-    limit it is only what Claude Code supposes when its provider said nothing."""
-    return info.get('isUsingOverage') is False and isinstance(info.get('rateLimitType'), str) and not by_use(info)
+def use_in(reading):
+    """What a reading of use says, in words: only what Claude Code says itself. An empty one says nothing."""
+    if not isinstance(reading, dict):
+        return 'it does not say'
+    if reading.get('isUsingOverage') is True or reading.get('overageInUse') is True or reading.get('rateLimitType') == 'overage':
+        return 'paid by use'
+    # Without a limit of the plan it is only what Claude Code supposes when its provider said nothing.
+    return 'within the plan' if reading.get('isUsingOverage') is False and isinstance(reading.get('rateLimitType'), str) else 'it does not say'
 
 
 def still_working(place):
     """Whether the program that was asked in a place has not ended, whoever asked it: it has its file until then (`dispatch`)."""
-    with open(Path(place) / EVENTS, 'rb') as file:
-        try:
+    try:
+        with open(Path(place) / EVENTS, 'rb') as file:
             fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: who looks at the same time is no program
-        except BlockingIOError:
-            return True
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
     return False
 
 
 def said(place):
-    """What the turn of `place` said, whatever happened to who asked it: the only reader of its file.
-    `text`: its whole answer, or None and then `why`, a fixed label and never the provider's words; `of_the_text`: the model had
-    the text and gave no answer. `paid`: whether it was paid by use: True or False only when it is said, and otherwise None.
-    `read`: whether its file could be read, with its turn over: when not, there may be an answer in it, or there will be."""
-    not_known = dict(text=None, of_the_text=False, paid=None, read=False)
-    try:
-        if still_working(place):
-            return dict(not_known, why=STILL_WORKING)
-        raw = (Path(place) / EVENTS).read_bytes()
-    except FileNotFoundError:
-        raw = b''
-    except OSError as error:
-        return dict(not_known, why=f'its file cannot be read ({type(error).__name__})')
-    events, whole, lost = [], raw.endswith(b'\n'), False
-    for line in raw.splitlines():
+    """What the turn of `place` left: `text`, its whole answer, or None and then `why`; `use`: [(each reading, what it says in
+    words)]; `ended`: how its program did; `working`: whether it still runs; `file`: where all of it is, as it came."""
+    path, events, unread = Path(place) / EVENTS, [], 0
+    working = still_working(place)
+    for line in path.read_bytes().splitlines() if path.exists() else []:
         try:
             event = json.loads(line)
-        except ValueError:  # it was cut in it, or it is of nobody knows what
+        except ValueError:
             event = None
-        whole = whole and isinstance(event, dict)
-        lost = lost or not isinstance(event, dict) and (b'"result"' in line or b'"assistant"' in line)  # there was an answer in it
         events += [event] if isinstance(event, dict) else []
-    ended = any(event.get('type') == 'result' for event in events)
-    whole = whole and ended  # its answer is in one line; what may be in a line that nobody can read is whether it was paid
-    text, why, of_the_text = answer_in(events) if ended else (
-        None, 'timeout' if (Path(place) / LATE).is_file() else 'no_result', False)
-    limits = limits_in(events)
-    paid = True if any(map(by_use, limits)) else False if whole and limits and all(map(within_the_plan, limits)) else None
-    # Without an answer that can be taken in, only a file that shows that there is none says so.
-    if text is None and (lost or ended and not whole and why in ('another_model', 'no_text_in_the_answer')):
-        return dict(not_known, why='there may be an answer in its file, and it cannot be read', paid=paid)
-    if text is None and (why == 'no_text_in_the_answer' or not of_the_text and why != 'another_model') and any(map(words_in, events)):
-        return dict(not_known, why=f'it had begun to answer, and it did not end well: {why}', paid=paid)
-    return dict(text=text, why=why, of_the_text=of_the_text, paid=paid, read=True)
-
-
-def words_in(event):
-    """Whether it has something that the model wrote: it had begun to answer."""
-    message = event.get('message') or {} if event.get('type') == 'assistant' else {}
-    content = message.get('content') if message.get('model') != '<synthetic>' else None  # that is of Claude Code itself
-    return isinstance(content, list) and any(isinstance(piece, dict) and piece.get('text') for piece in content)
+        unread += not isinstance(event, dict)
+    text, why = answer_in(events) if any(event.get('type') == 'result' for event in events) else (None, 'it has no result')
+    ended = 'it is still working' if working else (Path(place) / ENDED).read_text() if (Path(place) / ENDED).exists() else \
+        'nobody knows how it ended: who asked it was cut'
+    return dict(text=text, why=why, file=path, working=working,
+                ended=ended + (f'; {unread} line(s) of its file cannot be read, and what they said is not known' if unread else ''),
+                use=[(reading, use_in(reading)) for reading in (
+                    event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event')])
 
 
 def answer_in(events):
-    """(the text of the answer, None, False) of a turn that ended; or (None, why there is none, whether that is of the text)."""
+    """(the text of the answer, None) of a turn that has a result, or (None, why it has none)."""
     final = next(event for event in reversed(events) if event.get('type') == 'result')
     replies = [event for event in events if event.get('type') == 'assistant']
     asked = next((event.get('model') for event in events if event.get('subtype') == 'init'), None)  # what it was run with
     used = {name for event in replies if (name := (event.get('message') or {}).get('model')) not in (None, '<synthetic>')}
     if used and not isinstance(asked, str) or any(name != asked and not name.startswith(f'{asked}-') for name in used):
-        return None, 'another_model', False
-    if final.get('is_error') is not False:
-        errors, status = {event.get('error') for event in replies}, final.get('api_error_status')
-        for of_the_text, code in ((final.get('terminal_reason') == 'prompt_too_long', 'contextWindowExceeded'),
-                                  ('max_output_tokens' in errors, 'max_output_tokens'),
-                                  (final.get('stop_reason') == 'refusal', 'the_model_refused')):
-            if of_the_text:
-                return None, code, True
-        if status in (None, 429) and any(info.get('status') == 'rejected' for info in limits_in(events)):
-            return None, 'usageLimitExceeded', False
-        return None, REFUSALS.get(status) or (f'http_{status}' if type(status) is int else
-                                              'unauthorized' if 'authentication_failed' in errors else 'terminal_failure'), False
+        return None, 'another model answered'
+    if final.get('is_error') is not False or final.get('stop_reason') == 'refusal':
+        labels = {name: final.get(name) for name in ('subtype', 'terminal_reason', 'api_error_status', 'stop_reason') if final.get(name)}
+        return None, f'its result is an error: {json.dumps(labels)}'
     if not used or not isinstance(final.get('result'), str) or not final['result'].strip():
-        return None, 'no_text_in_the_answer', bool(used)
-    return final['result'], None, False
+        return None, 'its result has no text of the model'
+    return final['result'], None
 
 
 def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
@@ -241,6 +203,7 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
     with open(Path(place) / EVENTS, 'wb') as events:
         fcntl.flock(events, fcntl.LOCK_EX | fcntl.LOCK_NB)  # of this opening, which the program has too: also when it outlives this process
         try:
-            ask(command, dict(how, stdout=events), send)
+            ended = f'it ended with exit code {ask(command, dict(how, stdout=events), send).returncode}'
         except subprocess.TimeoutExpired:
-            (Path(place) / LATE).touch()
+            ended = f'it was stopped: it took more than {timeout} seconds'
+        (Path(place) / ENDED).write_text(ended)
