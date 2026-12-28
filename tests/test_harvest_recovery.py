@@ -25,7 +25,7 @@ from tests.test_sueno_writes import DAY, alone, last_sleep  # noqa: F401 - fixtu
 
 SINCE = NOW - 20 * DAY
 TURN, GATHER, READER = recovery.native_turn, recovery.gather, recovery.reader_of  # the real ones
-CODEX = dict(harness='codex', adapter=None)
+CODEX = dict(harness='codex', adapter=None, said={})
 BLOCK = dict(since=SINCE.isoformat(), person='Nic', chats=['100'])
 LESSON = ONE_PRACTICE.format('{}')
 SAID = ('<harvest>{"items":[{"kind":"lesson","text":"Ada taught us to wait","destination":"dmk","why_durable":"w",'
@@ -114,7 +114,7 @@ def night(alone, old, monkeypatch):  # noqa: F811
             return s.reader(text)
         return send(give)  # as the adapter does
     monkeypatch.setattr(recovery, 'native_turn', turn)
-    monkeypatch.setattr(recovery, 'reader_of', lambda profile: dict(CODEX))  # which one it is has its own tests
+    monkeypatch.setattr(recovery, 'reader_of', lambda profile: dict(READER(profile), harness='codex'))  # which one it is has its own tests
 
     s.export = lambda: recovery.export(harvest_sueno.load(s.cfg)[0], harvest.load_profile(str(s.profile_path)), apply=True)[0]
     s.by_id = lambda asked: {rid: record for rid, record in s.pending().items() if rid in asked}

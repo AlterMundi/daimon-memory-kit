@@ -426,12 +426,13 @@ def turn_ordinal(turn_id):
     return int(match.group(1))
 
 
-def not_owned(spec, being):
+def not_owned(spec, being, entry=None):
     """Why a pair's store is not read as this being's own conversation, or None: its entry is of `being` and serves exactly
-    that conversation, and its core has it, with no arbiter. Whatever reading it raises is a reason too."""
+    that conversation, and its core has it, with no arbiter. Whatever reading it raises is a reason too. `entry`: what was
+    read of entry.json, when it is that version that is asked about."""
     key = spec['conversation']
     try:
-        entry = require(json.loads(entry_file(spec).read_text()), dict, 'entry.json')
+        entry = require(json.loads(entry_file(spec).read_text()) if entry is None else entry, dict, 'entry.json')
         if not isinstance(entry.get('being'), str) or entry['being'].casefold() != being.casefold():
             return f"entry.json is not {being}'s"
         if (entry.get('conversation') if isinstance(entry.get('conversation'), dict) else {}).get('id') != key:
@@ -449,19 +450,19 @@ def not_owned(spec, being):
     return None
 
 
-def decide(spec, being):
+def decide(spec, being, entry=None):
     """One pair's decision, from its own declarations only: None (ask) or why it is held.
 
     A conjunction of exact equalities, so anything absent, empty, padded or of another type
     matches nothing and holds; nothing another entry declares can hold or release the pair.
     It never raises: whatever reading the pair's own data raises holds that pair only, and a
-    path of its own that is not absolute holds it as `path_rejected:<field>`.
+    path of its own that is not absolute holds it as `path_rejected:<field>`. `entry` as in `not_owned`.
     """
-    key, why = spec['conversation'], not_owned(spec, being)
+    key, why = spec['conversation'], not_owned(spec, being, entry)
     if why:
         return why
     try:
-        flags = json.loads(entry_file(spec).read_text()).get('flag_store')
+        flags = (json.loads(entry_file(spec).read_text()) if entry is None else entry).get('flag_store')
         if not isinstance(flags, str) or ownership([flags], key, {}) != ('owner', 'new'):
             return f'its own engine flag store does not say new for {key}'
     except Exception as error:  # noqa: BLE001 - anything from the pair's own data holds that pair only

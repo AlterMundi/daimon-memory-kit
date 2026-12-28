@@ -730,9 +730,8 @@ def ask(profile, chosen, wake, now):
 
 # ---- the parts that the sleep reads -------------------------------------
 
-def lives_in(spec):
-    """(the harness in which a conversation lives now, that harness's adapter): of its open session, or else of its entry."""
-    entry = harvest.checked_entry(json.loads(harvest.entry_file(spec).read_text()))
+def lives_in(spec, entry):
+    """(the harness in which a conversation lives now, that harness's adapter): of its open session, or else of its `entry`."""
     began = (entry.get('conversation') or {}).get('harness')
     with closing(harvest.open_core_readonly(Path(entry['dir']) / 'core.sqlite')) as con:
         row = con.execute("SELECT json_extract(body, '$.harness') FROM docs WHERE kind='session' AND json_extract(body, "
@@ -743,26 +742,31 @@ def lives_in(spec):
 
 
 def reader_of(profile):
-    """Who reads for this being: {harness, adapter}. It is a body of its own, in the harness in which most of its
+    """Who reads for this being: {harness, adapter, spec, entry}. It is a body of its own, in the harness in which most of its
     conversations live today (of two with the same number, the one that the profile names first), with the first of them
-    as its configuration. Nothing chooses another one, and nothing takes its place."""
-    able, bodies = harvest.eligibility(profile), {}
-    for _, spec, name in harvest.named_entries(profile):
-        if able[name] is None:
-            with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):  # the others say it
-                harness, adapter = lives_in(spec)
-                bodies.setdefault(harness, []).append(adapter)
+    as its configuration. Nothing chooses another one, and nothing takes its place.
+    Each entry is read once: whose it is and its adapter come from the same text, `entry`, and beside the effect the
+    permission asks that it is still that one (`harvest_permission.reader_lost`)."""
+    bodies = {}
+    for _, spec, _ in harvest.named_entries(profile):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):  # the others say it
+            text = harvest.entry_file(spec).read_text()
+            entry = json.loads(text)
+            if harvest.decide(spec, profile['being'], entry) is None:
+                harness, adapter = lives_in(spec, entry)
+                bodies.setdefault(harness, []).append(dict(adapter=adapter, spec=spec, entry=text))
     if not bodies:
         raise Refused('no_reader', 'no conversation of the profile says in which harness this being lives')
     harness = max(bodies, key=lambda name: len(bodies[name]))  # the first one of the most
     if harness not in TURNS:
         raise Refused('no_reader', f'it lives in {harness}, and there is no isolated turn for it')
-    return dict(harness=harness, adapter=bodies[harness][0])
+    return dict(bodies[harness][0], harness=harness)
 
 
 def native_turn(cfg, text, place, send, reader):
     """One model turn over `text`, isolated, of the body that `reader` says. `send` does the one call that lets it go to
-    the provider. Returns the answer's text."""
+    the provider. Returns the answer's text. What it says of its account goes in `reader['said']`: `stop`, why no other part
+    may go, and `owed`, what its pool could not be told."""
     return TURNS[reader['harness']](cfg, text, place, send, reader)
 
 
@@ -771,7 +775,7 @@ def claude_turn(cfg, text, place, send, reader):
     import claude_memory_provider
     try:
         return claude_memory_provider.dispatch(reader['adapter'], SYSTEM + 'Your reply is your whole answer, with its block.', text,
-                                               place, output_tokens=OUTPUT_TOKENS, timeout=TURN_SECONDS, send=send)
+                                               place, output_tokens=OUTPUT_TOKENS, timeout=TURN_SECONDS, send=send, said=reader['said'])
     except NotPermitted:  # nothing went
         raise
     except claude_memory_provider.ClaudeTurnFailure as failed:
@@ -833,9 +837,9 @@ def codex_turn(cfg, text, place, send, reader):
 TURNS = dict(codex=codex_turn, claude=claude_turn)  # by harness: the isolated turn that DMK has for each
 
 
-def read_one(cfg, profile, part, wake, turn, place):
+def read_one(cfg, profile, part, wake, turn, place, said):
     """One turn about one part. ValueError: its answer is not usable. Refused: there is none, or it could not be kept.
-    NotPermitted: it may not be read now."""
+    NotPermitted: it may not be read now. `said`: what the turn says of its account, whatever comes of the part."""
     reader = reader_of(profile)
     try:
         question = harvest.file_question(profile['being'], part, text=whole_text(cfg, part))
@@ -844,7 +848,7 @@ def read_one(cfg, profile, part, wake, turn, place):
     except (OSError, ValueError) as error:
         raise Refused('part_text_unreadable', type(error).__name__) from None
     try:
-        answer = turn(cfg, question, place, lambda do: through(cfg, profile, 'give text to a reader', part, do), reader)
+        answer = turn(cfg, question, place, lambda do: through(cfg, profile, 'give text to a reader', part, do, reader), dict(reader, said=said))
         harvest.parse_answer(answer)
     except (Refused, ValueError):
         raise
@@ -859,6 +863,17 @@ def read_one(cfg, profile, part, wake, turn, place):
         raise
     except Exception as error:  # noqa: BLE001
         raise Refused('answer_not_kept', type(error).__name__) from None
+
+
+def tell_the_pool(state):
+    """Tell the account pool what it could not be told: that an account is out, and until when. Whether it has it now."""
+    import claude_memory_provider
+    try:
+        claude_memory_provider.leave_out(**state['owed'])
+    except Exception:  # noqa: BLE001 - until it is known, nothing is read
+        return False
+    del state['owed']
+    return True
 
 
 def tidy(profile, waiting):
@@ -881,6 +896,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
     named = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}
     waiting, answers = settle(profile, state)
     tidy(profile, waiting)
+    untold = bool(state.get('owed')) and not tell_the_pool(state)  # also when nothing is left to read
     asked = requests_of(profile)
     for part in state['parts']:
         cut_in = part.pop('begun', None)  # that sleep ended in the middle of it
@@ -905,6 +921,11 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         save(profile, state)
         log.append('recovery: nothing read, the account pool is below its minimum')
         return None
+    if untold:
+        stopped(state, wake, 'paid_use_not_recorded')
+        save(profile, state)
+        log.append('recovery: nothing read, the account pool could not be told that one of its accounts is out')
+        return None
     begun, read, tried = clock(), 0, 0
     spent = sum(p.get('wake') == wake for p in state['parts'])  # this sleep, when it was cut and started again
     for part in left:
@@ -921,8 +942,9 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
         part['begun'] = wake  # written before the turn: a sleep that is cut in it is seen by the next one
         save(profile, state)
         place, sent = folder(profile) / 'turns' / part['id'] / str(part['turns']), True
+        said = {}
         try:
-            read_one(cfg, profile, part, wake, turn, place)
+            read_one(cfg, profile, part, wake, turn, place, said)
             read += 1
         except NotPermitted as why:  # it goes back as it was, and it waits: nothing counts against it
             sent = why.used
@@ -948,9 +970,16 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
                 part['why'] = f'read {part["tries"]} times with no usable answer ({why})'
             log.append(f"recovery: {part['title']}, part {part['n']} of {part['of']}: no usable answer ({why})")
         finally:
+            if said.get('owed'):
+                state['owed'] = said['owed']
             if sent:
                 shutil.rmtree(place, ignore_errors=True)  # it has the text
         part.pop('begun', None)
+        if said.get('stop'):  # whatever came of this part, which is not read again for it
+            stopped(state, wake, said['stop'])
+            log.append(f"recovery: it stopped ({said['stop']}): its account went past its plan. What was answered is kept, and the next "
+                       'sleep goes on')
+            break
         save(profile, state)
     for part in left:
         part.pop('begun', None)  # of the one that was refused

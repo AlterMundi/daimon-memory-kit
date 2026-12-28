@@ -1,8 +1,11 @@
 """Who reads for a being, and the isolated turn of Claude Code. The program and the account pool are false ones, that run
 as real processes and say what they were given; no model runs, and nothing leaves this machine."""
 import json
+import sqlite3
 import stat
 import subprocess
+import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -28,14 +31,26 @@ print('not an event')
 '''
 BROKER = '''
 import json
+import sqlite3
+import time
 from pathlib import Path
 HERE = Path({here!r})
 def load_pool(path):
     return json.loads(Path(path).read_text())
+def Transaction(pool):
+    if (HERE / 'locked').exists():
+        raise sqlite3.OperationalError('database is locked')
+    db = sqlite3.connect(HERE / 'rotation.sqlite3')
+    db.execute('CREATE TABLE IF NOT EXISTS limits(email TEXT PRIMARY KEY, resets INTEGER NOT NULL)')
+    return db
+def slot_for_directory(pool, directory):
+    return next((dict(seat, email=seat['slot']) for seat in pool['accounts'] if seat['configurationDirectory'] == directory), None)
 def select_call(pool, *, now=None, exclude=()):
     with open(HERE / 'selected', 'a') as said:
         said.write(json.dumps(list(exclude)) + '\\n')
-    return pool
+    with Transaction(pool) as db:
+        out = {{email for (email,) in db.execute('SELECT email FROM limits WHERE resets > ?', (time.time(),))}}
+    return next((seat for seat in pool['accounts'] if seat['slot'] not in out), dict(reason='claude_subscription_pool_unavailable'))
 def record_usage(pool, native, observations, now=None, directory=None):
     (HERE / 'usage.json').write_text(json.dumps([native, observations, directory]))
     raise RuntimeError('its count could not be kept')
@@ -61,7 +76,7 @@ def failed(status, error, *, window=None, words='the provider\'s own words', fir
 
 
 @pytest.fixture
-def body(night, tmp_path):  # noqa: F811
+def body(night, tmp_path, monkeypatch):  # noqa: F811
     """`s.reads_by(way)`: the being lives in Claude, and its account goes by a pool or by a local proxy."""
     s, here = night, tmp_path / 'claude body'
     here.mkdir()
@@ -70,8 +85,15 @@ def body(night, tmp_path):  # noqa: F811
     program.chmod(0o700)
     broker.write_text(BROKER.format(here=str(here)))
     registry.write_text(f'[families."anthropic:opus"]\nharness = "claude"\nmodel = "{MODEL}"\n')
-    s.pool = lambda **seat: pool.write_text(json.dumps(seat))
-    s.pool(slot='slot-2', configurationDirectory='/seats/two', binary='/another/claude')
+    s.pool = lambda *seats: pool.write_text(json.dumps(dict(accounts=[
+        dict(slot=seat, configurationDirectory=f'/seats/{seat}', binary='/another/claude') for seat in seats])))
+    s.pool('two')
+
+    def limits():
+        with closing(sqlite3.connect(here / 'rotation.sqlite3')) as con:
+            return dict(con.execute('SELECT * FROM limits'))
+    s.limits = limits
+    s.lock = here / 'locked'
     s.replies = lambda events: (here / 'reply.json').write_text(json.dumps(events))
     s.calls = lambda: [json.loads(line) for line in (here / 'calls.jsonl').read_text().splitlines()] if (here / 'calls.jsonl').exists() else []
     s.selected = lambda: (here / 'selected').read_text().splitlines()
@@ -88,7 +110,14 @@ def body(night, tmp_path):  # noqa: F811
     s.ways = dict(pool=lambda: adapter(dict(s.options, **s.by_pool), s.other), proxy=lambda: adapter(s.options, dict(s.other, **PROXY)))
     s.place = tmp_path / 'place'
     s.turn = lambda given, text='the text', send=lambda do: do(): TURN(
-        harvest_sueno.load(s.cfg)[0], text, s.place, send, dict(harness='claude', adapter=given))
+        harvest_sueno.load(s.cfg)[0], text, s.place, send, dict(harness='claude', adapter=given, said=s.said))
+    s.said = {}
+
+    def lives(way):
+        monkeypatch.setattr(recovery, 'native_turn', TURN)
+        monkeypatch.setattr(recovery, 'reader_of', READER)
+        change(s, 0, adapter=s.ways[way]())
+    s.lives = lives
     return s
 
 
@@ -115,7 +144,8 @@ def test_the_reader_is_the_harness_in_which_most_of_its_conversations_live_today
     assert READER(s.profile)['harness'] == 'claude'  # one of each: the first that the profile names
     change(s, 2, adapters=dict(codex=dict(program='/the one it changed to', args=[])))
     moved(s, 2, 'coreagy', '100:3', 'codex')
-    assert READER(s.profile) == dict(harness='codex', adapter=json.loads(entry_of(s, 1).read_text())['adapter'])
+    reader = READER(s.profile)
+    assert reader['harness'] == 'codex' and reader['adapter'] == json.loads(entry_of(s, 1).read_text())['adapter']
     s.profile['inventory'][0]['entries'].pop(1)
     s.profile['inventory'][0]['entries'].pop(0)
     assert READER(s.profile)['adapter']['program'] == '/the one it changed to'
@@ -168,11 +198,9 @@ def test_a_being_that_lives_in_codex_is_read_by_its_codex(native, monkeypatch): 
 # What a turn of Claude Code is given.
 
 @pytest.mark.parametrize('way', ['pool', 'proxy'])
-def test_a_night_reads_with_the_claude_of_the_being_and_says_who_lived_it_and_who_read_it(body, monkeypatch, way):
+def test_a_night_reads_with_the_claude_of_the_being_and_says_who_lived_it_and_who_read_it(body, way):
     s = body
-    monkeypatch.setattr(recovery, 'native_turn', TURN)
-    monkeypatch.setattr(recovery, 'reader_of', READER)
-    change(s, 0, adapter=s.ways[way]())
+    s.lives(way)
     s.replies(answered(LESSON.replace('{}', 'patience').replace('"kind"', '"from":["e1","e2"],"kind"', 1)))
     s.export()
     s.night()
@@ -235,11 +263,9 @@ def test_a_body_with_no_way_of_its_own_reads_nothing_and_it_is_of_the_setup(body
 @pytest.mark.parametrize('reply,code', [
     (failed(429, 'rate_limit', window='five_hour'), 'usageLimitExceeded'), (failed(429, 'rate_limit'), 'rateLimitExceeded'),
     (failed(529, 'server_error'), 'serverOverloaded')])
-def test_the_first_refusal_for_quota_ends_the_lane_with_one_call(body, monkeypatch, way, reply, code):
+def test_the_first_refusal_for_quota_ends_the_lane_with_one_call(body, way, reply, code):
     s = body
-    monkeypatch.setattr(recovery, 'native_turn', TURN)
-    monkeypatch.setattr(recovery, 'reader_of', READER)
-    change(s, 0, adapter=s.ways[way]())
+    s.lives(way)
     s.asleep(8, 9)
     s.export()
     s.replies(reply)
@@ -258,18 +284,127 @@ def test_the_first_refusal_for_quota_ends_the_lane_with_one_call(body, monkeypat
 
 def test_a_pool_with_no_seat_left_gives_the_text_to_nobody(body):
     s = body
-    s.pool(reason='claude_subscription_pool_unavailable')
+    s.pool()
     with pytest.raises(recovery.Refused, match='pool_unavailable'):
         s.turn(s.ways['pool']())
     assert s.calls() == []
 
 
-def test_an_answer_that_was_paid_apart_leaves_that_seat_as_spent(body):
+# A seat that went past its plan, and an entry that changes.
+
+SOON = int(time.time()) + 3600
+BY_USE = dict(status='rejected', rateLimitType='overage', isUsingOverage=True, resetsAt=SOON)
+
+
+def paid(text='nothing new', **info):
+    events = answered(text)
+    events[2]['rate_limit_info'] = dict(BY_USE, **info)
+    return events
+
+
+@pytest.mark.parametrize('info,least,most', [
+    ({}, time.time() + 6.9 * 86400, time.time() + 7.1 * 86400),  # the reset of paid use says nothing of the plan's
+    (dict(status='allowed'), time.time() + 6.9 * 86400, time.time() + 7.1 * 86400),
+    (dict(resetsAt=None), time.time() + 6.9 * 86400, time.time() + 7.1 * 86400),
+    (dict(rateLimitType='five_hour'), SOON, SOON)],
+    ids=['by its own window', 'allowed', 'with no reset', 'by a window of the plan'])
+def test_past_its_plan_the_answer_is_kept_no_other_part_goes_and_the_pool_takes_another_seat(body, info, least, most):
     s = body
-    events = answered('x')
-    events[2]['rate_limit_info'].update(isUsingOverage=True)
-    s.replies(events)
-    assert s.turn(s.ways['pool']()) == 'x' and s.usage()[1][0]['status'] == 'rejected'
+    s.lives('pool')
+    s.asleep(8, 9)
+    s.export()
+    s.replies(paid(**info))
+    s.night()
+    assert len(s.calls()) == 1 and len(s.files()) == 2 and 'it stopped (paid_use)' in last_sleep(s)  # its part is read, and it is over
+    assert least <= s.limits()['two'] <= most
+    s.replies(answered('nothing new'))
+    s.night()
+    assert len(s.calls()) == 1 and 'pool_unavailable' in last_sleep(s)  # the next choice: there is no other seat
+    s.pool('two', 'three')
+    s.night()
+    assert [call['env']['CLAUDE_CONFIG_DIR'] for call in s.calls()] == ['/seats/two', '/seats/three', '/seats/three']
+    assert len({call['text'] for call in s.calls()}) == 3 and s.files() == []  # none was read twice
+
+
+def test_past_its_plan_by_a_proxy_the_lane_stops_too(body):
+    s = body
+    s.lives('proxy')
+    s.asleep(8)
+    s.export()
+    s.replies(paid())
+    s.night()
+    assert len(s.calls()) == 1 and len(s.files()) == 1 and 'it stopped (paid_use)' in last_sleep(s)
+
+
+def test_a_paid_answer_that_is_not_usable_stops_the_lane_too(body):
+    s = body
+    s.lives('pool')
+    s.asleep(8)
+    s.export()
+    s.replies(paid('<harvest>{broken'))
+    s.night()
+    assert len(s.calls()) == 1 and len(s.files()) == 2 and 'it stopped (paid_use)' in last_sleep(s) and s.limits()
+
+
+def test_while_the_pool_cannot_be_told_nothing_is_read(body, monkeypatch):
+    s = body
+    s.lives('pool')
+    s.asleep(8, 9)
+    s.export()
+    s.replies(paid())
+    ask = claude.ask
+
+    def then_locked(*args, **how):
+        s.lock.write_text('')
+        return ask(*args, **how)
+    monkeypatch.setattr(claude, 'ask', then_locked)
+    s.night()
+    monkeypatch.setattr(claude, 'ask', ask)
+    s.pool('two', 'three')
+    s.night()
+    assert len(s.calls()) == 1 and 'could not be told' in last_sleep(s) and 'paid_use_not_recorded' in s.told()['recovery'][0][0]
+    s.lock.unlink()
+    s.replies(answered('nothing new'))
+    s.night()
+    assert [call['env']['CLAUDE_CONFIG_DIR'] for call in s.calls()][1:] == ['/seats/three'] * 2 and 'owed' not in s.state()
+    assert 'recovery' not in s.told() and s.files() == []
+
+
+def test_a_slow_turn_that_already_said_it_is_paid_leaves_its_seat_out(body, monkeypatch):
+    s = body
+
+    def slow(command, **how):
+        raise subprocess.TimeoutExpired(command, how['timeout'], output='\n'.join(map(json.dumps, paid()[:3])).encode())
+    monkeypatch.setattr(claude.ask, '__defaults__', (slow,))
+    with pytest.raises(recovery.Refused, match='^timeout$'):
+        s.turn(s.ways['pool']())
+    assert s.said == dict(stop='paid_use') and 'two' in s.limits()
+
+
+@pytest.mark.parametrize('when', ['it is read', 'the text is asked for'])
+@pytest.mark.parametrize('what', ['its being', 'its adapter'])
+def test_an_entry_that_changes_after_it_was_proved_gives_no_text_to_what_it_names_now(body, monkeypatch, when, what):
+    s = body
+    s.lives('pool')
+    s.replies(answered(LESSON.replace('{}', 'patience')))
+    s.export()
+    before, left = entry_of(s, 0).read_text(), [True]
+    module, name = (recovery, 'lives_in') if when == 'it is read' else (recovery, 'whole_text')
+    real = getattr(module, name)
+
+    def swapped(*args):
+        if left:
+            left.clear()
+            change(s, 0, adapter=s.ways['proxy'](), **(dict(being='somebody else') if what == 'its being' else {}))
+        return real(*args)
+    monkeypatch.setattr(module, name, swapped)
+    s.night()
+    assert left == [] and s.calls() == [] and s.memories() == {} and len(s.files()) == 1 and 'the entry of its reader' in last_sleep(s)
+    [part] = s.state()['parts']
+    assert not any(part.get(key) for key in ('why', 'tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
+    entry_of(s, 0).write_text(before)
+    s.night()
+    assert len(s.calls()) == 1 and 'CLAUDE_CONFIG_DIR' in s.calls()[0]['env'] and s.files() == []
 
 
 REAL = [dict(type='assistant', message=dict(model=MODEL))]

@@ -9,18 +9,23 @@ Everything of the body comes from the arguments of its own Claude adapter in its
 
 There is no third way, and no way to pay for it apart: a key, another token or another provider's switch is never given
 to the program. No credential is read here. The turn has no tools, no MCP server, no settings, no instructions of
-anybody, no memory and no kept session, in a home of its own that the caller deletes. It tries once: no second seat,
-and no retry of what a limit refused.
+anybody, no memory and no kept session, in a home of its own that the caller deletes. With a pool, Claude Code still writes
+its own metadata, a copy of its configuration and a cache of plugins in the seat's directory, with nothing of the text.
+It tries once: no second seat, and no retry of what a limit refused.
+
+Past its plan a seat answers all the same and is paid by use. Such an answer is kept, and the seat is out for everybody.
 """
 import contextlib
 import importlib.util
 import json
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
 
 PLACEHOLDER = 'seat-proxy-placeholder-not-a-credential'  # what a seat proxy replaces by the login that it holds
+PLAN_SECONDS = 7 * 24 * 3600  # how long a seat on paid use is out when nothing says until when: the plan's longest window
 REFUSALS = {401: 'unauthorized', 429: 'rateLimitExceeded', 529: 'serverOverloaded'}
 
 
@@ -83,12 +88,41 @@ def ask(command, how, send, run=subprocess.run):
     return send(lambda: run(command, **how))
 
 
+def said_of_limits(events):
+    said = [event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event']
+    return [info for info in said if isinstance(info, dict)]
+
+
 def limits(events):
     """What the provider said of its windows, as the broker takes it. A window that is being paid apart is spent."""
-    said = [event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event']
     return [dict(window=info.get('rateLimitType'), utilization=info.get('utilization'), resetsAt=info.get('resetsAt'),
                  status='rejected' if info.get('isUsingOverage') is True else info.get('status'))
-            for info in said if isinstance(info, dict)]
+            for info in said_of_limits(events)]
+
+
+def out_until(events, now):
+    """(whether the seat is on paid use, until when it is out or None), by the rule of the core's Claude adapter (`Pool::read`):
+    the reset of paid use says nothing of the plan's."""
+    paid, until = False, None
+    for info in said_of_limits(events):
+        by_use, resets = info.get('isUsingOverage') is True, info.get('resetsAt')
+        known = type(resets) is int and resets > now and info.get('rateLimitType') != 'overage'
+        if by_use or info.get('status') == 'rejected' and known:
+            until = max(until or 0, resets if known else now + PLAN_SECONDS)
+        paid = paid or by_use
+    return paid, until
+
+
+def leave_out(broker, pool, directory, until):
+    """Keep everybody off a seat until then: the broker's own limit, written as the core's Claude adapter writes it (its
+    functions take one only for a window of the plan). A seat that the pool has no more is out already."""
+    broker = load_broker(broker)
+    pool = broker.load_pool(pool)
+    seat = broker.slot_for_directory(pool, directory)
+    if seat is not None:
+        with broker.Transaction(pool) as db:
+            db.execute('INSERT INTO limits VALUES(?,?) ON CONFLICT(email) DO UPDATE SET resets=MAX(limits.resets, excluded.resets)',
+                       (seat['email'], until))
 
 
 def answer_of(events, model):
@@ -117,9 +151,10 @@ def answer_of(events, model):
     return final['result']
 
 
-def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
+def dispatch(adapter, system, text, place, *, output_tokens, timeout, send, said):
     """The answer's text, of one turn of the body that `adapter` configures. `send(do)` does the one call that lets the
-    text go, or raises: then nothing went. ClaudeTurnFailure: there is no answer, and why. Any other error is of the setup."""
+    text go, or raises: then nothing went. `said` gets what the turn says of its account (`harvest_recovery.native_turn`).
+    ClaudeTurnFailure: there is no answer, and why. Any other error is of the setup."""
     options, env = values(adapter, '--option'), values(adapter, '--env')
     model, binary = model_of(options), absolute(options.get('claude'), 'program')
     pool = None
@@ -141,16 +176,29 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
     how = dict(input=text.encode(), capture_output=True, cwd=str(empty), timeout=timeout, env=dict(
         account, HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_MAX_RETRIES='0', CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(output_tokens)))
+    late = False
     try:
-        done = ask(command, how, send)
-    except subprocess.TimeoutExpired:
-        raise ClaudeTurnFailure('timeout') from None
+        out = ask(command, how, send).stdout
+    except subprocess.TimeoutExpired as error:
+        late, out = True, error.stdout or b''
     events = []
-    for line in done.stdout.decode(errors='replace').splitlines():
+    for line in out.decode(errors='replace').splitlines():
         with contextlib.suppress(ValueError):
             event = json.loads(line)
             events += [event] if isinstance(event, dict) else []
     if pool is not None:
         with contextlib.suppress(Exception):  # the broker's own count: an answer is not lost for it
             broker.record_usage(pool, None, limits(events), directory=seat['configurationDirectory'])
+    paid, until = out_until(events, int(time.time()))
+    if paid:
+        said['stop'] = 'paid_use'
+    if pool is not None and until:
+        owed = dict(broker=options['account-pool-broker'], pool=options['account-pool'],
+                    directory=seat['configurationDirectory'], until=until)
+        try:
+            leave_out(**owed)
+        except Exception:  # noqa: BLE001 - it is told again before anything else is read
+            said['owed'] = owed
+    if late:
+        raise ClaudeTurnFailure('timeout')
     return answer_of(events, model)
