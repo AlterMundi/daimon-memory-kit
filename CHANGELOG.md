@@ -8,7 +8,8 @@
 - The recovery is closed unless there is proof. `recovery/in-progress.json` says which part is being read, from before its
   text is sent until its answer is saved, read again and known not to be paid by use. The next sleep ends a turn that was cut
   with the answer that it left, and asks nobody again. Paid use, no usable answer, or not knowing wait for
-  `harvest_recovery.py resume`, which saves first what there is of the answer. The alert opens at once and says only what was checked.
+  `harvest_recovery.py resume`, which saves first what there is of the answer. Codex is known not to be paid by use only
+  when it says that its account has no credits. The alert opens at once and says only what was checked.
 
 ## [3.25.1] — 2026-12-28
 
