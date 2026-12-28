@@ -144,6 +144,18 @@ def alone(profile):
         yield
 
 
+def taken(profile):
+    """Whether somebody has the lane now: then a turn in progress is being read, and it waits for nobody."""
+    try:
+        with open(folder(profile) / 'lane.lock', 'rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:  # nobody ever had it, or nobody knows: what is in progress is told
+        return False
+    return False
+
+
 def begin(profile, part, harness, wake):
     """The one place where a part begins to be in progress: right before its text goes. Any error: it may not go. Two sleeps
     cannot be here at once: each one has the lane, whole, while it reads (`alone`)."""
@@ -831,6 +843,8 @@ def notice(profile):
     it stopped in STOPS sleeps running, for whatever reasons, or nobody can read where it is."""
     about = dict(state='recovery', request=str(uuid.uuid5(harvest.NAMESPACE, f"recovery:{profile['being']}")))
     found = in_progress(profile)
+    if found and taken(profile):
+        return None
     if found:
         return dict(about, off=True, paid=found['paid'], answer=found['answer'], since=found['at'], count=1, reasons=[label(found)],
                     parts=[found['record']['part'][:8]] if found['record'] else [])
@@ -1165,7 +1179,7 @@ def warnings(cfg):
 def told(cfg, profile):
     """(the lines of this night, whether they say that it ended). From the saved records."""
     state, warned = load(profile), [f'recovery: {line}' for line in warnings(cfg)]
-    if found := in_progress(profile):
+    if (found := in_progress(profile)) and not taken(profile):
         warned.append(f"recovery: it is switched off since {stamp(harvest.parse_time(found['at']))}, and no sleep reads a part. Of its last "
                       f'turn: {words(found)}. {way_out(found)}')
     if state is None or state.get('ended'):

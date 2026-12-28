@@ -874,6 +874,7 @@ def test_while_codex_is_asked_its_answer_is_not_called_missing(native):
 
     def reply(request):
         seen.append(recovery.off_now(s.profile))
+        assert recovery.notice(s.profile) is None and not any('switched off' in line for line in recovery.told(harvest_sueno.load(s.cfg)[0], s.profile)[0])
         return 'nothing new'
     s.reply = reply
     s.night()

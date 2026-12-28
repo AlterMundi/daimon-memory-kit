@@ -175,7 +175,7 @@ def said(place):
     # Without an answer that can be taken in, only a file that shows that there is none says so.
     if text is None and (lost or ended and not whole and why in ('another_model', 'no_text_in_the_answer')):
         return dict(not_known, why='there may be an answer in its file, and it cannot be read', paid=paid)
-    if text is None and not of_the_text and why != 'another_model' and any(map(words_in, events)):
+    if text is None and (why == 'no_text_in_the_answer' or not of_the_text and why != 'another_model') and any(map(words_in, events)):
         return dict(not_known, why=f'it had begun to answer, and it did not end well: {why}', paid=paid)
     return dict(text=text, why=why, of_the_text=of_the_text, paid=paid, read=True)
 

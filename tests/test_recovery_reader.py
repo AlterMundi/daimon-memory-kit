@@ -1253,10 +1253,11 @@ def test_without_the_permission_the_program_does_not_even_start(body, way):
     assert s.calls() == []
 
 
-def test_an_answer_and_then_an_error_is_not_called_missing(body):
+@pytest.mark.parametrize('end', [dict(subtype='error_during_execution', is_error=True), dict(subtype='success', is_error=False, result='')])
+def test_an_answer_that_its_last_line_does_not_have_is_not_called_missing(body, end):
     events = answered('nothing new')
     events[1] = dict(type='assistant', message=dict(model=MODEL, content=[dict(type='text', text=ORIGINAL)]))
-    events[3] = dict(type='result', subtype='error_during_execution', is_error=True)
+    events[3] = dict(end, type='result')
     s = asleep(body, 'pool', events)
     s.night()
     assert switched_off(s, False, answer='unknown') and resume(s) == 2 and len(s.calls()) == 1
