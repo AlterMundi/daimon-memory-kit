@@ -14,9 +14,11 @@ anybody, no memory and no kept session, in a home of its own that the caller del
 its own metadata, a copy of its configuration and a cache of plugins in the seat's directory, with nothing of the text.
 It tries once: no second seat, and no retry of what a limit refused.
 
-Past its plan a seat answers all the same and is paid by use. Such an answer is kept, and the seat is out for everybody.
+Past its plan a seat answers all the same and is paid by use. Such an answer is kept, and the pool is told
+once, by the opaque name of the account, that it is out. Nothing of an account is kept here.
 """
 import contextlib
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -117,36 +119,47 @@ def said_of_limits(events):
     return [info for info in said if isinstance(info, dict)]
 
 
+def by_use(info):
+    """Whether a reading says that its seat is past its plan and paid by use, in the three ways that Claude Code says it."""
+    return info.get('isUsingOverage') is True or info.get('overageInUse') is True or info.get('rateLimitType') == 'overage'
+
+
 def limits(events):
     """What the provider said of its windows, as the broker takes it. A window that is being paid apart is spent."""
     return [dict(window=info.get('rateLimitType'), utilization=info.get('utilization'), resetsAt=info.get('resetsAt'),
-                 status='rejected' if info.get('isUsingOverage') is True else info.get('status'))
-            for info in said_of_limits(events)]
+                 status='rejected' if by_use(info) else info.get('status')) for info in said_of_limits(events)]
 
 
-def out_until(events, now):
-    """(whether the seat is on paid use, until when it is out or None), by the rule of the core's Claude adapter (`Pool::read`):
-    the reset of paid use says nothing of the plan's."""
-    paid, until = False, None
-    for info in said_of_limits(events):
-        by_use, resets = info.get('isUsingOverage') is True, info.get('resetsAt')
-        known = type(resets) is int and resets > now and info.get('rateLimitType') != 'overage'
-        if by_use or info.get('status') == 'rejected' and known:
-            until = max(until or 0, resets if known else now + PLAN_SECONDS)
-        paid = paid or by_use
-    return paid, until
+def paid_until(events, now):
+    """Until when a seat that was paid by use is out: its plan's reset, or else the longest window. None: it was not. The
+    reset of paid use says nothing of the plan's."""
+    resets = [(info.get('resetsAt'), info.get('rateLimitType')) for info in said_of_limits(events) if by_use(info)]
+    return max((at if type(at) is int and at > now and window != 'overage' else now + PLAN_SECONDS
+                for at, window in resets), default=None)
 
 
-def leave_out(broker, pool, directory, until):
-    """Keep everybody off a seat until then: the broker's own limit, written as the core's Claude adapter writes it (its
-    functions take one only for a window of the plan). A seat that the pool has no more is out already."""
-    broker = load_broker(broker)
-    pool = broker.load_pool(pool)
-    seat = broker.slot_for_directory(pool, directory)
-    if seat is not None:
-        with broker.Transaction(pool) as db:
-            db.execute('INSERT INTO limits VALUES(?,?) ON CONFLICT(email) DO UPDATE SET resets=MAX(limits.resets, excluded.resets)',
-                       (seat['email'], until))
+def opaque(seat):
+    """The pool's name for an account, as the core's Claude adapter takes it (`seat.py`). A seat's directory and its place can
+    become another account's."""
+    return hashlib.sha256(seat['email'].encode()).hexdigest()
+
+
+def tell_the_pool(options, account, events, until):
+    """Tell the pool, once, what the provider said of `account`, and that it is out `until` then. Whether the pool has it."""
+    try:
+        broker = load_broker(options['account-pool-broker'])
+        pool = broker.load_pool(options['account-pool'])
+        seat = next(seat for seat in pool['accounts'] if opaque(seat) == account)
+        with contextlib.suppress(Exception):  # its count of the windows, which decides nothing here
+            # The directory is only how it takes an account: it comes from the same reading of the pool.
+            broker.record_usage(pool, None, limits(events), directory=seat['configurationDirectory'])
+        if until:  # the broker's own limit: its functions take one only for a window of the plan
+            with broker.Transaction(pool) as db:
+                db.execute('INSERT INTO limits VALUES(?,?) ON CONFLICT(email) DO UPDATE SET resets=MAX(limits.resets, excluded.resets)',
+                           (seat['email'], until))
+        return True
+    except Exception:  # noqa: BLE001 - an answer is not lost for it, and who asks decides what follows
+        return False
 
 
 def answer_of(events, model):
@@ -181,13 +194,14 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send, said
     ClaudeTurnFailure: there is no answer, and why. Any other error is of the setup."""
     options, env = values(adapter, '--option'), values(adapter, '--env')
     model, binary = model_of(options), absolute(options.get('claude'), 'program')
-    pool = None
+    account_id = None
     if 'account-pool' in options or 'account-pool-broker' in options:
         broker = load_broker(absolute(options.get('account-pool-broker'), 'account_pool_broker'))
         pool = broker.load_pool(absolute(options.get('account-pool'), 'account_pool'))
         seat = broker.select_call(pool)
         if 'reason' in seat:
             raise ClaudeTurnFailure('pool_unavailable')
+        account_id = opaque(seat)  # before anything goes: afterwards its directory may be another's
         account = dict(CLAUDE_CONFIG_DIR=seat['configurationDirectory'])
     else:
         account = proxy(env)
@@ -212,19 +226,10 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send, said
         with contextlib.suppress(ValueError):
             event = json.loads(line)
             events += [event] if isinstance(event, dict) else []
-    if pool is not None:
-        with contextlib.suppress(Exception):  # the broker's own count: an answer is not lost for it
-            broker.record_usage(pool, None, limits(events), directory=seat['configurationDirectory'])
-    paid, until = out_until(events, int(time.time()))
-    if paid:
-        said['stop'] = 'paid_use'
-    if pool is not None and until:
-        owed = dict(broker=options['account-pool-broker'], pool=options['account-pool'],
-                    directory=seat['configurationDirectory'], until=until)
-        try:
-            leave_out(**owed)
-        except Exception:  # noqa: BLE001 - it is told again before anything else is read
-            said['owed'] = owed
+    until = paid_until(events, int(time.time()))
+    known = account_id is not None and tell_the_pool(options, account_id, events, until)
+    if until:
+        said.update(stop='paid_use', excluded=known)
     if late:
         raise ClaudeTurnFailure('timeout')
     return answer_of(events, model)

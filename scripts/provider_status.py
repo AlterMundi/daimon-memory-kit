@@ -159,6 +159,12 @@ def harvest_notice(harvest):
                 'A person may be writing where it cannot see. Look at that store: its entry.json, core.sqlite and its -wal '
                 'and -shm files, their permissions and the disk. If the entry was retired, take it out of watch.entries '
                 'in sueno.json. It closes when a check reads it.')
+    if state == 'recovery' and harvest.get('off') is True:
+        return (f'The recovery of what was lived before is switched off since {since}: {reasons_said(harvest["reasons"])}. No sleep '
+                'reads a part until somebody switches it on.',
+                'An account of its reader answered past its plan, paid by use, and nobody knows that the account pool left it '
+                'out. The answer is kept and no part is lost; the harvest of each night goes on. Look at the pool and, once it '
+                'shows that account out: harvest_recovery.py resume --config <sueno.json>.')
     if state == 'recovery':
         parts = harvest['parts']
         at = f" It stopped at: {', '.join(parts[-6:])}{f' and {len(parts) - 6} more' if len(parts) > 6 else ''}." if parts else ''
