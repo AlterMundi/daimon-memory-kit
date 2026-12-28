@@ -9,6 +9,9 @@
   text is sent until its answer is saved, read again and known not to be paid by use. The next sleep ends a turn that was cut
   with the answer that it left, and asks nobody again. Paid use, no usable answer, or not knowing wait for
   `harvest_recovery.py resume`, which saves first what there is of the answer. The alert opens at once and says only what was checked.
+
+## [3.25.1] — 2026-12-28
+
 - A store that the silence watcher cannot read for an hour is told through the alerts, by its configured name.
   It held every sleep, or the one in progress, and nobody was told. It closes when the store can be read again.
 - A Topic that changed of harness to Antigravity has its native transcript located: its state directory is in the
