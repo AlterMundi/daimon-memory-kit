@@ -382,7 +382,8 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
      any, and the receipt of the turn keeps that (`provider_limits`: `has_credits`, `unlimited`, `used_percent`, `limit_reached`). With
      none, it was the plan. With credits, or with no reading, nobody knows, and it waits for `resume`: what was left of the plan is said
      before the answer is complete, and not at its end.
-   - Two sleeps at once (the unit runs once at a time, but `night` can be run by hand) give one text: only one can create the file.
+   - One at a time has the lane (`recovery/lane.lock`), whole: a sleep, or an order by hand that writes. The unit runs once at a time,
+     but `night` can be run by hand: the second sleep reads no part and its report says so, and an order is refused.
 
    The harvest of each night does not look at that file, and the Topics that answer for themselves go on.
 

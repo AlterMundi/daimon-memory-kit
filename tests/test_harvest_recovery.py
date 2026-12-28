@@ -1,13 +1,13 @@
 """What was lived before the harvest asked: exported once from the old store and from a Topic's own core, read by the
 sleep or by the Topic that lived it, and written on the path of every night. All of it is invented; no model runs."""
-import contextlib
 import datetime as dt
 import json
+import os
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
-import threading
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -821,48 +821,63 @@ def test_the_receipt_keeps_of_the_account_only_its_credits_and_its_plan(native):
         dict(has_credits=True, unlimited=False, used_percent=100, limit_reached=True)]
 
 
-@pytest.mark.parametrize('ends', [True, False], ids=['it ended', 'it was cut'])
-def test_of_two_sleeps_at_once_only_one_gives_a_part(night, monkeypatch, ends):
-    """The second one runs whole after the first one saw that nothing was in progress, and before it wrote that it is."""
+POINTS = ('prepare', 'finish', 'tidy', 'reader_of', 'begin', 'close', 'settle')
+
+
+@pytest.mark.parametrize('at', POINTS)
+def test_of_two_sleeps_at_once_only_one_has_the_lane(night, monkeypatch, capsys, at):
+    """The second one, and each order by hand that writes, come at any point of the first one. None of them does anything."""
     s = night
     s.asleep(8, 9, 10)
     s.export()
-    write, reader, others = recovery.checkpoint, s.reader, []
+    step, seen, state = getattr(recovery, at), [], recovery.folder(s.profile) / 'recovery.json'
 
-    def second(path, value):
-        write(path, value)
-        if value.get('schema') == recovery.OPEN and not others:
-            others.append(path)
-            if not ends:
-                s.reader = lambda text: (_ for _ in ()).throw(KeyboardInterrupt)
-            with contextlib.suppress(KeyboardInterrupt):
-                recovery.read_lane(harvest_sueno.load(s.cfg)[0], s.profile, 'another', lambda effect: None, [])
-            s.reader = reader
-    monkeypatch.setattr(recovery, 'checkpoint', second)
+    def second(*args, **how):
+        if not seen:
+            before, log = (len(s.asked), state.read_text()), []
+            seen.append(log)
+            recovery.read_lane(harvest_sueno.load(s.cfg)[0], s.profile, 'another', lambda effect: None, log)
+            with monkeypatch.context() as patched:
+                patched.setattr(harvest_sueno, 'wake_of', lambda cfg: (None, None))  # the unit's sleep ended, and this one is by hand
+                assert resume(s) == resume(s, '--lose-the-answer') == recovery.main(['again', '100:7', '--config', s.cfg]) == 2
+            assert (len(s.asked), state.read_text()) == before
+        return step(*args, **how)
+    read = recovery.read_waiting
+
+    def first(*args):
+        monkeypatch.setattr(recovery, at, second)
+        try:
+            return read(*args)
+        finally:
+            monkeypatch.setattr(recovery, at, step)
+    monkeypatch.setattr(recovery, 'read_waiting', first)
     s.night()
-    assert others and len(s.asked) == len(set(s.asked)) and len(s.asked) >= (3 if ends else 1)
-    assert ends or len(s.asked) == 1 and closed(s)
-    assert not list(recovery.folder(s.profile).glob('*.new'))
+    assert ['another_one_has_the_lane' in line for line in seen[0]] == [True] and 'another_one_has_the_lane' in capsys.readouterr().err
+    assert len(s.asked) == len(set(s.asked)) == 3 and 'recovery' not in s.told()
 
 
-def test_of_many_that_begin_at_the_same_time_one_does(night):
+def test_the_lane_is_free_when_who_had_it_is_killed(night):
     s = night
-    part = dict(s.export()['parts'][0], turns=1)
-    together, begun = threading.Barrier(8), []
+    s.export()
+    child = os.fork()
+    if not child:
+        with recovery.alone(s.profile):
+            os.kill(os.getpid(), signal.SIGKILL)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL
+    s.night()
+    assert len(s.asked) == 1 and 'recovery ended' in last_sleep(s)
 
-    def begin(name):
-        together.wait()
-        with contextlib.suppress(recovery.Refused):
-            recovery.begin(s.profile, part, 'codex', name)
-            begun.append(name)
-    for times in range(1, 21):
-        threads = [threading.Thread(target=begin, args=(str(n),)) for n in range(8)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        assert len(begun) == times and json.loads(recovery.record_of(s.profile).read_text())['wake'] == begun[-1]
-        recovery.close(s.profile)
+
+def test_while_codex_is_asked_its_answer_is_not_called_missing(native):
+    s, seen = native, []
+    s.export()
+
+    def reply(request):
+        seen.append(recovery.off_now(s.profile))
+        return 'nothing new'
+    s.reply = reply
+    s.night()
+    assert [(one['answer'], one['why']) for one in seen] == [('unknown', 'its reader has not ended')] and 'recovery ended' in last_sleep(s)
 
 
 def test_another_model_than_the_one_asked_is_of_the_setup(native):

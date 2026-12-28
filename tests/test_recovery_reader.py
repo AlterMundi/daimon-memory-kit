@@ -1128,7 +1128,7 @@ def test_with_no_room_for_the_record_nothing_is_asked(body, monkeypatch):
     write = recovery.checkpoint
 
     def full(path, value):
-        if value.get('schema') == recovery.OPEN:
+        if path == recovery.record_of(s.profile):
             raise OSError(errno.ENOSPC, 'no space')
         write(path, value)
     monkeypatch.setattr(recovery, 'checkpoint', full)
@@ -1175,7 +1175,7 @@ def test_resume_saves_the_answer_first_and_loses_one_only_when_it_is_told_to(bod
 
 def test_one_place_begins_a_turn_and_one_ends_it_and_nobody_else_reads_what_it_left():
     source = {name: Path(recovery.__file__).with_name(f'{name}.py').read_text() for name in ('harvest_recovery', 'harvest_sueno', 'session_harvest')}
-    assert source['harvest_recovery'].count('os.link(mine, record)') == source['harvest_recovery'].count('record_of(profile).unlink') == 1
+    assert source['harvest_recovery'].count('checkpoint(record_of(') == source['harvest_recovery'].count('record_of(profile).unlink') == 1
     assert source['harvest_recovery'].count('    begin(') + source['harvest_recovery'].count('SAID[') == 2
     assert not any('in-progress' in source[name] or 'in_progress' in source[name] for name in ('harvest_sueno', 'session_harvest'))
 
@@ -1251,3 +1251,12 @@ def test_without_the_permission_the_program_does_not_even_start(body, way):
     with pytest.raises(permission.NotPermitted):
         s.turn(s.ways[way](), send=no)
     assert s.calls() == []
+
+
+def test_an_answer_and_then_an_error_is_not_called_missing(body):
+    events = answered('nothing new')
+    events[1] = dict(type='assistant', message=dict(model=MODEL, content=[dict(type='text', text=ORIGINAL)]))
+    events[3] = dict(type='result', subtype='error_during_execution', is_error=True)
+    s = asleep(body, 'pool', events)
+    s.night()
+    assert switched_off(s, False, answer='unknown') and resume(s) == 2 and len(s.calls()) == 1

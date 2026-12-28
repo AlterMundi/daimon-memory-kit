@@ -6,6 +6,8 @@ skills, native memory, tools and session persistence. No native memory is enable
 semantic qualification.
 """
 
+import contextlib
+import fcntl
 import json
 import hashlib
 import os
@@ -183,6 +185,26 @@ OF_THE_REQUEST = {'contextWindowExceeded', 'request_frame_limit', 'response_fram
 ONCE_ANSWERED = {'model_or_usage_ceiling', 'terminal_failure', 'missing_completion_evidence'}  # with the usage of an answer
 
 
+@contextlib.contextmanager
+def at_work(root):
+    """While somebody asks the one bounded turn of `root`: its receipt gets the answer only at the end, and `said` waits for it."""
+    with open(Path(root) / "at-work.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def being_asked(root):
+    """Whether that is so now. Its program does not outlive who asks (`--die-with-parent`)."""
+    try:
+        with open(Path(root) / "at-work.lock", "rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: who looks at the same time asks nothing
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
 def said(root):
     """What the one bounded turn of `root` said, whatever happened to who asked it, as `claude_memory_provider.said`.
     `paid`: past its plan, native Codex goes on with the credits of the account when it has them, and does not say that it did. It says
@@ -191,6 +213,8 @@ def said(root):
     nothing of how the turn ended."""
     out = dict(text=None, why='no_result', of_the_text=False, paid=None, read=True)
     try:
+        if being_asked(root):
+            return dict(out, why="its reader has not ended", read=False)
         receipts = [json.loads(path.read_text()) for path in (Path(root) / "dispatches").iterdir() if path.suffix == ".json"]
     except FileNotFoundError:
         return out

@@ -40,6 +40,7 @@ Documented in docs/sueno.md.
 import argparse
 import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -129,24 +130,27 @@ def is_there(path):
     return True
 
 
+@contextlib.contextmanager
+def alone(profile):
+    """The lane, for one at a time: a sleep, from before it reads the state until its last turn is over, or an order by hand
+    that writes. The unit runs once at a time, but `night` can also be run by hand. Refused when another one has it.
+    No reader inherits it; it ends with who has it, also when that is killed."""
+    folder(profile).mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(folder(profile) / 'lane.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused('another_one_has_the_lane', 'a sleep, or an order by hand, is at work in the recovery') from None
+        yield
+
+
 def begin(profile, part, harness, wake):
-    """The one place where a part begins to be in progress: right before its text goes. Any error: it may not go.
-    No lock keeps two sleeps apart (the unit runs once at a time, and `night` can also be run by hand). This does: the record is
-    made whole under another name and linked to its own, and of two links only one is made. The saved answer is
-    looked for after that: another sleep may have read this same part, and closed, a moment ago."""
-    record, mine = record_of(profile), record_of(profile).with_name(f'in-progress.{uuid.uuid4()}.new')
-    try:
-        checkpoint(mine, dict(schema=OPEN, part=part['id'], turn=part['turns'], harness=harness, wake=wake,
-                              at=sueno_watch.now().isoformat()))
-        os.link(mine, record)
-    except FileExistsError:
-        raise Refused('something_is_in_progress') from None
-    finally:
-        mine.unlink(missing_ok=True)
-    sync_directory(record.parent)
-    if is_there(answer_of(profile, part['id'])):
-        close(profile)
+    """The one place where a part begins to be in progress: right before its text goes. Any error: it may not go. Two sleeps
+    cannot be here at once: each one has the lane, whole, while it reads (`alone`)."""
+    if is_there(record_of(profile)) or is_there(answer_of(profile, part['id'])):
         raise Refused('something_is_in_progress')
+    checkpoint(record_of(profile), dict(schema=OPEN, part=part['id'], turn=part['turns'], harness=harness, wake=wake,
+                                        at=sueno_watch.now().isoformat()))
 
 
 def close(profile):
@@ -986,7 +990,8 @@ def codex_turn(cfg, text, place, send, reader):
     path = place / f'{digest(request)}.json'
     try:
         checkpoint(path, request)
-        codex_memory_provider.dispatch(path, place, catalog, credential_file=credential, binary=binary, timeout=TURN_SECONDS, send=send)
+        with codex_memory_provider.at_work(place):
+            codex_memory_provider.dispatch(path, place, catalog, credential_file=credential, binary=binary, timeout=TURN_SECONDS, send=send)
     except NotPermitted:  # nothing went: the request stays where it is, and goes later
         raise
     except bounded_native_turn.BoundedTurnFailure as failed:
@@ -1040,7 +1045,16 @@ def tidy(profile, waiting):
 def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic):
     """The parts that the sleep reads, at most PARTS_PER_SLEEP. Returns why it is held, or None. `guard` is asked before
     each part. What does not end as it should ends the lane for this sleep; and, once a text went, until `finish` can end it."""
-    turn = turn or native_turn
+    try:
+        with alone(profile):
+            return read_waiting(cfg, profile, wake, guard, log, turn or native_turn, clock)
+    except Refused as busy:  # nothing else comes out as a Refused: each one of a part ends in it
+        log.append(f'recovery: this sleep reads no part ({busy})')
+        return None
+
+
+def read_waiting(cfg, profile, wake, guard, log, turn, clock):
+    """`read_lane`, for the only one that has the lane."""
     state = prepare(cfg, profile)
     left_over = finish(cfg, profile, state)  # of a sleep that did not end it
     if left_over and not left_over['ended']:  # the report says that it is switched off (`told`)
@@ -1350,14 +1364,15 @@ def main(argv=None):
             print(f'harvest_recovery: {line}', file=sys.stderr)
         if (a.apply or a.what or a.action == 'resume') and harvest_sueno.wake_of(cfg)[1]:
             raise ValueError('a sleep is running, and it writes the same state: try again when it ends')
-        if a.action == 'export':
-            state, made = export(cfg, profile, apply=a.apply)
-        else:
-            made = again(cfg, profile, a.what) if a.action == 'again' else \
-                leave_out(cfg, profile, a.what, a.why.strip()) if a.action == 'leave-out' else \
-                resume(cfg, profile, a.lose_the_answer) if a.action == 'resume' else 0
-            state = load(profile)
-    except (ValueError, OSError, sqlite3.Error) as error:
+        with alone(profile) if a.apply or a.what or a.action == 'resume' else contextlib.nullcontext():
+            if a.action == 'export':
+                state, made = export(cfg, profile, apply=a.apply)
+            else:
+                made = again(cfg, profile, a.what) if a.action == 'again' else \
+                    leave_out(cfg, profile, a.what, a.why.strip()) if a.action == 'leave-out' else \
+                    resume(cfg, profile, a.lose_the_answer) if a.action == 'resume' else 0
+                state = load(profile)
+    except (ValueError, OSError, sqlite3.Error, Refused) as error:
         print(f'harvest_recovery: {error}', file=sys.stderr)
         return 2
     if state is None:
