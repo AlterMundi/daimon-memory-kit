@@ -754,7 +754,7 @@ def read_parts(profile, damaged=None):
     if damaged is not None:  # a directory that cannot be listed looks like an empty one
         answers = harvest.state_paths(profile)[2]
         try:
-            if sum(name.endswith('.json') and not name.startswith('.') for name in os.listdir(answers)) != len(given) + len(bad):
+            if sum(name.endswith('.json') for name in os.listdir(answers)) != len(given) + len(bad):
                 bad.append(answers)
         except FileNotFoundError:
             pass
@@ -1264,9 +1264,7 @@ def resume(cfg, profile, lose=False):
     found = finish(cfg, profile, state or dict(parts=[]))
     if found is None or state is None and not lose:
         raise ValueError('nothing exported' if found else 'it is not switched off')
-    for file in (folder(profile) / 'turns').glob(f'*/*/{claude_memory_provider.EVENTS}'):  # also when its record cannot be read
-        if claude_memory_provider.still_working(file.parent):
-            raise ValueError(f'it stays switched off: {claude_memory_provider.STILL_WORKING}. Try again when what has {file} open ends, or stop it')
+    nobody_works(profile)
     if found['blocked'] and (lose or found['blocked'] == 'damaged' and found['answer'] == 'unreadable'):  # it is kept, with another name, and what the turn left is saved
         path = answer_of(profile, found['record']['part'])
         os.rename(path, path.with_name(f'{path.name}.damaged-{sueno_watch.now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}'))
@@ -1291,6 +1289,22 @@ def resume(cfg, profile, lose=False):
     if state and state.pop('stopped', None):
         save(profile, state)
     return 0
+
+
+def nobody_works(profile):
+    """ValueError when the reader of any turn still works, or that cannot be known: also when the record cannot be read."""
+    path = folder(profile) / 'turns'
+    try:
+        for part in sorted(os.listdir(path)) if is_there(path) else []:
+            path = folder(profile) / 'turns' / part
+            for turn in sorted(os.listdir(path)):
+                path = folder(profile) / 'turns' / part / turn / claude_memory_provider.EVENTS
+                if is_there(path) and claude_memory_provider.still_working(path.parent):
+                    raise ValueError(f'it stays switched off: {claude_memory_provider.STILL_WORKING}. Try again when what has {path} open '
+                                     'ends, or stop it')
+    except OSError as error:
+        raise ValueError(f'it stays switched off: nobody can tell whether its reader ended, {path} cannot be read ({type(error).__name__}). '
+                         'Repair it, or move it away, and try again') from None
 
 
 def off_now(profile):

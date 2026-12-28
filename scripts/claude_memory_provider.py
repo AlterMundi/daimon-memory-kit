@@ -164,22 +164,26 @@ def said(place):
         except ValueError:  # it was cut in it, or it is of nobody knows what
             event = None
         whole = whole and isinstance(event, dict)
-        lost = lost or not isinstance(event, dict) and b'"result"' in line  # there was an answer in it
+        lost = lost or not isinstance(event, dict) and (b'"result"' in line or b'"assistant"' in line)  # there was an answer in it
         events += [event] if isinstance(event, dict) else []
     ended = any(event.get('type') == 'result' for event in events)
     whole = whole and ended  # its answer is in one line; what may be in a line that nobody can read is whether it was paid
     text, why, of_the_text = answer_in(events) if ended else (
         None, 'timeout' if (Path(place) / LATE).is_file() else 'no_result', False)
-    limits, begun = limits_in(events), any(event.get('subtype') == 'init' for event in events)
+    limits = limits_in(events)
     paid = True if any(map(by_use, limits)) else False if whole and limits and all(map(within_the_plan, limits)) else None
-    if text is None and (lost or ended and not whole and not begun or not ended and any(map(words_in, events))):
+    # Without an answer that can be taken in, only a file that shows that there is none says so.
+    if text is None and (lost or ended and not whole and why in ('another_model', 'no_text_in_the_answer')):
         return dict(not_known, why='there may be an answer in its file, and it cannot be read', paid=paid)
+    if text is None and not ended and any(map(words_in, events)):
+        return dict(not_known, why=f'it had begun to answer, and it did not end: {why}', paid=paid)
     return dict(text=text, why=why, of_the_text=of_the_text, paid=paid, read=True)
 
 
 def words_in(event):
     """Whether it has something that the model wrote: it had begun to answer."""
-    content = (event.get('message') or {}).get('content') if event.get('type') == 'assistant' else None
+    message = event.get('message') or {} if event.get('type') == 'assistant' else {}
+    content = message.get('content') if message.get('model') != '<synthetic>' else None  # that is of Claude Code itself
     return isinstance(content, list) and any(isinstance(piece, dict) and piece.get('text') for piece in content)
 
 

@@ -1011,13 +1011,13 @@ def test_a_codex_answer_that_nobody_checked_is_not_lost_without_a_word(native, m
     assert len(s.wire) == 1 and 'is not known' in last_sleep(s) and resume(s) == 2 and resume(s, '--lose-the-answer') == 0
 
 
-@pytest.mark.parametrize('how', ['noise before its result', 'its result cut', 'noise before its first line', 'cut while it answered'])
+@pytest.mark.parametrize('how', ['noise before its result', 'its result cut', 'noise before its first line', 'noise before its words', 'cut while it answered'])
 def test_an_answer_that_may_be_in_the_file_is_never_called_missing(body, capsys, how):
     events = answered(ORIGINAL)
     if how == 'cut while it answered':
         events = [events[0], dict(type='assistant', message=dict(model=MODEL, content=[dict(type='text', text=ORIGINAL)]))]
     s = asleep(body, 'pool', events)
-    at = {'noise before its result': 3, 'noise before its first line': 0}.get(how)
+    at = {'noise before its result': 3, 'noise before its first line': 0, 'noise before its words': 1}.get(how)
     says(s, "say(ev[:3])\nprint(json.dumps(ev[3])[:-1], end='')" if how == 'its result cut' else
          f"for n, event in enumerate(ev):\n    print(('(node) warning ' if n == {at} else '') + json.dumps(event))")
     s.night()
@@ -1042,6 +1042,29 @@ def test_no_resume_goes_on_while_a_reader_works_even_with_a_record_that_cannot_b
         record.write_text('{cut')
         assert resume(s) == 2 and resume(s, '--lose-the-answer') == 2 and record.exists()
     assert resume(s) == 2 and resume(s, '--lose-the-answer') == 0
+
+
+@pytest.mark.parametrize('what', ['its file', 'its directory', 'all of them'])
+def test_no_resume_goes_on_when_nobody_can_tell_whether_a_reader_works(body, capsys, what):
+    s = asleep(body, 'pool', answered(ORIGINAL)[:3])
+    s.night()
+    [file] = (recovery.folder(s.profile) / 'turns').rglob(claude.EVENTS)
+    shut = dict(zip(('its file', 'its directory', 'all of them'), (file, file.parent.parent, recovery.folder(s.profile) / 'turns')))[what]
+    mode = shut.stat().st_mode
+    shut.chmod(0)
+    try:
+        assert resume(s) == 2 and resume(s, '--lose-the-answer') == 2 and 'move it away' in capsys.readouterr().err
+    finally:
+        shut.chmod(mode)
+    assert resume(s) == 0
+
+
+def test_words_of_claude_code_itself_are_no_answer(tmp_path):
+    def left(model):
+        (tmp_path / claude.EVENTS).write_text(''.join(json.dumps(event) + '\n' for event in [INIT, dict(
+            type='assistant', message=dict(model=model, content=[dict(type='text', text='API Error: 500')]))]))
+        return claude.said(tmp_path)
+    assert left('<synthetic>')['read'] and not left(MODEL)['read'] and 'did not end' in left(MODEL)['why']
 
 
 def test_who_looks_at_a_turn_is_not_taken_for_its_reader(body):
@@ -1127,7 +1150,10 @@ def test_an_answer_that_nobody_can_read_and_that_no_turn_explains_holds_the_lane
     assert s.calls() == [] and 'saved answer(s) cannot be read' in last_sleep(s)
     s.night()
     assert any('saved_answer_unreadable' in summary for summary, _ in s.told()['recovery']) and unread.read_text() == '{cut'
-    unread.unlink()
+    unread.rename(folder / '.a note.json')
+    s.night()
+    assert s.calls() == [] and '1 saved answer(s) cannot be read' in last_sleep(s)
+    (folder / '.a note.json').unlink()
     s.night()
     assert len(s.calls()) == 3
 
