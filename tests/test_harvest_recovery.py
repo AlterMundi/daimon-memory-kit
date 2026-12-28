@@ -89,6 +89,41 @@ class Old:
         return u
 
 
+def resume(s, *more):
+    return recovery.main(['resume', '--config', s.cfg, *more])
+
+
+def closed(s):
+    """No text goes to a reader until somebody says so: the report and the alert say it."""
+    [(summary, action)] = s.told()['recovery']
+    return 'switched off' in summary and 'resume' in action and 'it is switched off since' in last_sleep(s)
+
+
+def without_an_answer(s, reply='no block here'):
+    """The part that is read first gives no usable answer in each of its turns, and somebody says each time that it may go on."""
+    s.reader = lambda text: reply
+    for _ in range(recovery.TRIES):
+        s.night()
+        assert closed(s) and resume(s) == 0
+    s.night()
+
+
+def answer_to(place, harness, ask):
+    """Do `ask`, and what its turn left: the answer, or the error that says why there is none."""
+    why = None
+    try:
+        ask()
+    except recovery.NotPermitted:
+        raise
+    except Exception as error:  # noqa: BLE001
+        why = error
+    said = recovery.SAID[harness](place)
+    if said['text'] is not None:
+        return said['text']
+    raise why if isinstance(why, (recovery.Refused, ValueError)) and said['why'] == 'no_result' else (
+        ValueError if said['of_the_text'] else recovery.Refused)(said['why'])
+
+
 @pytest.fixture
 def old(tmp_path):
     store = Old(tmp_path / 'old.sqlite')
@@ -111,8 +146,16 @@ def night(alone, old, monkeypatch):  # noqa: F811
     def turn(cfg, text, place, send, reader):
         def give():
             s.asked.append(text)
-            return s.reader(text)
-        return send(give)  # as the adapter does
+            left = dict(state='failed', error_type='BoundedTurnFailure', failure=dict(code='usageLimitExceeded'))
+            try:
+                left = dict(state='completed', content=json.dumps(dict(answer=s.reader(text))))
+            except KeyboardInterrupt:
+                left = dict(state='started')
+                raise
+            finally:  # as native Codex leaves it
+                (place / 'dispatches').mkdir(parents=True)
+                (place / 'dispatches' / 'one.json').write_text(json.dumps(left))
+        send(give)  # as the adapter does
     monkeypatch.setattr(recovery, 'native_turn', turn)
     monkeypatch.setattr(recovery, 'reader_of', lambda profile: dict(READER(profile), harness='codex'))  # which one it is has its own tests
 
@@ -320,8 +363,10 @@ def test_the_first_refusal_ends_the_lane_and_the_next_sleep_goes_on_from_there(n
     s.reader = reader
     s.night()
     assert len(s.asked) == 2 and list(s.memories()) == ['before the limit']
-    assert 'it stopped at a refusal (usageLimitExceeded)' in last_sleep(s) and '1 of 3 part(s) read, 2 left' in last_sleep(s)
+    assert 'it left no usable answer (usageLimitExceeded). No other part is read' in last_sleep(s) and '1 of 3 part(s) read, 2 left' in last_sleep(s)
     assert s.current_wake()['state'] == 'done' and not s.stop.exists()
+    s.night()
+    assert len(s.asked) == 2 and closed(s) and resume(s) == 0  # nobody asks it again by itself
     s.night()
     assert len(s.asked) == 4 and s.asked[3] == s.asked[1] and 'recovery ended: 3 part(s)' in last_sleep(s)
     assert 'Nothing was left out' in last_sleep(s)
@@ -333,7 +378,8 @@ def test_a_part_with_no_usable_answer_is_tried_twice_and_left_out_with_why(night
     s.reader = lambda text: 'no block, with a private phrase'
     s.night()
     assert 'no usable answer (answer has no <harvest> block)' in last_sleep(s) and len(s.files()) == 1
-    s.night()
+    without_an_answer(s, 'no block, with a private phrase')
+    assert len(s.asked) == 2
     said = last_sleep(s)
     assert 'recovery ended: 0 part(s)' in said and 'left out: Asleep, part 1 of 1: read 2 times' in said
     assert 'private phrase' not in s.report() and s.rows() == []
@@ -366,7 +412,7 @@ def test_stop_or_the_persons_return_holds_the_lane(night, arrives):
     assert list(s.memories()) == ['read already'] and len(s.asked) == 2
 
 
-def test_a_sleep_that_dies_in_a_turn_leaves_no_text_and_counts_nothing(night):
+def test_a_sleep_that_dies_in_a_turn_asks_nobody_again_until_somebody_says_so(night):
     s = night
     s.export()
 
@@ -378,10 +424,11 @@ def test_a_sleep_that_dies_in_a_turn_leaves_no_text_and_counts_nothing(night):
     left = recovery.folder(s.profile) / 'turns' / 'of-the-cut-one'
     left.mkdir(parents=True)
     s.reader = lambda text: 'nothing new'
-    s.sh('night')  # the same sleep, started again, does not try it a second time
-    assert len(s.asked) == 1 and 'it stopped in this sleep (the_sleep_was_cut)' in last_sleep(s)
+    s.sh('night')
     s.night()
-    assert 'recovery ended: 1 part(s)' in last_sleep(s) and s.files() == [] and not left.exists()
+    assert len(s.asked) == 1 and closed(s) and resume(s) == 0 and not s.state()['parts'][0].get('tries')
+    s.night()
+    assert 'recovery ended: 1 part(s)' in last_sleep(s) and s.files() == [] and not left.exists() and 'recovery' not in s.told()
 
 
 def test_a_part_that_always_cuts_the_sleep_lets_the_others_be_read_and_is_told(night):
@@ -394,13 +441,12 @@ def test_a_part_that_always_cuts_the_sleep_lets_the_others_be_read_and_is_told(n
             raise KeyboardInterrupt
         return 'nothing new'
     s.reader = reader
-    for _ in range(2):
+    for asked in (1, 4):
         with pytest.raises(KeyboardInterrupt):
             s.night()
         s.sh('night')
-    assert len(s.asked) == 4 and '2 of 3 part(s) read, 1 left' in last_sleep(s)
-    [(summary, _)] = s.told()['recovery']
-    assert 'the_sleep_was_cut' in summary and 'in 2 sleep(s)' in summary and not s.state()['parts'][0].get('why')
+        assert len(s.asked) == asked and closed(s) and resume(s) == 0
+    assert '2 of 3 part(s) read, 1 left' in last_sleep(s) and not s.state()['parts'][0].get('why')
 
 
 def test_what_the_memory_has_already_is_held_and_not_written_twice(night):
@@ -614,7 +660,8 @@ def native(night, monkeypatch):
     monkeypatch.setattr(bounded_native_turn, 'Stdio', Wire)
     monkeypatch.setattr(bounded_native_turn, 'run_turn', run)
     s.place = s.tmp / 'place'
-    s.turn = lambda text='a text': recovery.native_turn(harvest_sueno.load(s.cfg)[0], text, s.place, lambda do: do(), dict(CODEX))
+    s.turn = lambda text='a text': answer_to(s.place, 'codex', lambda: recovery.native_turn(
+        harvest_sueno.load(s.cfg)[0], text, s.place, lambda do: do(), dict(CODEX)))
     s.failure = lambda code, **evidence: bounded_native_turn.BoundedTurnFailure(code, 'x', evidence.get('native'))
     return s
 
@@ -670,29 +717,43 @@ def scheduled_retry(request):
 
 
 @pytest.mark.parametrize('reply,reason', [
-    (scheduled_retry, 'rateLimitExceeded'), (TimeoutError('slow'), 'timeout'), ('bad request', 'badRequest'),
-    ('no model', 'reader_setup'), (OSError('no program'), 'reader_setup')])
-def test_what_is_not_an_answer_about_a_part_stops_the_lane_counts_nothing_and_is_one_alert(native, reply, reason):
+    (scheduled_retry, 'rateLimitExceeded'), (TimeoutError('slow'), 'timeout'), ('bad request', 'badRequest'), (OSError('no program'), 'OSError')])
+def test_what_went_and_got_no_answer_about_its_part_waits_for_somebody_and_counts_nothing(native, reply, reason):
     s = native
     s.asleep(8, 9, 10)
     s.export()
     s.reply = s.failure('terminal_failure', native=dict(codexErrorInfo='badRequest')) if reply == 'bad request' else reply
+    s.night()
+    s.reply = 'nothing new'
+    for _ in range(2):
+        assert len(s.wire) == 1 and f'it left no usable answer ({reason})' in last_sleep(s) and closed(s)
+        s.night()
+    assert len(s.files()) == 4 and resume(s) == 0
+    assert not any(p.get('tries') or p.get('why') for p in s.state()['parts'])
+    s.night()
+    assert 'recovery' not in s.told() and '3 of 4 part(s) read, 1 left' in last_sleep(s)
+    s.night()
+    assert 'recovery ended: 4 part(s)' in last_sleep(s) and 'Nothing was left out' in last_sleep(s) and s.files() == []
+
+
+def test_a_reader_that_cannot_be_asked_stops_the_lane_counts_nothing_and_is_one_alert(native):
+    s = native
+    s.asleep(8, 9, 10)
+    s.export()
+    s.reply = 'nothing new'
     catalog = Path(json.loads(s.worker.read_text())['review']['catalog'])
     whole = catalog.read_text()
-    if reply == 'no model':
-        catalog.write_text('{"models": []}')
-    turns = 0 if reply == 'no model' else 1
+    catalog.write_text('{"models": []}')
     s.night()
-    assert len(s.wire) == turns and f'it stopped at a refusal ({reason}' in last_sleep(s) and 'recovery' not in s.told()
+    assert 'it stopped at a refusal (reader_setup' in last_sleep(s) and 'recovery' not in s.told()
     s.night()
     [(summary, action)] = s.told()['recovery']
-    assert len(s.wire) == 2 * turns and reason in summary and 'in 2 sleep(s) running' in summary and 'No part is lost' in action
+    assert 'reader_setup' in summary and 'in 2 sleep(s) running' in summary and 'No part is lost' in action
     s.night()
     [(summary, _)] = s.told()['recovery']  # the same one, with its count
-    assert 'in 3 sleep(s) running' in summary and len(s.files()) == 4
+    assert 'in 3 sleep(s) running' in summary and len(s.files()) == 4 and s.wire == []
     assert not any(p.get('tries') or p.get('why') for p in s.state()['parts'])
     catalog.write_text(whole)
-    s.reply = 'nothing new'
     s.night()
     assert 'recovery' not in s.told() and '3 of 4 part(s) read, 1 left' in last_sleep(s)
     s.night()
@@ -700,7 +761,7 @@ def test_what_is_not_an_answer_about_a_part_stops_the_lane_counts_nothing_and_is
 
 
 @pytest.mark.parametrize('code', ['model_or_usage_ceiling', 'response_frame_limit', 'unexpected_turn_item'])
-def test_a_fault_of_one_part_counts_against_it_and_holds_no_other(native, code):
+def test_a_fault_of_one_part_counts_against_it_and_not_against_another(native, code):
     s = native
     s.asleep(8, 9, 10)
     s.export()
@@ -711,11 +772,12 @@ def test_a_fault_of_one_part_counts_against_it_and_holds_no_other(native, code):
         request['retain']('provider_usage', dict(observed_model='gpt-6.2-sol'))
         return s.failure(code)
     s.reply = reply
-    s.night()
-    assert '2 of 4 part(s) read, 2 left' in last_sleep(s) and 'recovery' not in s.told()
+    for wires in (1, 2):
+        s.night()
+        assert len(s.wire) == wires and closed(s) and resume(s) == 0
     s.night()
     said = last_sleep(s)
-    assert 'recovery ended: 3 part(s)' in said and f'read 2 times with no usable answer (the turn failed ({code}))' in said
+    assert 'recovery ended: 3 part(s)' in said and f'read 2 times with no usable answer ({code})' in said and len(s.wire) == 5
 
 
 def test_another_model_than_the_one_asked_is_of_the_setup(native):
@@ -736,13 +798,13 @@ def test_a_part_that_the_provider_always_refuses_goes_last_and_can_be_left_out(n
     s.reply = lambda request: s.failure('terminal_failure', native=dict(codexErrorInfo='badRequest')) \
         if 'question 0' in request['text'] else 'nothing new'
     s.night()
+    assert closed(s) and resume(s) == 0
     s.night()
     assert '3 of 4 part(s) read, 1 left' in last_sleep(s) and 'recovery' not in s.told()
     s.night()
-    s.night()
-    assert 'badRequest' in s.told()['recovery'][0][0]
+    assert 'badRequest' in last_sleep(s) and closed(s)
     s.sh('status')
-    assert recovery.main(['leave-out', '100:7', '--why', 'its reader never takes it', '--config', s.cfg]) == 0
+    assert recovery.main(['leave-out', '100:7', '--why', 'its reader never takes it', '--config', s.cfg]) == 0 and resume(s) == 0
     s.night()
     assert 'recovery' not in s.told() and 'its reader never takes it' in last_sleep(s) and len(s.files()) == 1
 
@@ -755,13 +817,13 @@ def test_a_state_that_nobody_can_read_is_told(night):
     assert 'state_unreadable' in s.told()['recovery'][0][0]
 
 
-def test_a_lane_that_was_switched_off_is_no_alert(night):
+def test_a_lane_without_its_block_is_no_alert(night, monkeypatch):
     s = night
     s.export()
-    s.reader = lambda text: (_ for _ in ()).throw(recovery.Refused('usageLimitExceeded'))
+    monkeypatch.setattr(recovery, 'reader_of', lambda profile: (_ for _ in ()).throw(recovery.Refused('no_reader')))
     s.night()
     s.night()
-    assert 'usageLimitExceeded' in s.told()['recovery'][0][0]
+    assert 'no_reader' in s.told()['recovery'][0][0]
     config = json.loads(Path(s.cfg).read_text())
     del config['recovery']
     Path(s.cfg).write_text(json.dumps(config))
@@ -937,9 +999,7 @@ def test_the_end_of_a_later_export_is_told_too(night):
     s.night()
     s.asleep(8)
     s.export()
-    s.reader = lambda text: 'no block here'
-    s.night()
-    s.night()
+    without_an_answer(s)
     assert 'recovery ended: 1 part(s)' in last_sleep(s) and 'left out: Asleep 8, part 1 of 1: read 2 times' in last_sleep(s)
 
 
@@ -964,9 +1024,7 @@ def test_what_was_left_out_is_put_back_with_one_command(night, capsys):
     s.old.topic(9, 'Short')
     s.old.message(9, 'only one', NOW - 5 * DAY)
     s.export()
-    s.reader = lambda text: 'no block here'
-    s.night()
-    s.night()
+    without_an_answer(s)
     name = last_sleep(s).split('left out: Asleep, part 1 of 1')[1].split('[')[1].split(']')[0]
     assert recovery.main(['again', 'nothing-such', '--config', s.cfg]) == 2
     assert recovery.main(['again', name, '--config', s.cfg]) == 0
@@ -985,9 +1043,7 @@ def test_what_was_left_out_keeps_its_text_and_comes_back_with_it(night, capsys):
     [path] = s.files()
     before = path.read_text()
     s.old.put("DELETE FROM incoming_updates WHERE payload_json LIKE '%question 1%'")  # it does not need its store
-    s.reader = lambda text: 'no block here'
-    s.night()
-    s.night()
+    without_an_answer(s)
     assert path.read_text() == before and s.state()['parts'][0]['why']
     path.write_text(before[:-9])
     assert recovery.main(['again', '100:7', '--config', s.cfg]) == 2 and 'export --apply' in capsys.readouterr().err
@@ -1060,17 +1116,22 @@ def test_a_test_that_asks_the_service_manager_fails(native, systemctl_guard):
 
 # The second reading.
 
-def test_a_lane_that_stops_for_reasons_that_change_is_an_alert_that_names_them_and_their_parts(native, capsys):
+def test_a_lane_that_stops_for_reasons_that_change_is_an_alert_that_names_them_and_their_parts(native, capsys, monkeypatch):
     s = native
     s.asleep(8, 9, 10)
     s.export()
-    s.reply = lambda request: s.failure('terminal_failure', native=dict(codexErrorInfo='badRequest')) \
-        if 'question 0' in request['text'] else TimeoutError('slow') if 'in 8, 0' in request['text'] else 'nothing new'
+    s.reply, read = 'nothing new', recovery.read_one
+
+    def refuses(cfg, profile, part, *more):
+        if part['title'] in ('Asleep', 'Asleep 8'):
+            raise recovery.Refused('no_reader' if part['title'] == 'Asleep' else 'timeout')
+        read(cfg, profile, part, *more)
+    monkeypatch.setattr(recovery, 'read_one', refuses)
     for _ in range(5):
         s.night()
     [(summary, action)] = s.told()['recovery']
     bad = {p['title']: p['id'][:8] for p in s.state()['parts'] if p['title'] in ('Asleep', 'Asleep 8')}
-    assert 'badRequest' in summary and 'timeout' in summary and all(name in action for name in bad.values())
+    assert 'no_reader' in summary and 'timeout' in summary and all(name in action for name in bad.values())
     assert any(f'part 1 of 1 [{name}]' in last_sleep(s) for name in bad.values())
     capsys.readouterr()
     assert recovery.main(['status', '--config', s.cfg]) == 0
@@ -1129,10 +1190,11 @@ def test_the_turn_of_a_part_that_was_cut_and_then_left_out_keeps_no_text(night, 
     s.sh('night')
     [part] = s.state()['parts']
     turns = recovery.folder(s.profile) / 'turns'
-    (turns / part['id'] / '1').mkdir(parents=True)  # a kill leaves it
+    assert (turns / part['id'] / '1').is_dir()
     (turns / 'another').mkdir()
     s.sh('status')
     assert recovery.main(['leave-out', part['id'][:8], '--why', 'it cuts the sleep', '--config', s.cfg]) == 0
+    assert resume(s) == 0
     s.night()
     assert not turns.exists() and [str(path) for path in s.files()] == [part['file']]
 
@@ -1522,20 +1584,21 @@ def test_a_stop_that_lasts_keeps_its_counts_and_its_last_reasons_and_does_not_gr
     assert held['sleeps'] == 150 and held['times'] == 300
 
 
-def test_a_part_that_is_refused_every_night_does_not_grow(night):
-    s, sizes = night, []
+def test_a_part_that_is_refused_every_night_does_not_grow(night, monkeypatch):
+    s, sizes, tried = night, [], []
     s.export()
 
-    def refuses(text):
-        raise recovery.Refused('usageLimitExceeded')
-    s.reader = refuses
+    def refuses(profile):
+        tried.append(1)
+        raise recovery.Refused('no_reader')
+    monkeypatch.setattr(recovery, 'reader_of', refuses)
     for n in range(5):
         s.night()
         s.sh('night')  # the same sleep again does not try it again
-        assert len(s.asked) == n + 1
+        assert len(tried) == n + 1
         sizes.append(len(json.dumps(s.state())))
     [(summary, _)] = s.told()['recovery']
-    assert 'in 5 sleep(s) running' in summary and 'usageLimitExceeded' in summary
+    assert 'in 5 sleep(s) running' in summary and 'no_reader' in summary
     assert len(set(sizes)) == 1 and of(s, '100:7')['refused'] == 5
 
 
@@ -1608,7 +1671,7 @@ def test_an_exclusion_during_the_guard_of_a_reading_reaches_no_reader(night, mon
     monkeypatch.setattr(harvest_sueno, 'guard', guard)
     s.night()
     part = of(s, '100:7')
-    assert s.asked == [] and not any(part.get(key) for key in ('why', 'tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
+    assert s.asked == [] and not any(part.get(key) for key in ('why', 'tries', 'refused', 'turns')) and 'stopped' not in s.state()
     monkeypatch.setattr(harvest_sueno, 'guard', was)
     s.configure(not_harvested={})
     s.night()

@@ -14,13 +14,15 @@ anybody, no memory and no kept session, in a home of its own that the caller del
 its own metadata, a copy of its configuration and a cache of plugins in the seat's directory, with nothing of the text.
 It tries once: no second seat, and no retry of what a limit refused.
 
-Past its plan a seat answers all the same and is paid by use. Such an answer is kept, and
-`paid_by_use` says it of the turn. The pool is told nothing from here, and nothing of an account is kept.
+`dispatch` asks, and `said` is the one evaluation of what Claude Code left of it in the turn's place: whether there is an
+answer, and whether it was paid by use, past the plan of its account, which a seat does without being asked. The pool is
+told nothing from here, and nothing of an account is kept.
 """
 import contextlib
 import http.client
 import importlib.util
 import json
+import os
 import socket
 import subprocess
 import tomllib
@@ -36,11 +38,11 @@ REFUSALS = {401: 'unauthorized', 429: 'rateLimitExceeded', 529: 'serverOverloade
 
 
 class ClaudeTurnFailure(ValueError):
-    """`code` is a fixed label, never the provider's words. `of_the_text`: the model had the text, and gave no usable answer."""
+    """Nothing went, and why. `code` is a fixed label."""
 
-    def __init__(self, code, of_the_text=False):
+    def __init__(self, code):
         super().__init__(code)
-        self.code, self.of_the_text = code, of_the_text
+        self.code = code
 
 
 def values(adapter, flag):
@@ -112,16 +114,7 @@ def ask(command, how, send, run=subprocess.run):
     return send(lambda: run(command, **how))
 
 
-def events_of(said):
-    events = []
-    for line in said.decode(errors='replace').splitlines():
-        with contextlib.suppress(ValueError):
-            event = json.loads(line)
-            events += [event] if isinstance(event, dict) else []
-    return events
-
-
-def said_of_limits(events):
+def limits_in(events):
     said = [event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event']
     return [info for info in said if isinstance(info, dict)]
 
@@ -131,49 +124,69 @@ def by_use(info):
     return info.get('isUsingOverage') is True or info.get('overageInUse') is True or info.get('rateLimitType') == 'overage'
 
 
-def paid_by_use(place):
-    """Whether the turn of `place` said that its account was paid by use. What Claude Code says is in a file there from its
-    first line, so it is known also after a cut. What was said and cannot be read whole counts as a yes."""
+def within_the_plan(info):
+    """Whether a reading says that it is not: which limit of the plan it is of, and that nothing past it is used. Without a
+    limit it is only what Claude Code supposes when its provider said nothing."""
+    return info.get('isUsingOverage') is False and isinstance(info.get('rateLimitType'), str) and not by_use(info)
+
+
+def said(place):
+    """What the turn of `place` said, whatever happened to who asked it: the only reader of its file.
+    `text`: its whole answer, or None and then `why`, a fixed label and never the provider's words; `of_the_text`: the model had
+    the text and gave no answer. `paid`: whether it was paid by use: True or False only when it is said, and otherwise None.
+    `read`: whether its file could be read: when not, there may be an answer in it."""
     try:
-        said = (Path(place) / EVENTS).read_bytes()
-    except FileNotFoundError:  # nothing was going to be sent yet
-        return False
-    except OSError:
-        return True
-    return bool(said) and not said.endswith(b'\n') or any(map(by_use, said_of_limits(events_of(said))))
+        raw = (Path(place) / EVENTS).read_bytes()
+    except FileNotFoundError:
+        raw = b''
+    except OSError as error:
+        return dict(text=None, why=f'its file cannot be read ({type(error).__name__})', of_the_text=False, paid=None, read=False)
+    events, whole = [], raw.endswith(b'\n')
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:  # it was cut in it, or it is of nobody knows what
+            event = None
+        whole = whole and isinstance(event, dict)
+        events += [event] if isinstance(event, dict) else []
+    whole = whole and any(event.get('type') == 'result' for event in events)
+    text, why, of_the_text = answer_in(events) if whole else (None, 'no_result', False)
+    limits = limits_in(events)
+    paid = True if any(map(by_use, limits)) else False if whole and limits and all(map(within_the_plan, limits)) else None
+    return dict(text=text, why=why, of_the_text=of_the_text, paid=paid, read=True)
 
 
-def answer_of(events, model):
-    """The text of the answer, or why there is none."""
-    final = next((event for event in reversed(events) if event.get('type') == 'result'), None)
-    if final is None:
-        raise ClaudeTurnFailure('no_result')
+def answer_in(events):
+    """(the text of the answer, None, False) of a turn that ended; or (None, why there is none, whether that is of the text)."""
+    final = next(event for event in reversed(events) if event.get('type') == 'result')
     replies = [event for event in events if event.get('type') == 'assistant']
+    asked = next((event.get('model') for event in events if event.get('subtype') == 'init'), None)  # what it was run with
     used = {name for event in replies if (name := (event.get('message') or {}).get('model')) not in (None, '<synthetic>')}
-    if any(name != model and not name.startswith(f'{model}-') for name in used):
-        raise ClaudeTurnFailure('another_model')
+    if used and not isinstance(asked, str) or any(name != asked and not name.startswith(f'{asked}-') for name in used):
+        return None, 'another_model', False
     if final.get('is_error') is not False:
         errors, status = {event.get('error') for event in replies}, final.get('api_error_status')
-        if final.get('terminal_reason') == 'prompt_too_long':
-            raise ClaudeTurnFailure('contextWindowExceeded', of_the_text=True)
-        if 'max_output_tokens' in errors:
-            raise ClaudeTurnFailure('max_output_tokens', of_the_text=True)
-        if final.get('stop_reason') == 'refusal':
-            raise ClaudeTurnFailure('the_model_refused', of_the_text=True)
-        if any(info.get('status') == 'rejected' for info in said_of_limits(events)):
-            raise ClaudeTurnFailure('usageLimitExceeded')
-        raise ClaudeTurnFailure(REFUSALS.get(status) or (f'http_{status}' if type(status) is int else
-                                'unauthorized' if 'authentication_failed' in errors else 'terminal_failure'))
+        for of_the_text, code in ((final.get('terminal_reason') == 'prompt_too_long', 'contextWindowExceeded'),
+                                  ('max_output_tokens' in errors, 'max_output_tokens'),
+                                  (final.get('stop_reason') == 'refusal', 'the_model_refused')):
+            if of_the_text:
+                return None, code, True
+        if any(info.get('status') == 'rejected' for info in limits_in(events)):
+            return None, 'usageLimitExceeded', False
+        return None, REFUSALS.get(status) or (f'http_{status}' if type(status) is int else
+                                              'unauthorized' if 'authentication_failed' in errors else 'terminal_failure'), False
     if not used or not isinstance(final.get('result'), str) or not final['result'].strip():
-        raise ClaudeTurnFailure('no_text_in_the_answer', of_the_text=bool(used))
-    return final['result']
+        return None, 'no_text_in_the_answer', bool(used)
+    return final['result'], None, False
 
 
 def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
-    """The answer's text, of one turn of the body that `adapter` configures. `send(do)` does the one call that lets the
-    text go, or raises: then nothing went. ClaudeTurnFailure: there is no answer, and why. Any other error is of the setup."""
+    """Ask it, in one turn of the body that `adapter` configures, and leave in `place` what Claude Code says: `said` reads it.
+    `send(do)` does the one call that lets the text go, or raises: then nothing went, as with any error before it."""
     options, env = values(adapter, '--option'), values(adapter, '--env')
     model, binary = model_of(options), absolute(options.get('claude'), 'program')
+    if not os.access(binary, os.X_OK):
+        raise ClaudeTurnFailure('no_program')
     if 'account-pool' in options or 'account-pool-broker' in options:
         broker = load_broker(absolute(options.get('account-pool-broker'), 'account_pool_broker'))
         pool = broker.load_pool(absolute(options.get('account-pool'), 'account_pool'))
@@ -194,14 +207,5 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
     how = dict(input=text.encode(), stderr=subprocess.DEVNULL, cwd=str(empty), timeout=timeout, env=dict(
         account, HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_MAX_RETRIES='0', CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(output_tokens)))
-    late = False
-    with open(Path(place) / EVENTS, 'wb') as said:
-        how.update(stdout=said)
-        try:
-            ask(command, how, send)
-        except subprocess.TimeoutExpired:
-            late = True
-    events = events_of((Path(place) / EVENTS).read_bytes())
-    if late:
-        raise ClaudeTurnFailure('timeout')
-    return answer_of(events, model)
+    with open(Path(place) / EVENTS, 'wb') as events:
+        ask(command, dict(how, stdout=events), send)

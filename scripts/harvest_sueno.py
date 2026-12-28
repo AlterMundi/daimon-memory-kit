@@ -400,8 +400,9 @@ def askable_parts(cfg, profile, carried, wake, log):
 def read_recovered(cfg, profile, harvest, wake, run):
     """The parts that the sleep reads itself, after its questions are on their way, and what they gave, written.
     Returns why it is held, or None."""
-    lane = recovery(cfg)
+    lane = None
     try:
+        lane = recovery(cfg)
         if lane is None or lane.load(profile) is None:
             return None
         held = lane.read_lane(cfg, profile, wake['id'], lambda effect: guard(cfg, effect), run.log)

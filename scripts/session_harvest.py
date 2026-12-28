@@ -615,6 +615,13 @@ def outstanding(cursors, notes):
     return by_destination, unmapped
 
 
+def check_answer(answer):
+    """ValueError, KeyError, TypeError or AttributeError when it has not the form of an accepted answer."""
+    if not isinstance(answer['request_id'], str) or not isinstance(answer['items'], list):
+        raise ValueError('not an accepted answer')
+    parse_time(answer['answered_at'])
+
+
 def saved_answers(profile, damaged=None):
     """(path, answer) for every accepted answer. A file that is not one is left as it is, its path is
     added to `damaged`, and the others go on: one broken file never stops a sleep or an apply."""
@@ -622,9 +629,7 @@ def saved_answers(profile, damaged=None):
     for path in sorted(folder.glob('*.json')) if folder.exists() else []:
         try:
             answer = json.loads(path.read_text())
-            if not isinstance(answer['request_id'], str) or not isinstance(answer['items'], list):
-                raise ValueError('not an accepted answer')
-            parse_time(answer['answered_at'])
+            check_answer(answer)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             if damaged is not None:
                 damaged.append(path)
@@ -1311,18 +1316,15 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
     return record
 
 
-def accept_read(profile, part, raw_answer, *, harness, answered_by, now=None, paid_use=False):
+def accept_read(profile, part, raw_answer, *, harness, answered_by, now=None):
     """Accept what the sleep itself read in a given text: the same record, checks and attribution as any answer.
-    No session was asked, so no cursor moves: the saved answer is the mark that the part was read, and with `paid_use`,
-    in the same write, that no other part may be until somebody says so (`harvest_recovery.unreleased`)."""
+    No session was asked, so no cursor moves: the saved answer is the mark that the part was read."""
     asked = dict(destination=part['conversation'], since_turn=0, through_turn=0, since=part['since'],
                  through_at=part['through'], first=True, recovered=part)
     record = answer_record(profile, part['id'], f"recovered:{part['conversation']}", asked, raw_answer, harness=harness,
                            answered_by=answered_by, now=now or now_utc())
     for item in record['items']:
         item.pop('already_in', None)  # it could not look in memory, so it names no record
-    if paid_use:
-        record['paid_use'] = True
     answers = state_paths(profile)[2]
     answers.mkdir(parents=True, exist_ok=True, mode=0o700)
     checkpoint(answers / f"{part['id']}.json", record)

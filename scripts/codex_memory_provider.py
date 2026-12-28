@@ -176,6 +176,48 @@ def command(request, catalog, empty_cwd, logs, binary='codex'):
     return (argv if bounded else argv + ["-"]), stdin
 
 
+# What says something about the request itself. Any other failure is of the account, the provider or the setup.
+OF_THE_REQUEST = {'contextWindowExceeded', 'request_frame_limit', 'response_frame_limit', 'response_wire_limit',
+                  'response_frame_count_limit', 'unexpected_turn_item', 'unexpected_approval_or_tool_request',
+                  'invalid_final_message'}
+ONCE_ANSWERED = {'model_or_usage_ceiling', 'terminal_failure', 'missing_completion_evidence'}  # with the usage of an answer
+
+
+def said(root):
+    """What the one bounded turn of `root` said, whatever happened to who asked it, as `claude_memory_provider.said`. Its
+    receipt has no word of a payment by use: native Codex answers within its plan, or refuses."""
+    out = dict(text=None, why='no_result', of_the_text=False, paid=None, read=True)
+    try:
+        receipts = [json.loads(path.read_text()) for path in (Path(root) / "dispatches").iterdir() if path.suffix == ".json"]
+    except FileNotFoundError:
+        return out
+    except (OSError, ValueError) as error:
+        return dict(out, why=f'its file cannot be read ({type(error).__name__})', read=False)
+    if len(receipts) != 1:
+        return out
+    [receipt] = receipts
+    state, usage, failure = receipt.get("state"), receipt.get("provider_usage"), receipt.get("failure") or {}
+    if state == "completed":
+        try:
+            text = json.loads(receipt["content"])["answer"]
+        except (ValueError, KeyError, TypeError):
+            text = None
+        return dict(out, text=text, why=None, paid=False) if isinstance(text, str) else dict(
+            out, why='the answer has not the form that was asked', of_the_text=True, paid=False)
+    if state != "failed":  # it was cut
+        return out
+    if failure:
+        code = failure.get("native_error") or failure["code"]
+        return dict(out, why=code, of_the_text=code in OF_THE_REQUEST or code in ONCE_ANSWERED and bool(usage) and usage.get(
+            "observed_model") in (None, receipt["requested_model"]))
+    if receipt["error_type"] == "TimeoutError":  # the provider refused, and native Codex was waiting to try again; or it was slow
+        retry = receipt.get("native_retry_scheduled")
+        return dict(out, why='timeout' if retry is None else retry.get("native_error") or 'provider_retry_scheduled')
+    if usage and receipt["error_type"] in ("ValueError", "JSONDecodeError", "KeyError", "TypeError"):
+        return dict(out, why='the answer has not the form that was asked', of_the_text=True)
+    return dict(out, why=receipt["error_type"])
+
+
 def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex',
              timeout=bounded_native_turn.DEFAULT_TIMEOUT_SECONDS, send=None):
     """`send(do)`, of a bounded request, does the one call that lets its attempt go to the provider, or raises
@@ -364,6 +406,8 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
         # What was refused before its one attempt went out may be dispatched later.
         not_sent = isinstance(error, bounded_native_turn.NotSent)
         receipt.update(state="not_sent" if not_sent else "failed", error_type=type(error).__name__)
+        if isinstance(error, bounded_native_turn.BoundedTurnFailure):
+            receipt["failure"] = error.evidence  # fixed labels only
         raise
     finally:
         if credential_fd is not None:

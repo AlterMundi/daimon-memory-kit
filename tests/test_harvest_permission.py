@@ -146,7 +146,7 @@ def test_nothing_goes_to_the_reader_of_the_sleep_after_a_cut_in_its_preparation(
     s.night()
     part = of(s, '100:7')
     assert left == [] and s.wire == [] and s.rows() == [] and file.read_bytes() == before
-    assert not any(part.get(key) for key in ('why', 'tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
+    assert not any(part.get(key) for key in ('why', 'tries', 'refused', 'turns')) and 'stopped' not in s.state()
     assert requests[0][0].exists()  # what was prepared is kept
     CHANGES[change][1](s)
     assert len(s.wire) == 1 and len(s.rows()) == 1 and len(requests) == 2 and requests[0] == requests[1]
@@ -217,7 +217,7 @@ EFFECTS = {('bounded_native_turn', 'run_turn'): ("wire.send(reply)", 'send'),
            ('session_harvest', 'ask_writer'): ('runner(command, **how)', 'write'),
            ('session_harvest', 'perform'): ('put_text(target, mode, text)', 'write')}
 # How the permission gets there: each function gives `do` on, and does nothing else with it.
-WAYS = {('harvest_recovery', 'read_one'): 'through', ('harvest_sueno', 'admit'): 'permitted', ('harvest_sueno', 'write'): 'permitted',
+WAYS = {('harvest_recovery', 'read_one'): 'through', ('harvest_recovery', 'send'): 'through', ('harvest_sueno', 'admit'): 'permitted', ('harvest_sueno', 'write'): 'permitted',
         ('harvest_sueno', 'permitted'): 'through', ('session_harvest', 'permit'): 'through', ('session_harvest', 'route_answers'): 'permit'}
 MODULES = ('harvest_recovery', 'harvest_sueno', 'session_harvest', 'harvest_permission', 'codex_memory_provider', 'bounded_native_turn',
            'claude_memory_provider')
@@ -393,7 +393,7 @@ def test_an_exclusion_after_a_part_was_chosen_leaves_its_file_shut(native, admis
         recovery.leave_out(cfg, profile, part['id'][:8], 'no')
     away = shut(s, part)
     module, name, when, do = {
-        'the sleep takes it up': (recovery, 'save', lambda _, state: any(p.get('begun') for p in state['parts']), s.night),
+        'the sleep takes it up': (recovery, 'save', lambda _, state: any(p.get('turns') for p in state['parts']), s.night),
         'a topic is chosen': (harvest, 'eligibility', lambda *_: True, lambda: recovery.askable(cfg, profile, set(), 'a-wake')),
         'the night is told': (harvest, 'eligibility', lambda *_: True, lambda: recovery.told(cfg, profile)),
         'an export looks at another': (recovery, 'code_of', lambda *_: True, s.export),
@@ -411,7 +411,7 @@ def test_an_exclusion_after_a_part_was_chosen_leaves_its_file_shut(native, admis
     finally:
         WATCHED.clear()
     assert s.wire == [] and admissions == [] and Path(part['file']).read_bytes() == before
-    assert not any(of(s, conversation).get(key) for key in ('tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
+    assert not any(of(s, conversation).get(key) for key in ('tries', 'refused', 'turns')) and 'stopped' not in s.state()
 
 
 def harvest_pending(s):
@@ -554,16 +554,19 @@ def test_a_stop_during_a_turn_keeps_its_answer_and_the_same_sleep_writes_it(nati
     assert len(s.wire) == 1 and len(s.rows()) == 1
 
 
-def test_an_answer_that_ends_when_its_part_is_excluded_is_not_kept_and_it_is_read_again(native):  # noqa: F811
+def test_an_answer_that_ends_when_its_part_is_excluded_is_not_taken_in_and_waits_in_its_file(native, capsys):  # noqa: F811
     s = native
     s.export()
     s.reply = lambda request: (s.configure(not_harvested=AWAY), LESSON)[1]
-    s.night()
-    assert len(s.wire) == 1 and s.rows() == [] and recovery.read_parts(s.profile) == {}
-    s.reply = LESSON
+    for _ in range(2):
+        s.night()
+        assert len(s.wire) == 1 and s.rows() == [] and recovery.read_parts(s.profile) == {}
+        assert 'its conversation is excluded' in last_sleep(s) and 'is not saved yet' in s.told()['recovery'][0][1]
+    assert recovery.main(['resume', '--config', s.cfg]) == 2 and '--lose-the-answer' in capsys.readouterr().err
+    s.reply = 'nothing new'
     s.configure(not_harvested={})
-    s.night()
-    assert len(s.wire) == 2 and len(s.rows()) == 1
+    s.night()  # and nobody is asked again
+    assert len(s.wire) == 1 and len(s.rows()) == 1 and 'recovery' not in s.told()
 
 
 def test_an_accepted_answer_waits_while_the_recovery_is_off_and_is_written_once(native):  # noqa: F811

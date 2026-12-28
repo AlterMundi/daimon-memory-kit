@@ -115,6 +115,11 @@ HARVEST_CAUSES = {
     'not_admitted': 'its admission was refused',
     'refused': 'its admission was refused or the engine-flag command failed, which writes STOP: no sleep runs until a being reviews it',
 }
+# Of the turn of the recovery that nobody ended: only what was read when it was told.
+RECOVERY_PAID = {True: 'an account of its reader was paid by use, past its plan', None: 'nobody knows whether its last turn was paid by use',
+                 False: 'its last turn, within its plan, has no saved answer'}
+RECOVERY_ANSWERS = dict(saved='Its answer is saved.', whole='Its answer is whole in the file of its turn, and is not saved yet.',
+                        missing='That turn left no usable answer: its part waits.', unknown='Whether that turn left an answer is not known.')
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
@@ -160,10 +165,15 @@ def harvest_notice(harvest):
                 'and -shm files, their permissions and the disk. If the entry was retired, take it out of watch.entries '
                 'in sueno.json. It closes when a check reads it.')
     if state == 'recovery' and harvest.get('off') is True:
-        return (f'The recovery of what was lived before is switched off since {since}: {reasons_said(harvest["reasons"])}. No sleep '
+        paid, answer = harvest.get('paid'), RECOVERY_ANSWERS.get(harvest.get('answer'))
+        if paid not in RECOVERY_PAID or answer is None:
+            return None
+        return (f'The recovery of what was lived before is switched off since {since}: {RECOVERY_PAID[paid]}. No sleep '
                 'reads a part until somebody switches it on.',
-                'An account of its reader answered past its plan, paid by use. The answer is kept and no part is lost; the '
-                'harvest of each night goes on. Take that account out of its pool and then: harvest_recovery.py resume --config <sueno.json>.')
+                f'{answer} The harvest of each night goes on. ' + (
+                    'Each sleep tries to save it, and asks nobody again. If it goes on: ' if paid is False and harvest['answer'] == 'whole' else
+                    'Take that account out of its pool and then: ' if paid else 'Look at the report of the night, and then: ')
+                + 'harvest_recovery.py resume --config <sueno.json>. It saves first what there is of the answer.')
     if state == 'recovery':
         parts = harvest['parts']
         at = f" It stopped at: {', '.join(parts[-6:])}{f' and {len(parts) - 6} more' if len(parts) > 6 else ''}." if parts else ''
