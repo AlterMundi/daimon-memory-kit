@@ -3,7 +3,7 @@
 - The recovery is read by a body of the same being, in the harness in which it lives today, and no longer always by
   Codex. The harness is the one of most of the conversations that the harvest profile names; nothing chooses another. Codex
   reads as before. Claude reads with the program, model and account of the being's own Claude adapter, through its pool of
-  seats or a proxy on the same machine. The first refusal for a limit still ends the lane, with no second seat, and
+  seats or a proxy on the same machine that guarantees not to change it. The first refusal for a limit still ends the lane, with no second seat, and
   each memory still says who lived it and who read it. A harness with no isolated turn says `no_reader`.
 - A store that the silence watcher cannot read for an hour is told through the alerts, by its configured name.
   It held every sleep, or the one in progress, and nobody was told. It closes when the store can be read again.

@@ -5,7 +5,8 @@ Everything of the body comes from the arguments of its own Claude adapter in its
 
 - a pool of subscription seats (`account-pool` with `account-pool-broker`): one seat, chosen by the broker; or
 - a local proxy that holds the login: `ANTHROPIC_BASE_URL` in the adapter's `--env`, on this same machine, with
-  `ANTHROPIC_UNIX_SOCKET` or a port of its own.
+  `ANTHROPIC_UNIX_SOCKET` or a port of its own. A proxy may have several accounts, so it is asked first whether it keeps a
+  session in the one where it began (`NEVER_MOVED`): without that guarantee nothing is given to it.
 
 There is no third way, and no way to pay for it apart: a key, another token or another provider's switch is never given
 to the program. No credential is read here. The turn has no tools, no MCP server, no settings, no instructions of
@@ -16,8 +17,10 @@ It tries once: no second seat, and no retry of what a limit refused.
 Past its plan a seat answers all the same and is paid by use. Such an answer is kept, and the seat is out for everybody.
 """
 import contextlib
+import http.client
 import importlib.util
 import json
+import socket
 import subprocess
 import time
 import tomllib
@@ -26,6 +29,9 @@ from urllib.parse import urlsplit
 
 PLACEHOLDER = 'seat-proxy-placeholder-not-a-credential'  # what a seat proxy replaces by the login that it holds
 PLAN_SECONDS = 7 * 24 * 3600  # how long a seat on paid use is out when nothing says until when: the plan's longest window
+NEVER_MOVED = '/daimon/never-moved'  # a seat proxy answers 204 when it honours the header below
+NEVER_MOVED_HEADER = 'x-daimon-never-moved: 1'  # what a limit refuses comes back, and goes to no other account
+PROXY_SECONDS = 5
 REFUSALS = {401: 'unauthorized', 429: 'rateLimitExceeded', 529: 'serverOverloaded'}
 
 
@@ -62,18 +68,36 @@ def model_of(options):
 
 def proxy(env):
     """The variables of the local proxy of an adapter's `--env`."""
-    url, socket = env.get('ANTHROPIC_BASE_URL', ''), env.get('ANTHROPIC_UNIX_SOCKET')
+    url, path = env.get('ANTHROPIC_BASE_URL', ''), env.get('ANTHROPIC_UNIX_SOCKET')
     parts = urlsplit(url)
     if parts.scheme != 'http' or parts.hostname not in ('localhost', '127.0.0.1', '::1') or parts.username or parts.password:
         raise ClaudeTurnFailure('no_way_to_the_account')
     if env.get('CLAUDE_CODE_OAUTH_TOKEN', PLACEHOLDER) != PLACEHOLDER:
         raise ClaudeTurnFailure('no_way_to_the_account')
-    kept = dict(ANTHROPIC_BASE_URL=url, CLAUDE_CODE_OAUTH_TOKEN=PLACEHOLDER)
-    if socket:
-        kept['ANTHROPIC_UNIX_SOCKET'] = absolute(socket, 'proxy_socket')
+    kept = dict(ANTHROPIC_BASE_URL=url, CLAUDE_CODE_OAUTH_TOKEN=PLACEHOLDER, ANTHROPIC_CUSTOM_HEADERS=NEVER_MOVED_HEADER)
+    if path:
+        kept['ANTHROPIC_UNIX_SOCKET'] = absolute(path, 'proxy_socket')
     if env.get('CLAUDE_CODE_SUBSCRIPTION_TYPE'):
         kept['CLAUDE_CODE_SUBSCRIPTION_TYPE'] = env['CLAUDE_CODE_SUBSCRIPTION_TYPE']
     return kept
+
+
+def keeps_the_account(route):
+    """Whether the proxy of that route guarantees that what a limit refuses goes to no other account. Any other answer, and
+    none, is a no: an older proxy does not know the question."""
+    parts = urlsplit(route['ANTHROPIC_BASE_URL'])
+    asked = http.client.HTTPConnection(parts.hostname, parts.port, timeout=PROXY_SECONDS)
+    try:
+        if 'ANTHROPIC_UNIX_SOCKET' in route:
+            asked.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            asked.sock.settimeout(PROXY_SECONDS)
+            asked.sock.connect(route['ANTHROPIC_UNIX_SOCKET'])
+        asked.request('GET', parts.path.rstrip('/') + NEVER_MOVED)
+        return asked.getresponse().status == 204
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        asked.close()
 
 
 def load_broker(path):
@@ -167,6 +191,8 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send, said
         account = dict(CLAUDE_CONFIG_DIR=seat['configurationDirectory'])
     else:
         account = proxy(env)
+        if not keeps_the_account(account):
+            raise ClaudeTurnFailure('proxy_may_change_the_account')
     home, empty = Path(place) / 'home', Path(place) / 'empty-cwd'
     for folder in (home, empty):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)

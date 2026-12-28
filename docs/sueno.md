@@ -356,7 +356,9 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
      `model-registry` for a family), `effort`, and the way to its account. That is either `account-pool` with
      `account-pool-broker`, or a proxy on the same machine in `--env`: `ANTHROPIC_BASE_URL` (`http://localhost`, or a port
      of it), with `ANTHROPIC_UNIX_SOCKET` if it listens there. A key, another token and other providers are never
-     given to it. It takes one seat, once: a limit is not tried again, nor on another seat. A seat that went past its plan
+     given to it. The proxy has to guarantee that it does not repeat a refused request with another account: it is asked
+     `GET /daimon/never-moved` before each part, and each request has `x-daimon-never-moved: 1`. If it does not answer 204,
+     nothing is sent, the part waits and the report says `proxy_may_change_the_account`. It takes one seat, once: a limit is not tried again, nor on another seat. A seat that went past its plan
      answers and is paid by use: that answer is kept, the lane ends before the next part (`paid_use`) and the pool leaves
      the seat out until its plan's reset, or for seven days when that is not known. While the pool cannot be told,
      nothing is read. With a pool, Claude Code writes its own metadata, a copy of its configuration and a cache of plugins in the

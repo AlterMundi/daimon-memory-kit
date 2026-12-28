@@ -1,9 +1,14 @@
 """Who reads for a being, and the isolated turn of Claude Code. The program and the account pool are false ones, that run
 as real processes and say what they were given; no model runs, and nothing leaves this machine."""
+import http.server
 import json
+import os
+import socketserver
 import sqlite3
 import stat
 import subprocess
+import tempfile
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -55,8 +60,10 @@ def record_usage(pool, native, observations, now=None, directory=None):
     (HERE / 'usage.json').write_text(json.dumps([native, observations, directory]))
     raise RuntimeError('its count could not be kept')
 '''
-PROXY = dict(ANTHROPIC_UNIX_SOCKET='/run/seat.sock', ANTHROPIC_BASE_URL='http://localhost',
+SOCKET = str(Path(tempfile.gettempdir()) / f'dmk-seat-{os.getpid()}.sock')  # short: a socket's name has a limit
+PROXY = dict(ANTHROPIC_UNIX_SOCKET=SOCKET, ANTHROPIC_BASE_URL='http://localhost',
              CLAUDE_CODE_OAUTH_TOKEN=claude.PLACEHOLDER, CLAUDE_CODE_SUBSCRIPTION_TYPE='team')
+GIVEN = dict(PROXY, ANTHROPIC_CUSTOM_HEADERS='x-daimon-never-moved: 1')
 OWN = {'HOME', 'PATH', 'LANG', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
        'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS'}
 MODEL = 'claude-opus-5-6'
@@ -75,10 +82,78 @@ def failed(status, error, *, window=None, words='the provider\'s own words', fir
             dict(dict(type='result', subtype='success', is_error=True, api_error_status=status, terminal_reason='api_error', result=words), **final)]
 
 
+# What asks through the proxy, as Claude Code does: one session, the headers it is given, and no retry.
+THROUGH = '''#!/usr/bin/python3
+import http.client, json, os, socket, sys, uuid
+con = http.client.HTTPConnection('localhost', timeout=20)
+con.sock = socket.socket(socket.AF_UNIX)
+con.sock.connect(os.environ['ANTHROPIC_UNIX_SOCKET'])
+headers = dict([os.environ['ANTHROPIC_CUSTOM_HEADERS'].split(': ')]) if 'ANTHROPIC_CUSTOM_HEADERS' in os.environ else {}
+con.request('POST', '/v1/messages', sys.stdin.read().encode(), {'x-claude-code-session-id': str(uuid.uuid4()), **headers})
+reply = con.getresponse()
+ok = reply.status == 200
+if not ok:
+    print(json.dumps(dict(type='rate_limit_event', rate_limit_info=dict(status='rejected', rateLimitType='five_hour'))))
+print(json.dumps(dict(type='assistant', message=dict(model='claude-opus-5-6' if ok else '<synthetic>'))))
+print(json.dumps(dict(type='result', is_error=not ok, api_error_status=None if ok else reply.status, result=reply.read().decode())))
+'''
+
+
+class Seats:
+    """A false seat proxy with accounts of its own. `honours`: it keeps the contract of `x-daimon-never-moved`; an older one gives
+    what a limit refused to its next account."""
+
+    def __init__(self):
+        self.honours, self.answers, self.spent, self.sent, self.asked, self.silent = True, None, set(), [], [], threading.Event()
+
+    def ask(self, handler):
+        self.asked.append(handler.path)
+        if self.answers == 'nothing':
+            return self.silent.wait(20)
+        handler.send_response(self.answers or (204 if self.honours and handler.path == '/daimon/never-moved' else 403))
+        handler.send_header('location', '/daimon/never-moved')
+        handler.end_headers()
+
+    def give(self, handler):
+        text, kept = handler.rfile.read(int(handler.headers['content-length'])).decode(), handler.headers.get('x-daimon-never-moved')
+        for account in ('first', 'second')[:1 if self.honours and kept == '1' else 2]:
+            if self.honours and account in self.spent and 'second' not in self.spent and self.sent:
+                account = 'second'  # a new session begins in the one that has quota
+            self.sent.append((account, text))
+            status = 429 if account in self.spent else 200
+            if status == 200:
+                break
+        handler.send_response(status)
+        handler.end_headers()
+        handler.wfile.write(b'nothing new')
+
+
 @pytest.fixture
-def body(night, tmp_path, monkeypatch):  # noqa: F811
+def seats():
+    s = Seats()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        do_GET, do_POST = lambda self: s.ask(self), lambda self: s.give(self)
+        log_message = lambda *args: None  # noqa: E731
+    servers = [socketserver.ThreadingUnixStreamServer(SOCKET, Handler), http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)]
+    s.port = servers[1].server_address[1]
+    for server in servers:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True).start()
+    yield s
+    s.silent.set()
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+    os.unlink(SOCKET)
+
+
+@pytest.fixture
+def body(night, seats, tmp_path, monkeypatch):  # noqa: F811
     """`s.reads_by(way)`: the being lives in Claude, and its account goes by a pool or by a local proxy."""
     s, here = night, tmp_path / 'claude body'
+    s.seats = seats
+    s.asks_the_proxy = lambda: program.write_text(THROUGH)
     here.mkdir()
     program, broker, pool, registry = here / 'claude', here / 'account-pool.py', here / 'pool.json', here / 'registry.toml'
     program.write_text(PROGRAM.format(python='/usr/bin/python3', here=str(here)))
@@ -213,7 +288,7 @@ def test_a_night_reads_with_the_claude_of_the_being_and_says_who_lived_it_and_wh
     assert not [p for p in (recovery.folder(s.profile) / 'turns').rglob('*') if p.is_file()] and s.files() == []
 
 
-@pytest.mark.parametrize('way,account', [('pool', dict(CLAUDE_CONFIG_DIR='/seats/two')), ('proxy', PROXY)])
+@pytest.mark.parametrize('way,account', [('pool', dict(CLAUDE_CONFIG_DIR='/seats/two')), ('proxy', GIVEN)])
 def test_the_turn_has_the_model_of_the_body_one_way_to_its_account_and_nothing_else(body, way, account):
     s = body
     s.replies(answered('  an answer '))
@@ -234,9 +309,9 @@ def test_the_turn_has_the_model_of_the_body_one_way_to_its_account_and_nothing_e
 def test_a_proxy_on_a_port_of_this_machine_serves_too(body):
     s = body
     s.replies(answered('x'))
-    s.turn(s.adapter(dict(s.options, model='claude-opus-5-6'), dict(ANTHROPIC_BASE_URL='http://127.0.0.1:8123')))
+    s.turn(s.adapter(dict(s.options, model='claude-opus-5-6'), dict(ANTHROPIC_BASE_URL=f'http://127.0.0.1:{s.seats.port}')))
     [call] = s.calls()
-    assert call['env']['ANTHROPIC_BASE_URL'] == 'http://127.0.0.1:8123' and 'ANTHROPIC_UNIX_SOCKET' not in call['env']
+    assert call['env']['ANTHROPIC_BASE_URL'] == f'http://127.0.0.1:{s.seats.port}' and 'ANTHROPIC_UNIX_SOCKET' not in call['env']
     assert call['env']['CLAUDE_CODE_OAUTH_TOKEN'] == claude.PLACEHOLDER
 
 
@@ -288,6 +363,46 @@ def test_a_pool_with_no_seat_left_gives_the_text_to_nobody(body):
     with pytest.raises(recovery.Refused, match='pool_unavailable'):
         s.turn(s.ways['pool']())
     assert s.calls() == []
+
+
+# A proxy with more than one account.
+
+def test_what_a_limit_refuses_goes_to_no_other_account_of_the_proxy_and_is_read_in_another_sleep(body):
+    s = body
+    s.lives('proxy')
+    s.asks_the_proxy()
+    s.asleep(8)
+    s.export()
+    s.seats.spent.add('first')
+    s.night()
+    [(account, text)] = s.seats.sent
+    assert account == 'first' and 'it stopped at a refusal (usageLimitExceeded)' in last_sleep(s)
+    assert len(s.files()) == 2 and not any(part.get('tries') or part.get('why') for part in s.state()['parts'])
+    s.night()
+    assert [account for account, _ in s.seats.sent] == ['first', 'second', 'second'] and s.files() == []
+    assert text in [given for _, given in s.seats.sent[1:]] and s.seats.asked == ['/daimon/never-moved'] * 3
+
+
+@pytest.mark.parametrize('answers', ['an older proxy', 200, 302, 500, 'nothing', 'nobody'])
+def test_a_proxy_that_does_not_guarantee_it_gets_no_text(body, monkeypatch, answers):
+    s = body
+    monkeypatch.setattr(claude, 'PROXY_SECONDS', 0.3, raising=False)
+    s.lives('proxy')
+    s.asks_the_proxy()
+    s.export()
+    s.seats.honours, s.seats.answers = answers != 'an older proxy', answers if answers in (200, 302, 500, 'nothing') else None
+    s.seats.spent.add('first')
+    if answers == 'nobody':
+        os.rename(SOCKET, SOCKET + '.away')
+    s.night()
+    if answers == 'nobody':
+        os.rename(SOCKET + '.away', SOCKET)
+    assert s.seats.sent == [] and 'proxy_may_change_the_account' in last_sleep(s)
+    assert len(s.files()) == 1 and not any(part.get('tries') or part.get('why') for part in s.state()['parts'])
+    s.seats.honours, s.seats.answers = True, None
+    s.seats.spent.clear()
+    s.night()
+    assert len(s.seats.sent) == 1 and s.files() == []
 
 
 # A seat that went past its plan, and an entry that changes.
