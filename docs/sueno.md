@@ -372,9 +372,9 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    - A sleep that was cut, or that could not save an answer, is ended by the next one, before it asks anybody and with no
      model, when the whole answer is in the file of its turn and it was not paid by use.
    - Paid use, a turn that left no usable answer (a limit, the time, the login, an answer with no block) and whatever cannot be
-     known wait for a hand: `harvest_recovery.py resume --config <sueno.json>`. It saves first what there is of the answer. If
-     that cannot be saved or read it changes nothing, unless it gets `--lose-the-answer`, which deletes it and lets its
-     text go again. After paid use, take that account out of its pool before.
+     known wait for a hand: `harvest_recovery.py resume --config <sueno.json>`. It saves first what there is of the answer; a
+     saved answer that is damaged is kept next to it with another name. If there is something that cannot be saved or read it changes nothing, unless it gets `--lose-the-answer`,
+     which deletes it and lets its text go again. It never does it while the reader is still working. After paid use, take that account out of its pool before.
    - An answer whose conversation was excluded meanwhile is not taken in: it waits in its file until it is not excluded.
    - The alert opens at once. It says, as each report and `status` do, only what was checked: whether it was paid by use, or that
      nobody knows; whether the answer is saved, is whole and not saved yet, is missing, or that it is not known; and why, in one word (`usageLimitExceeded`, `timeout`, `answer_not_usable`, ...).
