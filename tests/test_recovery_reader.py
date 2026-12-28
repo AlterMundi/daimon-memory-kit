@@ -6,6 +6,7 @@ import json
 import os
 import socketserver
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import harvest_permission as permission
 import harvest_recovery as recovery
 import harvest_sueno
 from tests.test_harvest_recovery import (  # noqa: F401 - fixtures
-    LESSON, READER, TURN, alone, answer_to, closed, resume, native, night, nights, old, profile)
+    LESSON, READER, TURN, alone, answer_to, closed, lived_there, resume, native, night, nights, old, profile)
 from tests.test_session_harvest import core_profile, core_store, put_docs  # noqa: F401 - fixture
 from tests.test_sueno_writes import last_sleep
 
@@ -422,7 +423,7 @@ def switched_off(s, paid_use=True, answer='saved'):
     for said in (last_sleep(s), summary + action):
         assert ('paid by use, past its plan' in said) == (paid_use is True)
         assert ('nobody knows whether' in said or 'is not known' in said) == (paid_use is None or answer == 'unknown')
-        assert ('nswer is saved' in said) == (answer == 'saved') and ('is whole in' in said) == (answer == 'whole')
+        assert ('nswer is saved' in said) == (answer == 'saved') and ('whole in' in said) == (answer in ('whole', 'unreadable'))
         assert ('left no usable answer' in said) == (answer == 'missing')
         assert not any(name in said for name in ('two', 'three', '/seats'))
     assert not any(name in recovery.record_of(s.profile).read_text() for name in ('two', '/seats', 'paid', 'overage')) or answer == 'unknown'
@@ -509,7 +510,7 @@ def test_what_a_turn_left_says_its_answer_and_whether_it_was_paid_only_when_it_i
     if events:
         file.write_text(file.read_text() + '{"type": "rate_lim')  # what was cut in the middle of a line may be anything
         cut = claude.said(tmp_path)
-        assert (cut['text'], cut['paid']) == (None, True if paid_use else None)
+        assert (cut['text'], cut['paid']) == (text, True if paid_use else None)  # the answer is one whole line, and paid use may be in the cut one
 
 
 def test_a_file_that_cannot_be_read_says_nothing_of_paid_use(tmp_path):
@@ -534,7 +535,7 @@ def test_an_answer_that_cannot_be_read_gives_no_permission_for_another_call(body
         monkeypatch.setattr(Path, 'read_text', lambda self, *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, 'x')) if self == answer else read(self, *a, **k))
     for _ in range(2):
         s.night()
-        assert len(s.calls()) == 1 and switched_off(s, answer='unknown')
+        assert len(s.calls()) == 1 and switched_off(s, answer='unreadable')
     assert resume(s) == 2 and len(s.calls()) == 1
     monkeypatch.setattr(Path, 'read_text', read)
     answer.chmod(0o600)
@@ -691,6 +692,9 @@ def lanes(body, monkeypatch, request):
 
 def told_only_what_is_so(s):
     found = recovery.notice(s.profile)
+    if found and found.get('off'):
+        left = ''.join(path.read_text() for path in (recovery.folder(s.profile) / 'turns').rglob(claude.EVENTS))
+        assert ('"result"' in left) == (found['answer'] == 'whole') or found['answer'] == 'saved'
     if found and found.get('off') and found['answer'] == 'saved':
         assert json.loads(recovery.answer_of(s.profile, next(
             p['id'] for p in s.state()['parts'] if p['id'].startswith(found['parts'][0]))).read_text())['items']
@@ -738,9 +742,283 @@ def test_no_break_at_any_reading_or_writing_makes_a_call_too_many_or_loses_an_an
         assert not recovery.record_of(s.profile).exists() and not [p for p in (recovery.folder(s.profile) / 'turns').rglob('*') if p.is_file()], where
 
 
+# What a reader who did not write this broke (an adversarial reading of #185).
+
+ORIGINAL = LESSON.replace('{}', 'ORIGINAL')
+
+
+def once_each(s, calls=3):
+    """Each text went once, and the first answer is in what is saved."""
+    texts = [call['text'] for call in s.calls()]
+    assert len(texts) == len(set(texts)) == calls and sum('ORIGINAL' in path.read_text() for path in answers(s)) == 1
+    return True
+
+
+def says(s, script):
+    """What the program does once it was asked: `ev` are the events of its reply."""
+    here = s.tmp / 'claude body'
+    (here / 'claude').write_text(PROGRAM.format(python='/usr/bin/python3', here=str(here)).partition('for event in')[0] + (
+        "import time\nev, first = json.loads((here / 'reply.json').read_text()), len(open(here / 'calls.jsonl').readlines()) == 1\n"
+        f"say = lambda events: [print(json.dumps(event), flush=True) for event in events]\n{script}\n"))
+
+
+@pytest.mark.parametrize('script', ["first and print('Warning: something')\nsay(ev)", "say(ev)\nfirst and print('{\"type\": \"rate_lim', end='')"])
+def test_a_whole_answer_with_a_line_that_nobody_can_read_is_saved_and_waits_for_somebody(body, script):
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    says(s, script)
+    s.night()
+    s.replies(answered('nothing new'))
+    assert switched_off(s, None) and resume(s) == 0
+    s.night()
+    assert once_each(s)
+
+
+@pytest.mark.parametrize('after', ["", "\nsay([dict(type='rate_limit_event', rate_limit_info=dict(isUsingOverage=True, rateLimitType='overage'))])"],
+                         ids=['its answer', 'paid use after its answer'])
+def test_a_reader_that_outlives_the_sleep_that_was_killed_is_waited_for(body, capsys, after):
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    go, done = s.tmp / 'go', s.tmp / 'done'
+    part = '' if after else '[:3]'
+    says(s, f"say(ev{part} if first else ev)\nif first:\n    while not Path({str(go)!r}).exists(): time.sleep(0.02)\n    "
+            + (after.strip() if after else 'say(ev[3:])') + f"\n    Path({str(done)!r}).touch()")
+    s.wake()
+    s.count = 1  # `s.night` counts its sleeps
+    child = os.fork()
+    if not child:
+        try:
+            s.sh('night')
+        finally:
+            os._exit(0)
+    end = time.time() + 30
+    while not s.calls() and time.time() < end:
+        time.sleep(0.02)
+    os.kill(child, signal.SIGKILL)
+    os.waitpid(child, 0)
+    s.sh('night')  # the same sleep, started again
+    assert len(s.calls()) == 1 and closed(s) and 'its reader is still working' in last_sleep(s) and '(not_readable)' in s.told()['recovery'][0][0]
+    assert resume(s, '--lose-the-answer') == 2 and 'still working' in capsys.readouterr().err
+    s.replies(answered('nothing new'))
+    go.touch()
+    while not done.exists() and time.time() < end:
+        time.sleep(0.02)
+    time.sleep(0.2)
+    s.night()
+    if after:
+        assert len(s.calls()) == 1 and switched_off(s) and resume(s) == 0
+        s.night()
+    assert once_each(s) and resume(s) == 2
+
+
+def test_what_is_saved_and_is_not_what_was_answered_never_closes_the_turn(body, monkeypatch):
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    write, left = recovery.harvest.checkpoint, [True]
+
+    def another(path, value):
+        if left and path.parent.name == 'answers':
+            left.clear()
+            value = dict(value, items=[])
+        write(path, value)
+    monkeypatch.setattr(recovery.harvest, 'checkpoint', another)
+    s.night()
+    s.replies(answered('nothing new'))
+    s.night()
+    assert len(s.calls()) == 1 and closed(s) and 'saved_answer_unreadable' in s.told()['recovery'][0][0] and 'Its answer is saved' not in s.told()['recovery'][0][1]
+    assert resume(s) == 0 and len(list(answers(s)[0].parent.glob('*.damaged-*'))) == 1  # what was there is kept
+    s.night()
+    assert once_each(s)
+
+
+@pytest.mark.parametrize('how', ['damaged', 'not readable'])
+def test_a_saved_answer_that_cannot_be_used_is_saved_again_from_its_turn_by_hand(body, monkeypatch, how):
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    close = recovery.close
+    monkeypatch.setattr(recovery, 'close', lambda profile: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        s.night()
+    monkeypatch.setattr(recovery, 'close', close)
+    [answer] = answers(s)
+    answer.write_text('{cut') if how == 'damaged' else answer.chmod(0)
+    s.replies(answered('nothing new'))
+    s.sh('night')
+    assert len(s.calls()) == 1 and 'whole in the file of its turn' in last_sleep(s)
+    if how == 'not readable':  # it may be only for now
+        assert resume(s) == 2 and resume(s, '--lose-the-answer') == 0
+    else:
+        assert resume(s) == 0
+    s.night()
+    assert once_each(s) and 'recovery' not in s.told()
+
+
+@pytest.mark.parametrize('fails', ['unlink', 'sync'])
+def test_a_turn_that_could_not_be_closed_is_told_as_it_is_and_the_next_sleep_ends_it(body, monkeypatch, fails):
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    left, unlink, sync = [True], Path.unlink, recovery.sync_directory
+
+    def broken(real, mine):
+        def do(path, *a, **k):
+            if left and mine(path):
+                left.clear()
+                raise OSError(errno.EIO, 'x')
+            return real(path, *a, **k)
+        return do
+    if fails == 'unlink':
+        monkeypatch.setattr(Path, 'unlink', broken(unlink, lambda path: path == recovery.record_of(s.profile)))
+    else:
+        monkeypatch.setattr(recovery, 'sync_directory', broken(sync, lambda path: is_closed(s)))
+    s.night()
+    assert left == [] and len(s.calls()) == 1 and 'it could not be closed (OSError)' in last_sleep(s) and 'not be saved' not in last_sleep(s)
+    if fails == 'unlink':
+        assert '(not_closed)' in s.told()['recovery'][0][0] and 'Its answer is saved.' in s.told()['recovery'][0][1]
+    s.replies(answered('nothing new'))
+    s.night()
+    assert once_each(s) and 'recovery' not in s.told()
+
+
+def is_closed(s):
+    return bool(answers(s)) and not recovery.record_of(s.profile).exists()
+
+
+def test_the_file_of_a_turn_outlives_its_record(body, monkeypatch):
+    """A cut right before it is closed: what the turn left has to be there still."""
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    close, seen = recovery.close, []
+
+    def looks(profile):
+        record = json.loads(recovery.record_of(profile).read_text())
+        seen.append((recovery.turn_of(profile, record['part'], record['turn']) / claude.EVENTS).is_file())
+        close(profile)
+    monkeypatch.setattr(recovery, 'close', looks)
+    s.night()
+    assert seen == [True] * 3
+
+
+def test_a_part_that_has_something_saved_is_not_begun(body):
+    s = asleep(body, 'pool', answered('nothing new'))
+    part = dict(s.state()['parts'][0], turns=1)
+    path = recovery.answer_of(s.profile, part['id'])
+    path.parent.mkdir(exist_ok=True)
+    path.mkdir()
+    with pytest.raises(recovery.Refused, match='something_is_in_progress'):
+        recovery.begin(s.profile, part, 'claude', 'w')
+    assert not recovery.record_of(s.profile).exists()
+
+
+def test_an_excluded_answer_says_so_and_no_part_is_read_meanwhile(body, monkeypatch):
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    work = recovery.work
+    monkeypatch.setattr(recovery, 'work', lambda cfg, parts: work(cfg, parts) if len(parts) != 1 else [])
+    s.night()
+    s.night()
+    assert len(s.calls()) == 1 and 'its conversation is excluded' in last_sleep(s) and answers(s) == []
+    assert 'says why in its report' in s.told()['recovery'][0][1]
+    monkeypatch.setattr(recovery, 'work', work)
+    s.replies(answered('nothing new'))
+    s.night()
+    assert once_each(s)
+
+
+def with_a_topic(s, monkeypatch):
+    """A being with a part of a Topic too, that goes out of the profile and comes back."""
+    s.lives('pool')
+    lived_there(s, thread=1)
+    s.export()
+    before, reader = s.profile_path.read_text(), recovery.reader_of
+    monkeypatch.setattr(recovery, 'reader_of', lambda profile: reader(json.loads(before)))
+    state = s.state()
+    state['parts'].sort(key=lambda part: part['conversation'] != '100:1')
+    recovery.save(s.profile, state)
+
+    def gone():
+        value = json.loads(before)
+        for source in recovery.harvest.inventory_sources(value):
+            source['entries'] = [entry for entry in source['entries'] if entry['conversation'] != '100:1']
+        s.profile_path.write_text(json.dumps(value))
+    return gone, lambda: s.profile_path.write_text(before)
+
+
+def test_the_part_in_progress_is_not_asked_to_its_topic(body, monkeypatch):
+    s = body
+    gone, back = with_a_topic(s, monkeypatch)
+    gone()
+    s.replies(answered(ORIGINAL))
+    accept = recovery.harvest.accept_read
+    monkeypatch.setattr(recovery.harvest, 'accept_read', lambda *a, **k: (_ for _ in ()).throw(OSError(errno.ENOSPC, 'x')))
+    s.night()
+    back()
+    s.night()
+    assert not any(record.get('recovered') for _, record in s.pending().values()) and 'recovery: asked' not in last_sleep(s)
+    monkeypatch.setattr(recovery.harvest, 'accept_read', accept)
+    s.replies(answered('nothing new'))
+    s.night()
+    s.night()
+    assert once_each(s, calls=2)
+
+
+@pytest.mark.parametrize('mode', [0o300, 0o000])
+def test_answers_that_cannot_be_listed_give_no_permission(body, monkeypatch, mode):
+    s = body
+    gone, _ = with_a_topic(s, monkeypatch)
+    s.replies(answered('nothing new'))
+    asked = s.by_topic(s.night())
+    calls = len(s.calls())
+    s.says(asked['100:1'], ORIGINAL)
+    recovery.harvest.collect_answer(s.profile, asked['100:1'])
+    gone()
+    folder = recovery.harvest.state_paths(s.profile)[2]
+    cfg, profile, _ = harvest_sueno.load(s.cfg)
+    monkeypatch.setattr(harvest_sueno, 'guard', lambda *args: None)
+    try:
+        folder.chmod(mode)
+        run = SimpleNamespace(log=[], reasons={}, otherwise='')
+        harvest_sueno.read_recovered(cfg, profile, recovery.harvest, dict(id='w'), run)
+        assert len(s.calls()) == calls and any('cannot be read' in line for line in run.log) and recovery.askable(cfg, profile, set(), 'w') == ([], [])
+    finally:
+        folder.chmod(0o700)
+
+
+def test_a_codex_turn_whose_place_was_used_before_keeps_its_answer(native, monkeypatch):  # noqa: F811
+    s = native
+    monkeypatch.setattr(recovery, 'reader_of', lambda profile: dict(READER(profile), harness='codex'))
+    s.export()
+    s.reply = ORIGINAL
+    through, left = recovery.through, [True]
+
+    def no(*args, **how):
+        if left:
+            left.clear()
+            raise recovery.NotPermitted('it moves now')
+        return through(*args, **how)
+    monkeypatch.setattr(recovery, 'through', no)
+    s.night()
+    assert s.wire == []
+    monkeypatch.setattr(recovery, 'SYSTEM', recovery.SYSTEM + 'Another release has other words. ')
+    s.night()
+    assert len(s.wire) == 1 and 'recovery' not in s.told() and 'ORIGINAL' in s.memories()
+
+
+def test_a_codex_answer_that_nobody_checked_is_not_lost_without_a_word(native, monkeypatch):  # noqa: F811
+    import native_response_schema
+    s = native
+    s.export()
+    s.reply = ORIGINAL
+    decode = native_response_schema.decode
+    monkeypatch.setattr(native_response_schema, 'decode', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        s.night()
+    monkeypatch.setattr(native_response_schema, 'decode', decode)
+    s.sh('night')
+    assert len(s.wire) == 1 and 'is not known' in last_sleep(s) and resume(s) == 2 and resume(s, '--lose-the-answer') == 0
+
+
+def test_an_answer_that_no_file_can_have_is_not_usable(body):
+    s = asleep(body, 'pool', answered(LESSON.replace('{}', 'half a letter \\ud83d')))
+    s.night()
+    assert switched_off(s, False, 'missing') and resume(s) == 0
+
+
 # The record itself.
 
-@pytest.mark.parametrize('content', ['', '{', '[]', '{"schema": "another"}', 'a directory'])
+@pytest.mark.parametrize('content', ['', '{', '[]', '{"schema": "another"}', '[' * 200000, 'a directory'], ids=lambda content: content[:12] or 'empty')
 def test_a_record_that_cannot_be_read_closes_the_lane_and_only_that(body, capsys, content):
     s = asleep(body, 'pool', answered('nothing new'))
     record = recovery.record_of(s.profile)

@@ -193,7 +193,10 @@ def said(root):
         return out
     except (OSError, ValueError) as error:
         return dict(out, why=f'its file cannot be read ({type(error).__name__})', read=False)
-    if len(receipts) != 1:
+    receipts = [one for one in receipts if one.get("state") != "not_sent"]
+    if len(receipts) > 1:
+        return dict(out, why='it has more than one receipt', read=False)
+    if not receipts:
         return out
     [receipt] = receipts
     state, usage, failure = receipt.get("state"), receipt.get("provider_usage"), receipt.get("failure") or {}
@@ -215,7 +218,8 @@ def said(root):
         return dict(out, why='timeout' if retry is None else retry.get("native_error") or 'provider_retry_scheduled')
     if usage and receipt["error_type"] in ("ValueError", "JSONDecodeError", "KeyError", "TypeError"):
         return dict(out, why='the answer has not the form that was asked', of_the_text=True)
-    return dict(out, why=receipt["error_type"])
+    # Interrupted with its answer in hand: it is in the receipt, and nobody checked it.
+    return dict(out, why=receipt["error_type"], read="native_response_content" not in receipt)
 
 
 def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex',

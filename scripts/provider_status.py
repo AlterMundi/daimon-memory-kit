@@ -117,8 +117,9 @@ HARVEST_CAUSES = {
 }
 # Of the turn of the recovery that nobody ended: only what was read when it was told.
 RECOVERY_PAID = {True: 'an account of its reader was paid by use, past its plan', None: 'nobody knows whether its last turn was paid by use',
-                 False: 'its last turn, within its plan, has no saved answer'}
+                 False: 'its last turn, within its plan, could not be ended'}
 RECOVERY_ANSWERS = dict(saved='Its answer is saved.', whole='Its answer is whole in the file of its turn, and is not saved yet.',
+                        unreadable='Its saved answer cannot be used, and it is whole in the file of its turn.',
                         missing='That turn left no usable answer: its part waits.', unknown='Whether that turn left an answer is not known.')
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
@@ -171,7 +172,8 @@ def harvest_notice(harvest):
         return (f'The recovery of what was lived before is switched off since {since} ({reasons_said(harvest["reasons"])}): '
                 f'{RECOVERY_PAID[paid]}. No sleep reads a part until somebody switches it on.',
                 f'{answer} The harvest of each night goes on. ' + (
-                    'Each sleep tries to save it, and asks nobody again. If it goes on: ' if paid is False and harvest['answer'] == 'whole' else
+                    'Each sleep tries to end it, asks nobody again and says why in its report. If it goes on: '
+                    if paid is False and harvest['answer'] in ('whole', 'saved') else
                     'Take that account out of its pool and then: ' if paid else 'Look at the report of the night, and then: ')
                 + 'harvest_recovery.py resume --config <sueno.json>. It saves first what there is of the answer.')
     if state == 'recovery':

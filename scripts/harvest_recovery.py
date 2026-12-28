@@ -76,7 +76,8 @@ PERSON_SURFACE = 'daimonapp-web'  # a message with no Telegram update that is kn
 SYSTEM = 'You read one text for the memory of the being that lived it, and answer its question. '
 OPEN = 'dmk.recovery-in-progress/v1'
 PAID = {True: 'its account was paid by use, past its plan', False: 'it was not paid by use', None: 'whether it was paid by use is not known'}
-ANSWER = dict(saved='its answer is saved', whole='its answer is whole in its file, and is not saved yet', missing='it left no usable answer',
+ANSWER = dict(saved='its answer is saved', whole='its answer is whole in the file of its turn, and is not saved yet',
+              unreadable='its saved answer cannot be used, and it is whole in the file of its turn', missing='it left no usable answer',
               unknown='whether there is an answer of it is not known')
 THE_END = '\n(The text ends here. Its code: {})\n'
 
@@ -148,8 +149,8 @@ def turn_of(profile, part, turn):
 
 def in_progress(profile):
     """What is known now of the turn in progress, or None when nothing is. It changes nothing, and never raises: what cannot be
-    read is in progress too. `answer`: 'saved', 'whole' (in the file of its turn), 'missing' or 'unknown'; `text`, `why`,
-    `of_the_text` and `paid` as its provider's `said`; `record`: None when it cannot be read."""
+    read is in progress too. `answer`: a key of ANSWER; `text`, `why`, `of_the_text` and `paid` as its provider's `said`; `record`:
+    None when it cannot be read; `blocked`: what there is in the place of its saved answer: 'damaged', or 'error' when it cannot be read."""
     path, now = record_of(profile), sueno_watch.now().isoformat()
     try:
         record = json.loads(path.read_text())
@@ -160,8 +161,8 @@ def in_progress(profile):
         uuid.UUID(record['part'])
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        return dict(record=None, at=now, answer='unknown', text=None, paid=None, of_the_text=False,
+    except Exception as error:  # noqa: BLE001 - whatever it has, it is no word that nothing is in progress
+        return dict(record=None, at=now, answer='unknown', text=None, paid=None, of_the_text=False, blocked=None,
                     why=f'in-progress.json cannot be read ({type(error).__name__})')
     try:
         said = SAID[record['harness']](turn_of(profile, record['part'], record['turn']))
@@ -169,18 +170,28 @@ def in_progress(profile):
         said = dict(text=None, why=f'its file is not understood ({type(error).__name__})', of_the_text=False, paid=None, read=False)
     if said['text'] is not None:
         try:
-            harvest.parse_answer(said['text'])
+            json.dumps(harvest.parse_answer(said['text']), ensure_ascii=False).encode()
         except Exception as error:  # noqa: BLE001 - whatever it is, it cannot be taken in
             why = type(error).__name__ if isinstance(error, json.JSONDecodeError) else str(error)[:200]
             said.update(text=None, why=why, of_the_text=True)
-    answer = 'whole' if said['text'] is not None else 'missing' if said['read'] else 'unknown'
+    answer, blocked = 'whole' if said['text'] is not None else 'missing' if said['read'] else 'unknown', None
     try:
         if is_there(answer_of(profile, record['part'])):
-            harvest.check_answer(json.loads(answer_of(profile, record['part']).read_text()))
+            check_saved(profile, record['part'], said['text'])
             answer = 'saved'
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:  # it is left as it is
-        answer, said['why'] = 'unknown', f'its saved answer cannot be read ({type(error).__name__})'
-    return dict(said, record=record, at=record['at'], answer=answer)
+    except Exception as error:  # noqa: BLE001 - it is left as it is
+        answer, blocked = 'unreadable' if said['text'] is not None else 'unknown', 'error' if isinstance(error, OSError) else 'damaged'
+        said['why'] = f'its saved answer cannot be used ({type(error).__name__})'
+    return dict(said, record=record, at=record['at'], answer=answer, blocked=blocked)
+
+
+def check_saved(profile, part, text):
+    """Read the saved answer of a part, and raise when it is none, or not the one that its turn gave, when that `text` is there."""
+    saved = json.loads(answer_of(profile, part).read_text())
+    harvest.check_answer(saved)
+    if text is not None and (saved['answer_sha256'] != hashlib.sha256(text.encode()).hexdigest() or [
+            item['text'] for item in saved['items']] != [item['text'] for item in harvest.parse_answer(text)]):
+        raise ValueError('what is saved is not what was answered')
 
 
 def finish(cfg, profile, state):
@@ -193,21 +204,23 @@ def finish(cfg, profile, state):
     record, found['ended'] = found['record'], False
     try:
         if found['answer'] == 'whole':
-            part = next(p for p in state['parts'] if p['id'] == record['part'])
+            part = next((p for p in state['parts'] if p['id'] == record['part']), None)
+            if part is None:
+                return dict(found, why='its part is not in recovery.json')
             if not work(cfg, [part]):  # nothing is taken in about it: its answer waits where it is
                 return dict(found, why='its conversation is excluded')
             wake = record['wake']
-            saved = harvest.accept_read(profile, part, found['text'], harness=record['harness'], now=sueno_watch.now(),
-                                        answered_by=dict(sleep=wake, turn=f'recovery:{wake}'))
-            if json.loads(answer_of(profile, part['id']).read_text()) != json.loads(json.dumps(saved)):
-                raise ValueError('what was saved is not what was answered')
+            harvest.accept_read(profile, part, found['text'], harness=record['harness'], now=sueno_watch.now(),
+                                answered_by=dict(sleep=wake, turn=f'recovery:{wake}'))
+            check_saved(profile, part['id'], found['text'])
             found['answer'] = 'saved'
         if found['answer'] == 'saved' and found['paid'] is False:
             close(profile)
             found['ended'] = True
             shutil.rmtree(turn_of(profile, record['part'], record['turn']), ignore_errors=True)  # it has the text
     except Exception as error:  # noqa: BLE001 - whatever it is, nothing else goes
-        found['why'] = f'it could not be saved ({type(error).__name__})'
+        what = 'closed' if found['answer'] == 'saved' else 'saved'
+        return dict(in_progress(profile) or found, ended=False, why=f'it could not be {what} ({type(error).__name__})')
     return found
 
 
@@ -220,13 +233,14 @@ def label(found):
     """Why it is still in progress, in one fixed word: the reader's own label when it has one."""
     if found['answer'] == 'missing':
         return found['why'] if found['why'].isidentifier() else 'answer_not_usable'
-    return dict(saved='paid_use' if found['paid'] else 'paid_use_not_known', whole='answer_not_saved', unknown='not_readable')[found['answer']]
+    return dict(saved={True: 'paid_use', None: 'paid_use_not_known', False: 'not_closed'}[found['paid']], whole='answer_not_saved',
+                unreadable='saved_answer_unreadable', unknown='not_readable')[found['answer']]
 
 
 def way_out(found):
     """What ends it."""
-    if found['answer'] == 'whole' and found['paid'] is False:
-        return 'Each sleep tries to save it, and asks nobody again'
+    if found['answer'] in ('whole', 'saved') and found['paid'] is False:
+        return 'Each sleep tries to end it, and asks nobody again. If it goes on: harvest_recovery.py resume --config <sueno.json>'
     return ('Once that account is out of its pool: ' if found['paid'] else '') + 'harvest_recovery.py resume --config <sueno.json>'
 
 
@@ -733,7 +747,17 @@ def requests_of(profile):
 def read_parts(profile, damaged=None):
     """{part: its accepted answer}: the one mark that a part was read. `damaged` gets the path of each answer that cannot be
     read, as `session_harvest.saved_answers`: one of them may be about any part."""
-    return {answer['recovered']['id']: answer for _, answer in harvest.saved_answers(profile, damaged) if answer.get('recovered')}
+    given, bad = list(harvest.saved_answers(profile, damaged)), [] if damaged is None else damaged
+    if damaged is not None:  # a directory that cannot be listed looks like an empty one
+        answers = harvest.state_paths(profile)[2]
+        try:
+            if sum(name.endswith('.json') and not name.startswith('.') for name in os.listdir(answers)) != len(given) + len(bad):
+                bad.append(answers)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            bad.append(answers)
+    return {answer['recovered']['id']: answer for _, answer in given if answer.get('recovered')}
 
 
 def settle(profile, state, damaged=None):
@@ -824,11 +848,15 @@ def off(profile):
 def askable(cfg, profile, carried, wake):
     """The next part of each Topic that can be asked now: one question at a time, its oldest part first. Returns (the ones
     that may take the place of a part, the ones whose Topic was asked about a part last: for one sleep it can be
-    asked what it lives now, and its part only takes a place that nobody needs)."""
+    asked what it lives now, and its part only takes a place that nobody needs). The part whose turn nobody ended is not asked."""
     state = prepare(cfg, profile)
     if state is None:
         return [], []
-    left = settle(profile, state)[0]
+    damaged, now = [], in_progress(profile)
+    left = settle(profile, state, damaged)[0]
+    if damaged or now and now['record'] is None:  # nobody knows which part has its answer, or is being read
+        return [], []
+    left = [part for part in left if not now or part['id'] != now['record']['part']]
     cursors = harvest.load_cursors(harvest.state_paths(profile)[1])['sessions']
     busy = set(harvest.outstanding(cursors, [])[0]) | set(carried)
     named = {spec['conversation']: name for _, spec, name in harvest.named_entries(profile)}
@@ -1058,7 +1086,7 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
             read += 1
             continue
         if found:
-            log.append(f'recovery: {title}: {words(found)}. No other part is read')
+            log.append(f'recovery: {title}: {words(found)}. No other part is read in this sleep')
             save(profile, state)
             return None
         if isinstance(why, NotPermitted):  # it goes back as it was, and it waits: nothing counts against it
@@ -1233,6 +1261,13 @@ def resume(cfg, profile, lose=False):
     found = finish(cfg, profile, state or dict(parts=[]))
     if found is None or state is None and not lose:
         raise ValueError('nothing exported' if found else 'it is not switched off')
+    if found['why'] == claude_memory_provider.STILL_WORKING:
+        raise ValueError(f'it stays switched off: {found["why"]}. Try again when it ends, or stop it first')
+    if found['blocked'] == 'damaged' or found['blocked'] and lose:  # it is kept, with another name, and what the turn left is saved
+        path = answer_of(profile, found['record']['part'])
+        os.rename(path, path.with_name(f'{path.name}.damaged-{sueno_watch.now():%Y%m%dT%H%M%S}'))
+        sync_directory(path.parent)
+        found = finish(cfg, profile, state or dict(parts=[]))
     if not found['ended']:
         if found['answer'] not in ('saved', 'missing') and not lose:
             raise ValueError(f'it stays switched off: {words(found)}. Fix that and try again; or, to delete whatever there is of that '

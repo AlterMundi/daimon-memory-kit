@@ -19,6 +19,7 @@ answer, and whether it was paid by use, past the plan of its account, which a se
 told nothing from here, and nothing of an account is kept.
 """
 import contextlib
+import fcntl
 import http.client
 import importlib.util
 import json
@@ -31,6 +32,7 @@ from urllib.parse import urlsplit
 
 PLACEHOLDER = 'seat-proxy-placeholder-not-a-credential'  # what a seat proxy replaces by the login that it holds
 EVENTS = 'events.jsonl'  # in the place of a turn: what Claude Code said of it
+STILL_WORKING = 'its reader is still working'
 LATE = 'late'  # next to it, when it was stopped because it took too long: only a word for the report
 NEVER_MOVED = '/daimon/never-moved'  # a seat proxy answers 204 when it honours the header below
 NEVER_MOVED_HEADER = 'x-daimon-never-moved: 1'  # what a limit refuses comes back, and goes to no other account
@@ -135,13 +137,18 @@ def said(place):
     """What the turn of `place` said, whatever happened to who asked it: the only reader of its file.
     `text`: its whole answer, or None and then `why`, a fixed label and never the provider's words; `of_the_text`: the model had
     the text and gave no answer. `paid`: whether it was paid by use: True or False only when it is said, and otherwise None.
-    `read`: whether its file could be read: when not, there may be an answer in it."""
+    `read`: whether its file could be read, with its turn over: when not, there may be an answer in it, or there will be."""
+    not_known = dict(text=None, of_the_text=False, paid=None, read=False)
     try:
+        with open(Path(place) / EVENTS, 'rb') as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the program has it until it ends (`dispatch`)
         raw = (Path(place) / EVENTS).read_bytes()
     except FileNotFoundError:
         raw = b''
+    except BlockingIOError:
+        return dict(not_known, why=STILL_WORKING)
     except OSError as error:
-        return dict(text=None, why=f'its file cannot be read ({type(error).__name__})', of_the_text=False, paid=None, read=False)
+        return dict(not_known, why=f'its file cannot be read ({type(error).__name__})')
     events, whole = [], raw.endswith(b'\n')
     for line in raw.splitlines():
         try:
@@ -150,8 +157,9 @@ def said(place):
             event = None
         whole = whole and isinstance(event, dict)
         events += [event] if isinstance(event, dict) else []
-    whole = whole and any(event.get('type') == 'result' for event in events)
-    text, why, of_the_text = answer_in(events) if whole else (
+    ended = any(event.get('type') == 'result' for event in events)
+    whole = whole and ended  # its answer is in one line; what may be in a line that nobody can read is whether it was paid
+    text, why, of_the_text = answer_in(events) if ended else (
         None, 'timeout' if (Path(place) / LATE).is_file() else 'no_result', False)
     limits = limits_in(events)
     paid = True if any(map(by_use, limits)) else False if whole and limits and all(map(within_the_plan, limits)) else None
@@ -210,6 +218,7 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
         account, HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_MAX_RETRIES='0', CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(output_tokens)))
     with open(Path(place) / EVENTS, 'wb') as events:
+        fcntl.flock(events, fcntl.LOCK_EX | fcntl.LOCK_NB)  # of this opening, which the program has too: also when it outlives this process
         try:
             ask(command, dict(how, stdout=events), send)
         except subprocess.TimeoutExpired:
