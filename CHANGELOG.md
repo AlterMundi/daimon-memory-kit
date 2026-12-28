@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.25.1] — 2026-12-28
+
 - A store that the silence watcher cannot read for an hour is told through the alerts, by its configured name.
   It held every sleep, or the one in progress, and nobody was told. It closes when the store can be read again.
 - A Topic that changed of harness to Antigravity has its native transcript located: its state directory is in the
