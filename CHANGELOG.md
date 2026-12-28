@@ -5,8 +5,10 @@
   reads as before. Claude reads with the program, model and account of the being's own Claude adapter, through its pool of
   seats or a proxy on the same machine that guarantees not to change it. The first refusal for a limit still ends the lane, with no second seat, and
   each memory still says who lived it and who read it. A harness with no isolated turn says `no_reader`.
-  When an account answers past its plan, paid by use, the answer is kept and the recovery switches itself off, says so,
-  and only `harvest_recovery.py resume` switches it on again.
+- The recovery is closed unless there is proof. `recovery/in-progress.json` says which part is being read, from before its
+  text is sent until its answer is saved, read again and known not to be paid by use. The next sleep ends a turn that was cut
+  with the answer that it left, and asks nobody again. Paid use, no usable answer, or not knowing wait for
+  `harvest_recovery.py resume`, which saves first what there is of the answer. The alert opens at once and says only what was checked.
 - A store that the silence watcher cannot read for an hour is told through the alerts, by its configured name.
   It held every sleep, or the one in progress, and nobody was told. It closes when the store can be read again.
 - A Topic that changed of harness to Antigravity has its native transcript located: its state directory is in the

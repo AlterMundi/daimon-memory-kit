@@ -150,8 +150,8 @@ derived from the saved requests and answers. There is one incident for each:
   for the owner;
 - an answer file that cannot be read. It is left as it is, and the sleep and
   `consolidate` go on with the others;
-- a [recovery](#recovery-what-was-lived-before) that stopped in two sleeps running, or
-  whose state cannot be read.
+- a [recovery](#recovery-what-was-lived-before) that stopped in two sleeps running, that
+  waits for `resume`, or whose state cannot be read.
 
 They are written to the capture worker's own outbox, the one the alerts observer
 already reads: `alerts_worker_profile` names the worker's profile. An incident
@@ -358,23 +358,34 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
      of it), with `ANTHROPIC_UNIX_SOCKET` if it listens there. A key, another token and other providers are never
      given to it. The proxy has to guarantee that it does not repeat a refused request with another account: it is asked
      `GET /daimon/never-moved` before each part, and each request has `x-daimon-never-moved: 1`. If it does not answer 204,
-     nothing is sent, the part waits and the report says `proxy_may_change_the_account`. It takes one seat, once: a limit is not tried again, nor on another seat. A seat that went past its plan
-     answers and is paid by use: that answer is kept, and **the recovery switches itself off**: no sleep reads
-     a part, an alert and each report say so, and only `harvest_recovery.py resume --config <sueno.json>` ends it, by hand, once
-     that account is out of its pool. Paid use after that switches it off again. The fact is written with the answer, in the
-     same write; with no answer to keep, on its part; and of a sleep that was cut, it is what its turn had said until
-     then, which is kept in the turn's place. The reader tells the pool nothing and keeps nothing of an account. The harvest
-     of each night goes on, and the Topics that answer for themselves too. With a pool, Claude Code writes its own metadata, a copy of its configuration and a cache of plugins in the
+     nothing is sent, the part waits and the report says `proxy_may_change_the_account`. It takes one seat, once: a limit is not tried again, nor on another seat. The
+     reader tells the pool nothing and keeps nothing of an account. With a pool, Claude Code writes its own metadata, a copy of its configuration and a cache of plugins in the
      seat's directory; the text is not there.
 
    Whose the entry is and what it configures are read at once, and beside the call that gives the text the entry has to
    be still the same: if it changed, nothing is sent and it counts as no attempt.
 
+   **It is closed unless there is proof.** Right before a text goes to a reader, `recovery/in-progress.json` says which part it
+   is, with nothing of an account. If it cannot be written, nothing is sent. It is closed only when the answer is saved, was read
+   again, and it is known that it was not paid by use, past the plan of its account. While it is there, or cannot be read, no text goes to anybody. What the turn left is
+   evaluated in one place, and that decides both what is kept and whether to go on; its file is not deleted before.
+   - A sleep that was cut, or that could not save an answer, is ended by the next one, before it asks anybody and with no
+     model, when the whole answer is in the file of its turn and it was not paid by use.
+   - Paid use, a turn that left no usable answer (a limit, the time, the login, an answer with no block) and whatever cannot be
+     known wait for a hand: `harvest_recovery.py resume --config <sueno.json>`. It saves first what there is of the answer. If
+     that cannot be saved or read it changes nothing, unless it gets `--lose-the-answer`, which deletes it and lets its
+     text go again. After paid use, take that account out of its pool before.
+   - An answer whose conversation was excluded meanwhile is not taken in: it waits in its file until it is not excluded.
+   - The alert opens at once. It says, as each report and `status` do, only what was checked: whether it was paid by use, or that
+     nobody knows; and whether the answer is saved, is whole and not saved yet, is missing, or that it is not known.
+   - Native Codex says nothing of paid use: a turn that it completes counts as within its plan.
+
+   The harvest of each night does not look at that file, and the Topics that answer for themselves go on.
+
    STOP and the person's
-   return are checked before each part. Only an answer about a part counts against it, and two that are
-   not usable leave it out. Anything else (a limit of the account, the provider, the time, the catalog, the
-   login, a sleep that was cut) ends the lane for that night: the part keeps its text and its count and goes
-   to the end of the line, and the report says why and names the part. A lane that stopped in two sleeps
+   return are checked before each part. Two turns that gave no usable answer, for a reason that is of the text, leave the part out; any other reason
+   counts nothing against it, and it goes to the end of the line. When nothing could be sent (the pool or the proxy, the
+   catalog, the reader's setup, a saved answer that cannot be read), the lane ends for that night by itself and the report says why and names the part. A lane that stopped so in two sleeps
    running, for whatever reasons, opens one `recovery` alert that names the last eight and their parts, and
    closes when a sleep is not stopped. A text is read, or asked about, only when it is, whole, the one that was made.
    If it is not, its part waits, and the report says so.
