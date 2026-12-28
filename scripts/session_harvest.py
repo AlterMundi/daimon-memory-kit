@@ -1166,6 +1166,11 @@ def scrub(text):
     return text, found
 
 
+def block_of(match):
+    """The value of a harvest block. Half a letter (a lone surrogate), which no file can have, is a `?`."""
+    return json.loads(json.dumps(json.loads(match.group(1)), ensure_ascii=False).encode('utf-8', 'replace'))
+
+
 def parse_answer(raw):
     """Extract the closed harvest block; anything else in the answer stays retained only."""
     match = re.search(r'<harvest>(.*?)</harvest>', raw, re.S)
@@ -1173,7 +1178,7 @@ def parse_answer(raw):
         if re.search(r'(?i)\bnothing new\b|\bnada nuevo\b', raw):
             return []
         raise ValueError('answer has no <harvest> block')
-    value = json.loads(match.group(1))
+    value = block_of(match)
     if not isinstance(value, dict):  # `<harvest>[]</harvest>` and other shapes are invalid, not a crash
         raise ValueError('the harvest block must be a JSON object with an items list')
     items = value.get('items')
@@ -1240,7 +1245,7 @@ def parse_project_updates(raw):
     Raises ValueError when it is malformed; acceptance then treats it as absent and records why.
     The answering Topic updated its own project record; nothing here writes project files."""
     match = re.search(r'<harvest>(.*?)</harvest>', raw, re.S)
-    value = json.loads(match.group(1)) if match else {}
+    value = block_of(match) if match else {}
     updates = value.get('project_updates') if isinstance(value, dict) else None
     if updates is None:
         return None

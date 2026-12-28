@@ -1,6 +1,7 @@
 """Who reads for a being, and the isolated turn of Claude Code. The program and the account pool are false ones, that run
 as real processes and say what they were given; no model runs, and nothing leaves this machine."""
 import errno
+import fcntl
 import http.server
 import json
 import os
@@ -1010,10 +1011,75 @@ def test_a_codex_answer_that_nobody_checked_is_not_lost_without_a_word(native, m
     assert len(s.wire) == 1 and 'is not known' in last_sleep(s) and resume(s) == 2 and resume(s, '--lose-the-answer') == 0
 
 
-def test_an_answer_that_no_file_can_have_is_not_usable(body):
-    s = asleep(body, 'pool', answered(LESSON.replace('{}', 'half a letter \\ud83d')))
+@pytest.mark.parametrize('how', ['noise before its result', 'its result cut', 'noise before its first line', 'cut while it answered'])
+def test_an_answer_that_may_be_in_the_file_is_never_called_missing(body, capsys, how):
+    events = answered(ORIGINAL)
+    if how == 'cut while it answered':
+        events = [events[0], dict(type='assistant', message=dict(model=MODEL, content=[dict(type='text', text=ORIGINAL)]))]
+    s = asleep(body, 'pool', events)
+    at = {'noise before its result': 3, 'noise before its first line': 0}.get(how)
+    says(s, "say(ev[:3])\nprint(json.dumps(ev[3])[:-1], end='')" if how == 'its result cut' else
+         f"for n, event in enumerate(ev):\n    print(('(node) warning ' if n == {at} else '') + json.dumps(event))")
     s.night()
-    assert switched_off(s, False, 'missing') and resume(s) == 0
+    assert switched_off(s, None, 'unknown') and resume(s) == 2 and 'ORIGINAL' in ''.join(
+        path.read_text() for path in (recovery.folder(s.profile) / 'turns').rglob(claude.EVENTS))
+    assert len(s.calls()) == 1 and resume(s, '--lose-the-answer') == 0
+
+
+def held(s):
+    """A program that somebody asked and has not ended has its file."""
+    [file] = (recovery.folder(s.profile) / 'turns').rglob(claude.EVENTS)
+    opened = open(file, 'ab')
+    fcntl.flock(opened, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return opened
+
+
+def test_no_resume_goes_on_while_a_reader_works_even_with_a_record_that_cannot_be_read(body, capsys):
+    s = asleep(body, 'pool', paid(ORIGINAL))
+    s.night()
+    record = recovery.record_of(s.profile)
+    with held(s):
+        record.write_text('{cut')
+        assert resume(s) == 2 and resume(s, '--lose-the-answer') == 2 and record.exists()
+    assert resume(s) == 2 and resume(s, '--lose-the-answer') == 0
+
+
+def test_who_looks_at_a_turn_is_not_taken_for_its_reader(body):
+    s = asleep(body, 'pool', paid(ORIGINAL))
+    s.night()
+    [file] = (recovery.folder(s.profile) / 'turns').rglob(claude.EVENTS)
+    with open(file, 'rb') as looking:
+        fcntl.flock(looking, fcntl.LOCK_SH)
+        assert claude.said(file.parent)['paid'] is True and not claude.still_working(file.parent)
+
+
+def test_the_only_copy_of_an_answer_is_not_set_aside_without_a_word(body, capsys):
+    s = asleep(body, 'pool', paid(ORIGINAL))
+    s.night()
+    [answer] = answers(s)
+    answer.write_text(answer.read_text()[:-5])
+    shutil.rmtree(recovery.folder(s.profile) / 'turns')
+    before = answer.read_text()
+    assert resume(s) == 2 and answer.read_text() == before and recovery.record_of(s.profile).exists()
+    assert resume(s, '--lose-the-answer') == 0 and [path.read_text() for path in answer.parent.glob('*.damaged-*')] == [before]
+
+
+@pytest.mark.parametrize('reply', [ORIGINAL.replace('ORIGINAL', 'ORIGINAL \\ud83d'), '\ud83d ' + ORIGINAL], ids=['in an item', 'around it'])
+def test_half_a_letter_loses_no_answer(body, reply):
+    s = asleep(body, 'pool', answered(reply))
+    s.night()
+    assert len(s.calls()) == 3 and 'recovery' not in s.told() and s.files() == [] and any('ORIGINAL' in text for text in s.memories())
+
+
+def test_resume_says_that_it_released_when_it_did(body, monkeypatch):
+    s = asleep(body, 'pool', answered(ORIGINAL))
+    unlink, sync = Path.unlink, recovery.sync_directory
+    fails = lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, 'x'))  # noqa: E731
+    monkeypatch.setattr(Path, 'unlink', lambda self, *a, **k: fails() if self.name == 'in-progress.json' else unlink(self, *a, **k))
+    s.night()
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    monkeypatch.setattr(recovery, 'sync_directory', lambda path: fails() if path.name == 'recovery' else sync(path))
+    assert resume(s) == 0 and not recovery.record_of(s.profile).exists()
 
 
 # The record itself.

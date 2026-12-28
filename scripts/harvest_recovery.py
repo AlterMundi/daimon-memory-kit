@@ -169,8 +169,9 @@ def in_progress(profile):
     except Exception as error:  # noqa: BLE001 - who cannot tell does not go on
         said = dict(text=None, why=f'its file is not understood ({type(error).__name__})', of_the_text=False, paid=None, read=False)
     if said['text'] is not None:
+        said['text'] = said['text'].encode('utf-8', 'replace').decode()  # half a letter cannot be saved
         try:
-            json.dumps(harvest.parse_answer(said['text']), ensure_ascii=False).encode()
+            harvest.parse_answer(said['text'])
         except Exception as error:  # noqa: BLE001 - whatever it is, it cannot be taken in
             why = type(error).__name__ if isinstance(error, json.JSONDecodeError) else str(error)[:200]
             said.update(text=None, why=why, of_the_text=True)
@@ -189,6 +190,8 @@ def check_saved(profile, part, text):
     """Read the saved answer of a part, and raise when it is none, or not the one that its turn gave, when that `text` is there."""
     saved = json.loads(answer_of(profile, part).read_text())
     harvest.check_answer(saved)
+    if saved['recovered']['id'] != part:
+        raise ValueError('what is saved is of another part')
     if text is not None and (saved['answer_sha256'] != hashlib.sha256(text.encode()).hexdigest() or [
             item['text'] for item in saved['items']] != [item['text'] for item in harvest.parse_answer(text)]):
         raise ValueError('what is saved is not what was answered')
@@ -1261,11 +1264,12 @@ def resume(cfg, profile, lose=False):
     found = finish(cfg, profile, state or dict(parts=[]))
     if found is None or state is None and not lose:
         raise ValueError('nothing exported' if found else 'it is not switched off')
-    if found['why'] == claude_memory_provider.STILL_WORKING:
-        raise ValueError(f'it stays switched off: {found["why"]}. Try again when it ends, or stop it first')
-    if found['blocked'] == 'damaged' or found['blocked'] and lose:  # it is kept, with another name, and what the turn left is saved
+    for file in (folder(profile) / 'turns').glob(f'*/*/{claude_memory_provider.EVENTS}'):  # also when its record cannot be read
+        if claude_memory_provider.still_working(file.parent):
+            raise ValueError(f'it stays switched off: {claude_memory_provider.STILL_WORKING}. Try again when what has {file} open ends, or stop it')
+    if found['blocked'] and (lose or found['blocked'] == 'damaged' and found['answer'] == 'unreadable'):  # it is kept, with another name, and what the turn left is saved
         path = answer_of(profile, found['record']['part'])
-        os.rename(path, path.with_name(f'{path.name}.damaged-{sueno_watch.now():%Y%m%dT%H%M%S}'))
+        os.rename(path, path.with_name(f'{path.name}.damaged-{sueno_watch.now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}'))
         sync_directory(path.parent)
         found = finish(cfg, profile, state or dict(parts=[]))
     if not found['ended']:
@@ -1280,7 +1284,8 @@ def resume(cfg, profile, lose=False):
                 part['refused'] = part.get('refused', 0) + 1
         if state:
             save(profile, state)  # before it is closed: a cut here leaves it switched off
-        close(profile)
+        if is_there(record_of(profile)):
+            close(profile)
         if record:
             shutil.rmtree(turn_of(profile, record['part'], record['turn']), ignore_errors=True)
     if state and state.pop('stopped', None):

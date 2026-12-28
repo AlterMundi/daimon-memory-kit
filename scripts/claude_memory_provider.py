@@ -133,6 +133,16 @@ def within_the_plan(info):
     return info.get('isUsingOverage') is False and isinstance(info.get('rateLimitType'), str) and not by_use(info)
 
 
+def still_working(place):
+    """Whether the program that was asked in a place has not ended, whoever asked it: it has its file until then (`dispatch`)."""
+    with open(Path(place) / EVENTS, 'rb') as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: who looks at the same time is no program
+        except BlockingIOError:
+            return True
+    return False
+
+
 def said(place):
     """What the turn of `place` said, whatever happened to who asked it: the only reader of its file.
     `text`: its whole answer, or None and then `why`, a fixed label and never the provider's words; `of_the_text`: the model had
@@ -140,30 +150,37 @@ def said(place):
     `read`: whether its file could be read, with its turn over: when not, there may be an answer in it, or there will be."""
     not_known = dict(text=None, of_the_text=False, paid=None, read=False)
     try:
-        with open(Path(place) / EVENTS, 'rb') as file:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the program has it until it ends (`dispatch`)
+        if still_working(place):
+            return dict(not_known, why=STILL_WORKING)
         raw = (Path(place) / EVENTS).read_bytes()
     except FileNotFoundError:
         raw = b''
-    except BlockingIOError:
-        return dict(not_known, why=STILL_WORKING)
     except OSError as error:
         return dict(not_known, why=f'its file cannot be read ({type(error).__name__})')
-    events, whole = [], raw.endswith(b'\n')
+    events, whole, lost = [], raw.endswith(b'\n'), False
     for line in raw.splitlines():
         try:
             event = json.loads(line)
         except ValueError:  # it was cut in it, or it is of nobody knows what
             event = None
         whole = whole and isinstance(event, dict)
+        lost = lost or not isinstance(event, dict) and b'"result"' in line  # there was an answer in it
         events += [event] if isinstance(event, dict) else []
     ended = any(event.get('type') == 'result' for event in events)
     whole = whole and ended  # its answer is in one line; what may be in a line that nobody can read is whether it was paid
     text, why, of_the_text = answer_in(events) if ended else (
         None, 'timeout' if (Path(place) / LATE).is_file() else 'no_result', False)
-    limits = limits_in(events)
+    limits, begun = limits_in(events), any(event.get('subtype') == 'init' for event in events)
     paid = True if any(map(by_use, limits)) else False if whole and limits and all(map(within_the_plan, limits)) else None
+    if text is None and (lost or ended and not whole and not begun or not ended and any(map(words_in, events))):
+        return dict(not_known, why='there may be an answer in its file, and it cannot be read', paid=paid)
     return dict(text=text, why=why, of_the_text=of_the_text, paid=paid, read=True)
+
+
+def words_in(event):
+    """Whether it has something that the model wrote: it had begun to answer."""
+    content = (event.get('message') or {}).get('content') if event.get('type') == 'assistant' else None
+    return isinstance(content, list) and any(isinstance(piece, dict) and piece.get('text') for piece in content)
 
 
 def answer_in(events):
