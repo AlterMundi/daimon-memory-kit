@@ -14,23 +14,21 @@ anybody, no memory and no kept session, in a home of its own that the caller del
 its own metadata, a copy of its configuration and a cache of plugins in the seat's directory, with nothing of the text.
 It tries once: no second seat, and no retry of what a limit refused.
 
-Past its plan a seat answers all the same and is paid by use. Such an answer is kept, and the pool is told
-once, by the opaque name of the account, that it is out. Nothing of an account is kept here.
+Past its plan a seat answers all the same and is paid by use. Such an answer is kept, and
+`paid_by_use` says it of the turn. The pool is told nothing from here, and nothing of an account is kept.
 """
 import contextlib
-import hashlib
 import http.client
 import importlib.util
 import json
 import socket
 import subprocess
-import time
 import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
 
 PLACEHOLDER = 'seat-proxy-placeholder-not-a-credential'  # what a seat proxy replaces by the login that it holds
-PLAN_SECONDS = 7 * 24 * 3600  # how long a seat on paid use is out when nothing says until when: the plan's longest window
+EVENTS = 'events.jsonl'  # in the place of a turn: what Claude Code said of it
 NEVER_MOVED = '/daimon/never-moved'  # a seat proxy answers 204 when it honours the header below
 NEVER_MOVED_HEADER = 'x-daimon-never-moved: 1'  # what a limit refuses comes back, and goes to no other account
 PROXY_SECONDS = 5
@@ -114,6 +112,15 @@ def ask(command, how, send, run=subprocess.run):
     return send(lambda: run(command, **how))
 
 
+def events_of(said):
+    events = []
+    for line in said.decode(errors='replace').splitlines():
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            events += [event] if isinstance(event, dict) else []
+    return events
+
+
 def said_of_limits(events):
     said = [event.get('rate_limit_info') for event in events if event.get('type') == 'rate_limit_event']
     return [info for info in said if isinstance(info, dict)]
@@ -124,42 +131,16 @@ def by_use(info):
     return info.get('isUsingOverage') is True or info.get('overageInUse') is True or info.get('rateLimitType') == 'overage'
 
 
-def limits(events):
-    """What the provider said of its windows, as the broker takes it. A window that is being paid apart is spent."""
-    return [dict(window=info.get('rateLimitType'), utilization=info.get('utilization'), resetsAt=info.get('resetsAt'),
-                 status='rejected' if by_use(info) else info.get('status')) for info in said_of_limits(events)]
-
-
-def paid_until(events, now):
-    """Until when a seat that was paid by use is out: its plan's reset, or else the longest window. None: it was not. The
-    reset of paid use says nothing of the plan's."""
-    resets = [(info.get('resetsAt'), info.get('rateLimitType')) for info in said_of_limits(events) if by_use(info)]
-    return max((at if type(at) is int and at > now and window != 'overage' else now + PLAN_SECONDS
-                for at, window in resets), default=None)
-
-
-def opaque(seat):
-    """The pool's name for an account, as the core's Claude adapter takes it (`seat.py`). A seat's directory and its place can
-    become another account's."""
-    return hashlib.sha256(seat['email'].encode()).hexdigest()
-
-
-def tell_the_pool(options, account, events, until):
-    """Tell the pool, once, what the provider said of `account`, and that it is out `until` then. Whether the pool has it."""
+def paid_by_use(place):
+    """Whether the turn of `place` said that its account was paid by use. What Claude Code says is in a file there from its
+    first line, so it is known also after a cut. What was said and cannot be read whole counts as a yes."""
     try:
-        broker = load_broker(options['account-pool-broker'])
-        pool = broker.load_pool(options['account-pool'])
-        seat = next(seat for seat in pool['accounts'] if opaque(seat) == account)
-        with contextlib.suppress(Exception):  # its count of the windows, which decides nothing here
-            # The directory is only how it takes an account: it comes from the same reading of the pool.
-            broker.record_usage(pool, None, limits(events), directory=seat['configurationDirectory'])
-        if until:  # the broker's own limit: its functions take one only for a window of the plan
-            with broker.Transaction(pool) as db:
-                db.execute('INSERT INTO limits VALUES(?,?) ON CONFLICT(email) DO UPDATE SET resets=MAX(limits.resets, excluded.resets)',
-                           (seat['email'], until))
-        return True
-    except Exception:  # noqa: BLE001 - an answer is not lost for it, and who asks decides what follows
+        said = (Path(place) / EVENTS).read_bytes()
+    except FileNotFoundError:  # nothing was going to be sent yet
         return False
+    except OSError:
+        return True
+    return bool(said) and not said.endswith(b'\n') or any(map(by_use, said_of_limits(events_of(said))))
 
 
 def answer_of(events, model):
@@ -179,7 +160,7 @@ def answer_of(events, model):
             raise ClaudeTurnFailure('max_output_tokens', of_the_text=True)
         if final.get('stop_reason') == 'refusal':
             raise ClaudeTurnFailure('the_model_refused', of_the_text=True)
-        if any(row['status'] == 'rejected' for row in limits(events)):
+        if any(info.get('status') == 'rejected' for info in said_of_limits(events)):
             raise ClaudeTurnFailure('usageLimitExceeded')
         raise ClaudeTurnFailure(REFUSALS.get(status) or (f'http_{status}' if type(status) is int else
                                 'unauthorized' if 'authentication_failed' in errors else 'terminal_failure'))
@@ -188,20 +169,17 @@ def answer_of(events, model):
     return final['result']
 
 
-def dispatch(adapter, system, text, place, *, output_tokens, timeout, send, said):
+def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
     """The answer's text, of one turn of the body that `adapter` configures. `send(do)` does the one call that lets the
-    text go, or raises: then nothing went. `said` gets what the turn says of its account (`harvest_recovery.native_turn`).
-    ClaudeTurnFailure: there is no answer, and why. Any other error is of the setup."""
+    text go, or raises: then nothing went. ClaudeTurnFailure: there is no answer, and why. Any other error is of the setup."""
     options, env = values(adapter, '--option'), values(adapter, '--env')
     model, binary = model_of(options), absolute(options.get('claude'), 'program')
-    account_id = None
     if 'account-pool' in options or 'account-pool-broker' in options:
         broker = load_broker(absolute(options.get('account-pool-broker'), 'account_pool_broker'))
         pool = broker.load_pool(absolute(options.get('account-pool'), 'account_pool'))
         seat = broker.select_call(pool)
         if 'reason' in seat:
             raise ClaudeTurnFailure('pool_unavailable')
-        account_id = opaque(seat)  # before anything goes: afterwards its directory may be another's
         account = dict(CLAUDE_CONFIG_DIR=seat['configurationDirectory'])
     else:
         account = proxy(env)
@@ -213,23 +191,17 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send, said
     command = [binary, '-p', '--model', model, '--output-format', 'stream-json', '--verbose', '--max-turns', '1', '--tools', '',
                '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
                '--system-prompt', system, *(['--effort', options['effort']] if options.get('effort') else [])]
-    how = dict(input=text.encode(), capture_output=True, cwd=str(empty), timeout=timeout, env=dict(
+    how = dict(input=text.encode(), stderr=subprocess.DEVNULL, cwd=str(empty), timeout=timeout, env=dict(
         account, HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_MAX_RETRIES='0', CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(output_tokens)))
     late = False
-    try:
-        out = ask(command, how, send).stdout
-    except subprocess.TimeoutExpired as error:
-        late, out = True, error.stdout or b''
-    events = []
-    for line in out.decode(errors='replace').splitlines():
-        with contextlib.suppress(ValueError):
-            event = json.loads(line)
-            events += [event] if isinstance(event, dict) else []
-    until = paid_until(events, int(time.time()))
-    known = account_id is not None and tell_the_pool(options, account_id, events, until)
-    if until:
-        said.update(stop='paid_use', excluded=known)
+    with open(Path(place) / EVENTS, 'wb') as said:
+        how.update(stdout=said)
+        try:
+            ask(command, how, send)
+        except subprocess.TimeoutExpired:
+            late = True
+    events = events_of((Path(place) / EVENTS).read_bytes())
     if late:
         raise ClaudeTurnFailure('timeout')
     return answer_of(events, model)

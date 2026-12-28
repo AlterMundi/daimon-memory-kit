@@ -359,13 +359,12 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
      given to it. The proxy has to guarantee that it does not repeat a refused request with another account: it is asked
      `GET /daimon/never-moved` before each part, and each request has `x-daimon-never-moved: 1`. If it does not answer 204,
      nothing is sent, the part waits and the report says `proxy_may_change_the_account`. It takes one seat, once: a limit is not tried again, nor on another seat. A seat that went past its plan
-     answers and is paid by use: that answer is kept, the lane ends before the next part (`paid_use`) and the pool is told
-     once, at that moment and by the opaque name of the account, that it is out until its plan's reset, or for seven days
-     when that is not known. **When it is not known that the pool has it** (it could not be told, or the way is a proxy, whose
-     pool is not seen from here) **the recovery switches itself off**: no sleep reads a part, an alert and each report say so,
-     and only `harvest_recovery.py resume --config <sueno.json>` ends it, by hand, once the pool shows the account out. The
-     harvest of each night goes on, and the Topics that answer for themselves too. DMK keeps nothing of an account.
-     With a pool, Claude Code writes its own metadata, a copy of its configuration and a cache of plugins in the
+     answers and is paid by use: that answer is kept, and **the recovery switches itself off**: no sleep reads
+     a part, an alert and each report say so, and only `harvest_recovery.py resume --config <sueno.json>` ends it, by hand, once
+     that account is out of its pool. Paid use after that switches it off again. The fact is written with the answer, in the
+     same write; with no answer to keep, on its part; and of a sleep that was cut, it is what its turn had said until
+     then, which is kept in the turn's place. The reader tells the pool nothing and keeps nothing of an account. The harvest
+     of each night goes on, and the Topics that answer for themselves too. With a pool, Claude Code writes its own metadata, a copy of its configuration and a cache of plugins in the
      seat's directory; the text is not there.
 
    Whose the entry is and what it configures are read at once, and beside the call that gives the text the entry has to

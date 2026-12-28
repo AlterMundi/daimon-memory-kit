@@ -46,6 +46,7 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
+import claude_memory_provider  # noqa: E402
 import harvest_permission as permission  # noqa: E402
 import session_harvest as harvest  # noqa: E402
 import sueno_watch  # noqa: E402
@@ -70,8 +71,8 @@ OF_THE_PART = {'contextWindowExceeded', 'request_frame_limit', 'response_frame_l
                'invalid_final_message'}
 ONCE_ANSWERED = {'model_or_usage_ceiling', 'terminal_failure', 'missing_completion_evidence'}  # with the usage of an answer
 SYSTEM = 'You read one text for the memory of the being that lived it, and answer its question. '
-TURN_ON = ('An account of the reader was paid by use, past its plan, and nobody knows that its pool left it out. Once the pool shows '
-           'it out: harvest_recovery.py resume --config <sueno.json>')
+TURN_ON = ('An account of its reader was paid by use, past its plan. Once that account is out of its pool: '
+           'harvest_recovery.py resume --config <sueno.json>')
 THE_END = '\n(The text ends here. Its code: {})\n'
 
 
@@ -654,6 +655,27 @@ def in_order(kept):
     return sorted(kept, key=lambda name: kept[name][1])
 
 
+def turn_of(profile, part):
+    return folder(profile) / 'turns' / part['id'] / str(part['turns'])
+
+
+def unreleased(profile, state, answers=None):
+    """{part: when} of what was paid by use, past the plan of its account, and nobody released: while there is one, no part is
+    read. It is written with the answer, in one write; or on its part, when there was no answer to keep; or, of a turn that
+    was cut (`begun`, written before it), it is what that turn said."""
+    answers, found = read_parts(profile) if answers is None else answers, {}
+    for part in state.get('parts', []):
+        answer = answers.get(part['id'])
+        if answer:
+            if answer.get('paid_use') and part['id'] not in state.get('released', []):
+                found[part['id']] = answer['answered_at']
+        elif part.get('paid_use'):
+            found[part['id']] = part['paid_use']
+        elif part.get('begun') and claude_memory_provider.paid_by_use(turn_of(profile, part)):
+            found[part['id']] = part['begun_at']
+    return found
+
+
 def notice(profile):
     """The lane as an open notice (`session_harvest.open_notices`), or None: it stopped in STOPS sleeps running, for
     whatever reasons, or it is switched off, or nobody can read where it is."""
@@ -663,9 +685,9 @@ def notice(profile):
     about = dict(state='recovery', request=str(uuid.uuid5(harvest.NAMESPACE, f"recovery:{profile['being']}")))
     try:
         state = load(profile) or {}
-        off_since, held = state.get('switched_off'), state.get('stopped') or {}
-        if off_since:
-            return dict(about, reasons=[off_since['why']], parts=[], since=off_since['since'], count=1, off=True)
+        paid, held = unreleased(profile, state), state.get('stopped') or {}
+        if paid:
+            return dict(about, reasons=['paid_use'], parts=[], since=min(paid.values()), count=1, off=True)
         return dict(about, reasons=in_order(held['reasons']), parts=in_order(held['parts']), since=held['since'],
                     count=held['sleeps']) if held and held['sleeps'] >= STOPS else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -771,17 +793,15 @@ def reader_of(profile):
 
 def native_turn(cfg, text, place, send, reader):
     """One model turn over `text`, isolated, of the body that `reader` says. `send` does the one call that lets it go to
-    the provider. Returns the answer's text. What it says of its account goes in `reader['said']`: `stop`, why no other part
-    may go, and `excluded`, whether it is known that its pool gives that account to nobody."""
+    the provider. Returns the answer's text."""
     return TURNS[reader['harness']](cfg, text, place, send, reader)
 
 
 def claude_turn(cfg, text, place, send, reader):
     """With Claude Code: its program, its model and its account's way are those of the being's own Claude adapter."""
-    import claude_memory_provider
     try:
         return claude_memory_provider.dispatch(reader['adapter'], SYSTEM + 'Your reply is your whole answer, with its block.', text,
-                                               place, output_tokens=OUTPUT_TOKENS, timeout=TURN_SECONDS, send=send, said=reader['said'])
+                                               place, output_tokens=OUTPUT_TOKENS, timeout=TURN_SECONDS, send=send)
     except NotPermitted:  # nothing went
         raise
     except claude_memory_provider.ClaudeTurnFailure as failed:
@@ -843,9 +863,9 @@ def codex_turn(cfg, text, place, send, reader):
 TURNS = dict(codex=codex_turn, claude=claude_turn)  # by harness: the isolated turn that DMK has for each
 
 
-def read_one(cfg, profile, part, wake, turn, place, said):
+def read_one(cfg, profile, part, wake, turn, place):
     """One turn about one part. ValueError: its answer is not usable. Refused: there is none, or it could not be kept.
-    NotPermitted: it may not be read now. `said`: what the turn says of its account, whatever comes of the part."""
+    NotPermitted: it may not be read now."""
     reader = reader_of(profile)
     try:
         question = harvest.file_question(profile['being'], part, text=whole_text(cfg, part))
@@ -854,7 +874,7 @@ def read_one(cfg, profile, part, wake, turn, place, said):
     except (OSError, ValueError) as error:
         raise Refused('part_text_unreadable', type(error).__name__) from None
     try:
-        answer = turn(cfg, question, place, lambda do: through(cfg, profile, 'give text to a reader', part, do, reader), dict(reader, said=said))
+        answer = turn(cfg, question, place, lambda do: through(cfg, profile, 'give text to a reader', part, do, reader), reader)
         harvest.parse_answer(answer)
     except (Refused, ValueError):
         raise
@@ -864,7 +884,7 @@ def read_one(cfg, profile, part, wake, turn, place, said):
         if not work(cfg, [part]):  # nothing is taken in about it: when it is not excluded any more, it is read again
             raise NotPermitted('it was excluded while it was read, and what its reader answered is not kept', used=True)
         harvest.accept_read(profile, part, answer, harness=reader['harness'], now=sueno_watch.now(),
-                            answered_by=dict(sleep=wake, turn=f'recovery:{wake}'))
+                            answered_by=dict(sleep=wake, turn=f'recovery:{wake}'), paid_use=claude_memory_provider.paid_by_use(place))
     except NotPermitted:
         raise
     except Exception as error:  # noqa: BLE001
@@ -890,15 +910,17 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
     state = prepare(cfg, profile)
     named = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}
     waiting, answers = settle(profile, state)
-    tidy(profile, waiting)
-    asked = requests_of(profile)
+    asked, paid = requests_of(profile), unreleased(profile, state, answers)
     for part in state['parts']:
         cut_in = part.pop('begun', None)  # that sleep ended in the middle of it
         if cut_in and part['id'] not in answers:
             part['refused'] = part.get('refused', 0) + 1
             stopped(state, cut_in, 'the_sleep_was_cut', part)
-    if state.get('switched_off'):  # the report says it (`told`), and only `resume` ends it
-        save(profile, state)
+            if part['id'] in paid:
+                part['paid_use'] = paid[part['id']]
+    save(profile, state)  # before what a cut turn said is deleted
+    tidy(profile, waiting)
+    if paid:  # the report says it (`told`), and only `resume` ends it
         return None
     # A Topic that the harvest does not ask any more gives its parts to the sleep, once no question about them waits. The part
     # that was refused goes last: when the reason is its own, the others are read before it.
@@ -931,13 +953,13 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
             return held
         spent, tried, before = spent + 1, tried + 1, dict(part)
         part.update(wake=wake, turns=part.get('turns', 0) + 1)  # the last sleep that took it up, and in how many
-        part['begun'] = wake  # written before the turn: a sleep that is cut in it is seen by the next one
+        # Written before the turn: a sleep that is cut in it is seen by the next one.
+        part.update(begun=wake, begun_at=sueno_watch.now().isoformat())
         save(profile, state)
-        place, sent = folder(profile) / 'turns' / part['id'] / str(part['turns']), True
-        said = {}
+        place, sent, kept, halt, refusal = turn_of(profile, part), True, False, None, False
         try:
-            read_one(cfg, profile, part, wake, turn, place, said)
-            read += 1
+            read_one(cfg, profile, part, wake, turn, place)
+            read, kept = read + 1, True
         except NotPermitted as why:  # it goes back as it was, and it waits: nothing counts against it
             sent = why.used
             if not sent:
@@ -945,36 +967,33 @@ def read_lane(cfg, profile, wake, guard, log, *, turn=None, clock=time.monotonic
                 part.clear()
                 part.update(before)
             log.append(f"recovery: {part['title']}, part {part['n']} of {part['of']} [{name_of(part)}] was not read: {why}")
-            if why.stop:
-                save(profile, state)
-                return str(why)
+            halt = str(why) if why.stop else None
         except Refused as refused:
             part['refused'] = part.get('refused', 0) + 1
             stopped(state, wake, refused.code, part)
             log.append(f"recovery: it stopped at a refusal ({refused}), at {part['title']}, part {part['n']} of {part['of']} "
                        f'[{name_of(part)}]; nothing counts against its part, and the next '
                        'sleep goes on')
-            break
+            refusal = True
         except ValueError as error:  # an answer, and not a usable one: the others go on
             why = type(error).__name__ if isinstance(error, json.JSONDecodeError) else str(error)[:200]
             part['tries'] = part.get('tries', 0) + 1
             if part['tries'] >= TRIES:
                 part['why'] = f'read {part["tries"]} times with no usable answer ({why})'
             log.append(f"recovery: {part['title']}, part {part['n']} of {part['of']}: no usable answer ({why})")
-        finally:
-            if said.get('stop') and not said.get('excluded'):  # nobody knows that its account is out: nothing else is read
-                state['switched_off'] = dict(since=sueno_watch.now().isoformat(), why=f"{said['stop']}_not_recorded")
-            if sent:
-                shutil.rmtree(place, ignore_errors=True)  # it has the text
+        paid = sent and claude_memory_provider.paid_by_use(place)
+        if paid and not kept:  # no answer has it
+            part['paid_use'] = sueno_watch.now().isoformat()
         part.pop('begun', None)
-        if said.get('stop'):  # whatever came of this part, which is not read again for it
-            stopped(state, wake, said['stop'])
-            log.append(f"recovery: it stopped ({said['stop']}): its account went past its plan. What was answered is kept"
-                       + ('' if state.get('switched_off') else ', and the next sleep goes on'))
+        save(profile, state)  # whatever fails before this leaves `begun`, and what the turn said
+        if sent:
+            shutil.rmtree(place, ignore_errors=True)  # it has the text
+        if paid:
+            log.append('recovery: its account was paid by use, past its plan. What was answered is kept, and no other part is read')
+        if halt:
+            return halt
+        if paid or refusal:
             break
-        save(profile, state)
-    for part in left:
-        part.pop('begun', None)  # of the one that was refused
     if tried and wake != (state.get('stopped') or {}).get('wake'):
         state.pop('stopped', None)
     save(profile, state)
@@ -994,9 +1013,9 @@ def warnings(cfg):
 def told(cfg, profile):
     """(the lines of this night, whether they say that it ended). From the saved records."""
     state, warned = load(profile), [f'recovery: {line}' for line in warnings(cfg)]
-    if state and state.get('switched_off'):
-        warned.append(f"recovery: it is switched off since {stamp(harvest.parse_time(state['switched_off']['since']))} "
-                      f"({state['switched_off']['why']}), and no sleep reads a part. {TURN_ON}")
+    if state and (paid := unreleased(profile, state)):
+        warned.append(f'recovery: it is switched off since {stamp(harvest.parse_time(min(paid.values())))} (paid_use), and no sleep '
+                      f'reads a part. {TURN_ON}')
     if state is None or state.get('ended'):
         return warned, False
     left, answers = settle(profile, state)
@@ -1113,10 +1132,17 @@ def leave_out(cfg, profile, what, why):
 
 
 def resume(profile):
-    """Switch on again a lane that switched itself off. Nothing else does it."""
+    """Switch on again a lane that switched itself off: what was paid by use until now is released, by its part, and what is
+    paid later switches it off again. Nothing else does it."""
     state = load(profile) or {}
-    if not state.pop('switched_off', None):
+    paid, answers = unreleased(profile, state), read_parts(profile)
+    if not paid:
         raise ValueError('it is not switched off')
+    state['released'] = sorted({*state.get('released', []), *(part for part in paid if part in answers)})
+    for part in state['parts']:
+        if part['id'] in paid and part['id'] not in answers:
+            part.pop('paid_use', None)
+            part.pop('begun', None)
     state.pop('stopped', None)
     save(profile, state)
     return 0
@@ -1170,7 +1196,7 @@ def main(argv=None):
         made=made, written=bool(a.apply and made or a.what), conversations=rows, left_out=state['left_out'],
         parts_left_out=[dict(part=name_of(p), title=p['title'], n=p['n'], why=p['why']) for p in state['parts'] if p.get('why')],
         not_exported=state.get('not_yet', []), not_given_again=state.get('short', {}), unknown_writers=state.get('unknown_writers', {}), outside=state.get('outside', 0), stopped=held,
-        switched_off=state.get('switched_off'), ended=state.get('ended')), ensure_ascii=False, indent=1))
+        switched_off=min(unreleased(profile, state).values(), default=None), ended=state.get('ended')), ensure_ascii=False, indent=1))
     return 0
 
 

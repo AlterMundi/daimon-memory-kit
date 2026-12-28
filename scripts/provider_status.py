@@ -162,9 +162,8 @@ def harvest_notice(harvest):
     if state == 'recovery' and harvest.get('off') is True:
         return (f'The recovery of what was lived before is switched off since {since}: {reasons_said(harvest["reasons"])}. No sleep '
                 'reads a part until somebody switches it on.',
-                'An account of its reader answered past its plan, paid by use, and nobody knows that the account pool left it '
-                'out. The answer is kept and no part is lost; the harvest of each night goes on. Look at the pool and, once it '
-                'shows that account out: harvest_recovery.py resume --config <sueno.json>.')
+                'An account of its reader answered past its plan, paid by use. The answer is kept and no part is lost; the '
+                'harvest of each night goes on. Take that account out of its pool and then: harvest_recovery.py resume --config <sueno.json>.')
     if state == 'recovery':
         parts = harvest['parts']
         at = f" It stopped at: {', '.join(parts[-6:])}{f' and {len(parts) - 6} more' if len(parts) > 6 else ''}." if parts else ''

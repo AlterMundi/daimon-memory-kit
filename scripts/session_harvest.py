@@ -1311,15 +1311,18 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
     return record
 
 
-def accept_read(profile, part, raw_answer, *, harness, answered_by, now=None):
+def accept_read(profile, part, raw_answer, *, harness, answered_by, now=None, paid_use=False):
     """Accept what the sleep itself read in a given text: the same record, checks and attribution as any answer.
-    No session was asked, so no cursor moves: the saved answer is the mark that the part was read."""
+    No session was asked, so no cursor moves: the saved answer is the mark that the part was read, and with `paid_use`,
+    in the same write, that no other part may be until somebody says so (`harvest_recovery.unreleased`)."""
     asked = dict(destination=part['conversation'], since_turn=0, through_turn=0, since=part['since'],
                  through_at=part['through'], first=True, recovered=part)
     record = answer_record(profile, part['id'], f"recovered:{part['conversation']}", asked, raw_answer, harness=harness,
                            answered_by=answered_by, now=now or now_utc())
     for item in record['items']:
         item.pop('already_in', None)  # it could not look in memory, so it names no record
+    if paid_use:
+        record['paid_use'] = True
     answers = state_paths(profile)[2]
     answers.mkdir(parents=True, exist_ok=True, mode=0o700)
     checkpoint(answers / f"{part['id']}.json", record)

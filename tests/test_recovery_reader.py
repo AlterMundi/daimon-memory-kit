@@ -1,16 +1,15 @@
 """Who reads for a being, and the isolated turn of Claude Code. The program and the account pool are false ones, that run
 as real processes and say what they were given; no model runs, and nothing leaves this machine."""
+import errno
 import http.server
 import json
 import os
 import socketserver
-import sqlite3
 import stat
 import subprocess
 import tempfile
 import threading
 import time
-from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -36,29 +35,14 @@ print('not an event')
 '''
 BROKER = '''
 import json
-import sqlite3
-import time
 from pathlib import Path
 HERE = Path({here!r})
 def load_pool(path):
     return json.loads(Path(path).read_text())
-def Transaction(pool):
-    if (HERE / 'locked').exists():
-        raise sqlite3.OperationalError('database is locked')
-    db = sqlite3.connect(HERE / 'rotation.sqlite3')
-    db.execute('CREATE TABLE IF NOT EXISTS limits(email TEXT PRIMARY KEY, resets INTEGER NOT NULL)')
-    return db
-def slot_for_directory(pool, directory):
-    return next((seat for seat in pool['accounts'] if seat['configurationDirectory'] == directory), None)
 def select_call(pool, *, now=None, exclude=()):
     with open(HERE / 'selected', 'a') as said:
         said.write(json.dumps(list(exclude)) + '\\n')
-    with Transaction(pool) as db:
-        out = {{email for (email,) in db.execute('SELECT email FROM limits WHERE resets > ?', (time.time(),))}}
-    return next((seat for seat in pool['accounts'] if seat['slot'] not in out), dict(reason='claude_subscription_pool_unavailable'))
-def record_usage(pool, native, observations, now=None, directory=None):
-    (HERE / 'usage.json').write_text(json.dumps([native, observations, directory]))
-    raise RuntimeError('its count could not be kept')
+    return next(iter(pool['accounts']), dict(reason='claude_subscription_pool_unavailable'))
 '''
 SOCKET = str(Path(tempfile.gettempdir()) / f'dmk-seat-{os.getpid()}.sock')  # short: a socket's name has a limit
 PROXY = dict(ANTHROPIC_UNIX_SOCKET=SOCKET, ANTHROPIC_BASE_URL='http://localhost',
@@ -160,20 +144,12 @@ def body(night, seats, tmp_path, monkeypatch):  # noqa: F811
     program.chmod(0o700)
     broker.write_text(BROKER.format(here=str(here)))
     registry.write_text(f'[families."anthropic:opus"]\nharness = "claude"\nmodel = "{MODEL}"\n')
-    s.pool = lambda *seats, directories=None: pool.write_text(json.dumps(dict(accounts=[
-        dict(slot=seat, email=seat, configurationDirectory=directory, binary='/another/claude')
-        for seat, directory in zip(seats, directories or [f'/seats/{seat}' for seat in seats])])))
+    s.pool = lambda *seats: pool.write_text(json.dumps(dict(accounts=[
+        dict(slot=seat, email=seat, configurationDirectory=f'/seats/{seat}', binary='/another/claude') for seat in seats])))
     s.pool('two')
-
-    def limits():
-        with closing(sqlite3.connect(here / 'rotation.sqlite3')) as con:
-            return dict(con.execute('SELECT * FROM limits'))
-    s.limits = limits
-    s.lock = here / 'locked'
     s.replies = lambda events: (here / 'reply.json').write_text(json.dumps(events))
     s.calls = lambda: [json.loads(line) for line in (here / 'calls.jsonl').read_text().splitlines()] if (here / 'calls.jsonl').exists() else []
     s.selected = lambda: (here / 'selected').read_text().splitlines()
-    s.usage = lambda: json.loads((here / 'usage.json').read_text())
     s.options = {'claude': str(program), 'model': 'anthropic:opus', 'model-registry': str(registry), 'effort': 'medium'}
     s.by_pool = {'account-pool': str(pool), 'account-pool-broker': str(broker)}
 
@@ -186,8 +162,7 @@ def body(night, seats, tmp_path, monkeypatch):  # noqa: F811
     s.ways = dict(pool=lambda: adapter(dict(s.options, **s.by_pool), s.other), proxy=lambda: adapter(s.options, dict(s.other, **PROXY)))
     s.place = tmp_path / 'place'
     s.turn = lambda given, text='the text', send=lambda do: do(): TURN(
-        harvest_sueno.load(s.cfg)[0], text, s.place, send, dict(harness='claude', adapter=given, said=s.said))
-    s.said = {}
+        harvest_sueno.load(s.cfg)[0], text, s.place, send, dict(harness='claude', adapter=given))
 
     def lives(way):
         monkeypatch.setattr(recovery, 'native_turn', TURN)
@@ -303,8 +278,6 @@ def test_the_turn_has_the_model_of_the_body_one_way_to_its_account_and_nothing_e
     assert (after['--model'], after['--effort'], after['--tools'], after['--setting-sources'], after['--max-turns']) == (MODEL, 'medium', '', '', '1')
     assert {'-p', '--strict-mcp-config', '--no-session-persistence', '--disable-slash-commands'} <= set(argv)
     assert call['text'] == 'the text' and stat.S_IMODE((s.place / 'home').stat().st_mode) == 0o700
-    if way == 'pool':  # a count that could not be kept loses no answer
-        assert s.usage() == [None, [dict(window='five_hour', utilization=0.4, resetsAt=9, status='allowed')], '/seats/two']
 
 
 def test_a_proxy_on_a_port_of_this_machine_serves_too(body):
@@ -350,7 +323,6 @@ def test_the_first_refusal_for_quota_ends_the_lane_with_one_call(body, way, repl
     assert not any(part.get('tries') for part in s.state()['parts']) and len(s.files()) == 3
     if way == 'pool':
         assert s.selected() == ['[]']  # no second seat
-        assert [row['status'] for row in s.usage()[1]] == (['rejected'] if code == 'usageLimitExceeded' else [])
     s.night()
     assert code in s.told()['recovery'][0][0]
     s.replies(answered('nothing new'))
@@ -418,146 +390,169 @@ def paid(text='nothing new', **info):
     return events
 
 
-@pytest.mark.parametrize('info,least,most', [
-    ({}, time.time() + 6.9 * 86400, time.time() + 7.1 * 86400),  # the reset of paid use says nothing of the plan's
-    (dict(status='allowed'), time.time() + 6.9 * 86400, time.time() + 7.1 * 86400),
-    (dict(resetsAt=None), time.time() + 6.9 * 86400, time.time() + 7.1 * 86400),
-    (dict(rateLimitType='five_hour'), SOON, SOON)],
-    ids=['by its own window', 'allowed', 'with no reset', 'by a window of the plan'])
-def test_past_its_plan_the_answer_is_kept_no_other_part_goes_and_the_pool_takes_another_seat(body, info, least, most):
-    s = body
-    s.lives('pool')
-    s.asleep(8, 9)
-    s.export()
-    s.replies(paid(**info))
-    s.night()
-    assert len(s.calls()) == 1 and len(s.files()) == 2 and 'it stopped (paid_use)' in last_sleep(s)  # its part is read, and it is over
-    assert least <= s.limits()['two'] <= most
-    s.replies(answered('nothing new'))
-    s.night()
-    assert len(s.calls()) == 1 and 'pool_unavailable' in last_sleep(s)  # the next choice: there is no other seat
-    s.pool('two', 'three')
-    s.night()
-    assert [call['env']['CLAUDE_CONFIG_DIR'] for call in s.calls()] == ['/seats/two', '/seats/three', '/seats/three']
-    assert len({call['text'] for call in s.calls()}) == 3 and s.files() == []  # none was read twice
-
-
-def switched_off(s, why='paid_use_not_recorded'):
+def switched_off(s):
     """The lane is off: the report and the alert say it, with nothing of an account."""
     [(summary, action)] = s.told()['recovery']
-    assert 'switched off' in summary and why in summary and 'resume' in action
-    assert 'it is switched off since' in last_sleep(s) and why in last_sleep(s)
-    for name in ('two', 'three', '/seats', *map(claude.opaque, (dict(email='two'), dict(email='three')))):
+    assert 'switched off' in summary and 'paid_use' in summary and 'resume' in action
+    assert 'it is switched off since' in last_sleep(s) and '(paid_use)' in last_sleep(s)
+    for name in ('two', 'three', '/seats'):
         assert name not in summary + action + last_sleep(s) + json.dumps(s.state())
     return True
 
 
-def test_past_its_plan_by_a_proxy_nobody_knows_that_the_account_is_out_and_the_lane_is_off(body):
-    s = body
-    s.lives('proxy')
-    s.asleep(8)
-    s.export()
-    s.replies(paid())
-    s.night()
-    assert len(s.calls()) == 1 and len(s.files()) == 1 and switched_off(s)
-
-
-def test_a_paid_answer_that_is_not_usable_stops_the_lane_too(body):
-    s = body
-    s.lives('pool')
-    s.asleep(8)
-    s.export()
-    s.replies(paid('<harvest>{broken'))
-    s.night()
-    assert len(s.calls()) == 1 and len(s.files()) == 2 and 'it stopped (paid_use)' in last_sleep(s) and s.limits()
-
-
-@pytest.fixture
-def after_the_answer(monkeypatch):
-    """`after_the_answer(act)`: what happens between the provider's answer and what the pool is told."""
-    ask, acts = claude.ask, []
-
-    def then(*args, **how):
-        done = ask(*args, **how)
-        while acts:
-            acts.pop()()
-        return done
-    monkeypatch.setattr(claude, 'ask', then)
-    return acts.append
-
-
-@pytest.mark.parametrize('why', ['its store is locked', 'it does not have the account now'])
-def test_when_the_pool_does_not_confirm_it_nothing_is_read_in_any_sleep_until_somebody_says_so(body, after_the_answer, capsys, why):
-    s = body
-    s.lives('pool')
-    s.asleep(8, 9)
-    s.export()
-    s.replies(paid())
-    after_the_answer((lambda: s.lock.write_text('')) if 'locked' in why else lambda: s.pool('three'))
-    asked = s.by_topic(s.night())
-    assert len(s.calls()) == 1 and len(s.files()) == 2 and switched_off(s)  # what was answered is kept
-    s.lock.unlink(missing_ok=True)
-    s.pool('two', 'three')
+def only_resume_ends_it(s, calls=1, left=2):
+    """No sleep reads a part, not even without its block for a night; the harvest goes on; then `resume`, and all is read."""
     s.replies(answered('nothing new'))
-    s.says(asked['100:2'], LESSON.replace('{}', 'patience'))
-    for _ in range(3):
-        s.night()
-        assert len(s.calls()) == 1 and switched_off(s)
-    assert 'patience' in s.memories()  # the harvest goes on
-    block = json.loads(Path(s.cfg).read_text())['recovery']
+    [(rid, _)] = [(rid, r) for rid, (_, r) in s.pending().items() if r['destination'] == '100:2']
+    s.says(rid, LESSON.replace('{}', 'thrift'))
+    s.sh('night')  # the same sleep, started again
     config = json.loads(Path(s.cfg).read_text())
-    del config['recovery']
-    Path(s.cfg).write_text(json.dumps(config))
-    s.night()
-    s.configure(recovery=block)
-    s.night()
-    assert len(s.calls()) == 1 and switched_off(s)  # nor does taking the block out and putting it back
-    assert recovery.main(['status', '--config', s.cfg]) == 0 and 'paid_use_not_recorded' in capsys.readouterr().out
+    for block in (config, {k: v for k, v in config.items() if k != 'recovery'}, config):
+        Path(s.cfg).write_text(json.dumps(block))
+        s.night()
+        assert len(s.calls()) == calls and len(s.files()) == left
+    assert switched_off(s) and 'thrift' in s.memories()
     assert recovery.main(['resume', '--config', s.cfg]) == 0 and recovery.main(['resume', '--config', s.cfg]) == 2
+    for _ in range(2):
+        s.night()
+    assert s.files() == [] and 'recovery' not in s.told()
+    texts = [call['text'] for call in s.calls()]
+    assert len(texts) == calls + left
+
+
+@pytest.mark.parametrize('way', ['pool', 'proxy'])
+@pytest.mark.parametrize('info', [dict(), dict(status='allowed'), dict(rateLimitType='five_hour'),
+                                  dict(rateLimitType='five_hour', isUsingOverage=False, overageInUse=True), dict(isUsingOverage=False)])
+def test_past_its_plan_the_answer_is_kept_and_nothing_else_is_read_until_somebody_says_so(body, way, info):
+    s = body
+    s.lives(way)
+    s.asleep(8, 9)
+    s.export()
+    s.replies(paid(**info))
     s.night()
-    assert len(s.calls()) == 3 and s.files() == [] and 'recovery' not in s.told()
+    assert len(s.calls()) == 1 and len(s.files()) == 2 and switched_off(s)
+    only_resume_ends_it(s)
 
 
-@pytest.mark.parametrize('when', ['between sleeps', 'before the pool is told'])
-def test_two_accounts_that_change_directories_and_no_part_goes_to_the_one_that_was_paid(body, after_the_answer, when):
+def test_what_is_paid_after_it_was_released_switches_it_off_again(body, capsys):
     s = body
     s.lives('pool')
-    s.pool('two', 'three')
     s.asleep(8, 9)
     s.export()
     s.replies(paid())
-
-    def swap():
-        s.pool('two', 'three', directories=('/seats/three', '/seats/two'))
-    if when != 'between sleeps':
-        after_the_answer(swap)
     s.night()
-    assert len(s.calls()) == 1 and list(s.limits()) == ['two'] and 'recovery' not in s.told()
-    if when == 'between sleeps':
-        swap()
+    capsys.readouterr()
+    assert recovery.main(['status', '--config', s.cfg]) == 0 and json.loads(capsys.readouterr().out)['switched_off']
+    recovery.main(['resume', '--config', s.cfg])
+    s.night()
+    s.night()
+    assert len(s.calls()) == 2 and len(s.files()) == 1 and switched_off(s)
+
+
+def test_an_answer_with_no_paid_use_switches_nothing_off(body):
+    s = body
+    s.lives('pool')
+    s.asleep(8, 9)
+    s.export()
     s.replies(answered('nothing new'))
     s.night()
-    # `three` has the directory that was of `two`
-    assert [call['env']['CLAUDE_CONFIG_DIR'] for call in s.calls()] == ['/seats/two'] * 3 and s.files() == []
-    assert list(s.limits()) == ['two']
+    assert len(s.calls()) == 3 and s.files() == [] and recovery.main(['resume', '--config', s.cfg]) == 2
 
 
-@pytest.mark.parametrize('said', [dict(rateLimitType='five_hour', isUsingOverage=False, overageInUse=True, resetsAt=SOON),
-                                  dict(rateLimitType='overage', isUsingOverage=False, resetsAt=SOON)])
-def test_each_way_in_which_claude_code_says_that_it_is_paid(said):
-    until = claude.paid_until([dict(type='rate_limit_event', rate_limit_info=said)], SOON - 60)
-    assert until == (SOON if said['rateLimitType'] == 'five_hour' else SOON - 60 + claude.PLAN_SECONDS)
-
-
-def test_a_slow_turn_that_already_said_it_is_paid_leaves_its_seat_out(body, monkeypatch):
+@pytest.mark.parametrize('reply', ['not usable', 'refused', 'slow'])
+def test_paid_use_with_no_answer_to_keep_switches_it_off_too(body, monkeypatch, reply):
     s = body
+    s.lives('pool')
+    s.asleep(8, 9)
+    s.export()
+    s.replies(paid('<harvest>{broken') if reply == 'not usable' else [paid()[2], *failed(500, 'server_error')] if reply == 'refused' else paid()[:3])
+    if reply == 'slow':
+        real = claude.ask.__defaults__[0]
 
-    def slow(command, **how):
-        raise subprocess.TimeoutExpired(command, how['timeout'], output='\n'.join(map(json.dumps, paid()[:3])).encode())
-    monkeypatch.setattr(claude.ask, '__defaults__', (slow,))
-    with pytest.raises(recovery.Refused, match='^timeout$'):
-        s.turn(s.ways['pool']())
-    assert s.said == dict(stop='paid_use', excluded=True) and 'two' in s.limits()
+        def slow(command, **how):
+            real(command, **how)
+            raise subprocess.TimeoutExpired(command, how['timeout'])
+        monkeypatch.setattr(claude.ask, '__defaults__', (slow,))
+    s.night()
+    if reply == 'slow':
+        monkeypatch.setattr(claude.ask, '__defaults__', (real,))
+    assert len(s.calls()) == 1 and len(s.files()) == 3 and switched_off(s)
+    only_resume_ends_it(s, left=3)
+
+
+def test_what_was_said_and_cannot_be_read_whole_counts_as_paid(tmp_path):
+    said = tmp_path / claude.EVENTS
+    assert not claude.paid_by_use(tmp_path)
+    for text, paid_use in (('', False), (json.dumps(answered('x')[2]) + '\n', False), (json.dumps(paid()[2])[:40], True),
+                           (json.dumps(paid()[2]) + '\n', True)):
+        said.write_text(text)
+        assert claude.paid_by_use(tmp_path) is paid_use
+    said.unlink()
+    said.mkdir()
+    assert claude.paid_by_use(tmp_path)
+
+
+# Each point between the answer of the provider and the end of its part: (module, name, whether it breaks before it is done).
+POINTS = {'the program ends': (claude, 'ask', False), 'its answer is looked for': (claude, 'answer_of', True),
+          'its answer is checked': (recovery.harvest, 'parse_answer', True), 'its exclusion is asked again': (recovery, 'work', True),
+          'its answer is written': (recovery.harvest, 'accept_read', True), 'its answer was written': (recovery.harvest, 'accept_read', False),
+          'its state is written': (recovery, 'save', True), 'its state was written': (recovery, 'save', False)}
+
+
+@pytest.mark.parametrize('way', ['pool', 'proxy'])
+@pytest.mark.parametrize('breaks', [KeyboardInterrupt(), OSError(errno.ENOSPC, 'no space')], ids=['a cut', 'a failure'])
+@pytest.mark.parametrize('point', POINTS)
+def test_paid_use_outlives_what_breaks_between_the_answer_and_the_end_of_its_part(body, monkeypatch, point, breaks, way):
+    s = body
+    s.lives(way)
+    s.asleep(8, 9)
+    s.export()
+    s.replies(paid())
+    module, name, before = POINTS[point]
+    real, left = getattr(module, name), [True]
+
+    def broken(*args, **how):
+        now = left and (name == 'ask' or s.calls())  # only once the provider answered
+        if now and before:
+            left.clear()
+            raise breaks
+        done = real(*args, **how)
+        if now:
+            left.clear()
+            raise breaks
+        return done
+    monkeypatch.setattr(module, name, broken)
+    if isinstance(breaks, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            s.night()
+    else:
+        s.night()
+        assert switched_off(s)  # that very sleep says it
+    assert left == [] and len(s.calls()) == 1
+    kept = len(list((recovery.harvest.state_paths(s.profile)[2]).glob('*.json')))
+    assert kept == (point in ('its answer was written', 'its state is written', 'its state was written'))
+    only_resume_ends_it(s, left=2 if kept else 3)
+
+
+def test_a_cut_with_no_word_of_paid_use_goes_on_as_ever(body, monkeypatch):
+    s = body
+    s.lives('pool')
+    s.asleep(8, 9)
+    s.export()
+    s.replies(answered('nothing new'))
+    ask = claude.ask
+
+    def cut(*args, **how):
+        ask(*args, **how)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(claude, 'ask', cut)
+    with pytest.raises(KeyboardInterrupt):
+        s.night()
+    monkeypatch.setattr(claude, 'ask', ask)
+    s.sh('night')
+    s.night()
+    s.night()
+    assert s.files() == [] and len(s.calls()) == 4 and recovery.main(['resume', '--config', s.cfg]) == 2
 
 
 @pytest.mark.parametrize('when', ['it is read', 'the text is asked for'])
