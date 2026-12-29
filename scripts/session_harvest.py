@@ -1762,7 +1762,8 @@ def read_core_answer(profile, request):
     that turn's session harness, read from the core record and nowhere else.
     The answering turn must carry only the question (exclusive coverage); otherwise, and on
     any other doubt, the answer is held and nothing is accepted.
-    Returns dict(state='pending'|'held'|'answered', ...); once the core's store was read,
+    A turn that was stopped before the end of its answer (`stopped_early`) is `invalid`.
+    Returns dict(state='pending'|'held'|'invalid'|'answered', ...); once the core's store was read,
     `core` says whether it never had the question ('absent'), may still send it to a turn ('holds')
     or is done with it ('over'), whatever the state.
     """
@@ -1824,6 +1825,12 @@ def read_original(con, originals, name, conversation):
         # not the harvest's answer alone: nothing is accepted, the owner reviews it.
         return dict(state='held', linked_turns=len(turns),
                     reason=f'the answering turn carried {len(carried)} originals, not only the harvest question')
+    if turn.get('stopped_early') is not None:
+        # The core calls it completed, and it ended before its answer did: for any reason (a limit, a refusal, a deadline)
+        # what it left out is not known, also when what it has is well formed. It is over, so it never becomes whole.
+        stopped = turn['stopped_early']
+        why = one_line(str(stopped.get('reason') if isinstance(stopped, dict) else stopped))[:80]
+        return dict(state='invalid', linked_turns=len(turns), reason=f'its turn was stopped before the end of its answer ({why})')
     row = con.execute("SELECT body FROM docs WHERE kind='session' AND id=?", (turn.get('session'),)).fetchone()
     session = require(json.loads(row[0]), dict, 'core session') if row else {}
     parts = [require(json.loads(dbody), dict, 'core delivery') for (dbody,) in con.execute(
@@ -1909,6 +1916,8 @@ def collect_answer(profile, request, *, now=None):
     parser refuses is `invalid`: not accepted, its cursor does not move, and the reason is kept.
     The sleep and the owner by hand both collect here."""
     found = read_core_answer(profile, request)
+    if found['state'] == 'invalid':
+        hold_pending(profile, None, request, f"invalid answer: {found['reason']}", now)
     if found['state'] == 'answered':
         try:
             read_whole(profile, request, found['text'], parse_answer(found['text']))

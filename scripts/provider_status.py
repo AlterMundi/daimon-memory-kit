@@ -108,7 +108,7 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
-    'invalid': 'its answer has no valid harvest block',
+    'invalid': 'its answer has no valid harvest block, or was stopped before its end',
     'unreadable': 'its record could not be read',
     'in_core': 'its core still holds the question',
     'not_admitted': 'its admission was refused',

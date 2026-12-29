@@ -29,7 +29,7 @@ the arbiter's conditions on the split of #138:
   the request's own conversation. That turn must carry only that original
   (**exclusive coverage**), and its deliveries must be internal and cover only
   that original. Anything else is `held`: nothing is accepted and the request
-  stays pending. An answer the parser refuses is `invalid`: its reason is kept
+  stays pending. An answer the parser refuses, or whose turn says `stopped_early`, is `invalid`: its reason is kept
   on the request, and the cursor does not move. The sleep component runs this
   same reader at the start of each sleep ([sueno.md](sueno.md)). The answering harness is read from that turn's
   session in the core record and nowhere else. Evidence keeps `turn:<id>`.

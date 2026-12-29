@@ -93,7 +93,8 @@ one that asked it. What each request gets:
 
 - **Answered.** The answer is accepted and the cursor moves.
 - **Invalid** (the reader refuses it: no closed block, broken JSON, an
-  unsupported item). It is not collected and the cursor does not move. A finished
+  unsupported item, or a turn that the core says was stopped before the end of its
+  answer, `stopped_early`, for any reason). It is not collected and the cursor does not move. A finished
   answer never becomes valid, so the request expires in that same sleep.
 - **Waiting** (never answered, held, or its record cannot be read). From the
   first later sleep that finds it so, it is told. It expires by itself in the
