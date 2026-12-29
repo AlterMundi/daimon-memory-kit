@@ -18,13 +18,14 @@ import harvest_sueno
 import session_harvest as harvest
 import sueno_watch
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    FIXTURE_BEING, NOW, ONE_PRACTICE, OTHER_BEING, attribution_files, core_delivery, core_profile, core_store,
+    FIXTURE_BEING, NOW, ONE_PRACTICE, OTHER_BEING, core_delivery, core_profile, core_store,
     flag_path, harvest_original, lived, profile, put_docs, set_owner)
-from tests.test_sueno import HUMAN, human_turn, nights  # noqa: F401 - fixture
+from tests.test_sueno import HUMAN, nights  # noqa: F401 - fixture
 from tests.test_sueno_writes import DAY, alone, last_sleep  # noqa: F401 - fixture
 
 SINCE = NOW - 20 * DAY
-TURN, GATHER = recovery.native_turn, recovery.gather  # the real ones
+TURN, GATHER, READER = recovery.codex_turn, recovery.gather, recovery.reader_of  # the real ones
+CODEX = dict(harness='codex', adapter=None, said={})
 BLOCK = dict(since=SINCE.isoformat(), person='Nic', chats=['100'])
 LESSON = ONE_PRACTICE.format('{}')
 SAID = ('<harvest>{"items":[{"kind":"lesson","text":"Ada taught us to wait","destination":"dmk","why_durable":"w",'
@@ -107,16 +108,27 @@ def night(alone, old, monkeypatch):  # noqa: F811
     monkeypatch.setattr(recovery, 'gather', lambda cfg, *args, **how: GATHER(dict(cfg, gateway_db=str(old.path)), *args, **how))
     s.reader = lambda text: LESSON.replace('{}', f'lesson{len(s.asked)}')
 
-    def turn(cfg, text, place, send=lambda do: do()):
+    def turn(cfg, text, place, send, reader):
         def give():
             s.asked.append(text)
-            return s.reader(text)
-        return send(give)  # as the adapter does
-    monkeypatch.setattr(recovery, 'native_turn', turn)
+            left = dict(state='completed', content=json.dumps(dict(answer=s.reader(text))))
+            (place / 'dispatches').mkdir()  # as native Codex leaves it
+            (place / 'dispatches' / 'one.json').write_text(json.dumps(left))
+        send(give)  # as the adapter does
+    monkeypatch.setitem(recovery.TURNS, 'codex', turn)
+    monkeypatch.setattr(recovery, 'reader_of', lambda profile: dict(READER(profile), harness='codex'))  # which one it is has its own tests
 
     s.export = lambda: recovery.export(harvest_sueno.load(s.cfg)[0], harvest.load_profile(str(s.profile_path)), apply=True)[0]
     s.by_id = lambda asked: {rid: record for rid, record in s.pending().items() if rid in asked}
     s.state = lambda: recovery.load(s.profile)
+    s.read = lambda *args: recovery.main(['read', *args, '--config', s.cfg])
+
+    def by_hand():
+        """Somebody reads one part after another, and the next sleep writes them."""
+        while s.read() == 0:
+            pass
+        s.night()
+    s.by_hand = by_hand
     s.files = lambda: sorted((recovery.folder(s.profile) / 'parts').iterdir())
     s.end = lambda rid: json.dumps(dict(items=[], end_code=s.pending()[rid][1]['recovered']['code']))
     s.nothing = lambda rid: s.says(rid, f'<harvest>{s.end(rid)}</harvest>' if s.pending()[rid][1].get('recovered') else 'nothing new')
@@ -247,14 +259,17 @@ def test_an_export_that_would_ask_twice_stops_until_somebody_says_where_the_firs
     assert s.export()['parts']
 
 
-# The lane of the sleep.
+# What is read by hand, and written by the next sleep.
 
-def test_a_sleeping_topic_is_read_by_the_sleep_written_the_same_night_and_says_who_lived_it(night):
+def test_a_sleeping_topic_is_read_by_hand_written_by_the_next_sleep_and_says_who_lived_it(night):
     s = night
     s.reader = lambda text: LESSON.replace('{}', 'lesson1').replace('"kind"', '"from":["e1","e2"],"kind"', 1)
     s.export()
     live = s.by_topic(s.night())
-    assert set(live) == {'100:1', '100:2'} and len(s.asked) == 1  # the two live Topics are asked as ever
+    assert set(live) == {'100:1', '100:2'} and s.asked == []  # the live Topics are asked as ever, and no sleep reads a part
+    assert 'recovery: 1 part(s) not read yet' in last_sleep(s) and not any('recovery' in state for state in s.told())
+    assert s.read() == 0 and s.read() == 2 and len(s.asked) == 1 and s.rows() == []
+    s.night()
     assert 'question 1' in s.asked[0] and 'dmk_recall' not in s.asked[0]
     raw, meta = s.memories()['lesson1']
     assert 'Lived in the Topic "Asleep" by: fixture.codex@host. Read from its text, and written, by: fixture.codex@host.' in raw
@@ -262,11 +277,7 @@ def test_a_sleeping_topic_is_read_by_the_sleep_written_the_same_night_and_says_w
     assert not any(e.startswith('range-body') for e in meta['evidence'])
     said = last_sleep(s)
     assert 'learned in Asleep, between' in said and 'lived by fixture.codex@host and read in its text' in said
-    assert '1 of 1 part(s) read, 0 left; written now: 1 memory(ies)' in said
-    assert 'recovery ended: 1 part(s) of 1 conversation(s) read. Nothing was left out.' in said
-    assert s.files() == [] and s.state()['ended']
-    s.night()
-    assert 'recovery' not in last_sleep(s) and len(s.asked) == 1
+    assert s.files() == [] and 'recovery:' not in said and len(s.asked) == 1
 
 
 def test_a_body_that_nobody_kept_is_not_known_and_an_author_stays_the_author(night):
@@ -276,7 +287,7 @@ def test_a_body_that_nobody_kept_is_not_known_and_an_author_stays_the_author(nig
         s.old.message(9, f'of Ada {n}', NOW - 8 * DAY, origin=dict(type='user', sender_user=dict(first_name='Ada', id=9)))
     s.export()
     s.reader = lambda text: SAID.replace('"kind"', f'"from":["{mark(text, "of Ada 1")}"],"kind"') if 'of Ada' in text else 'nothing new'
-    s.night()
+    s.by_hand()
     assert 'These speak in it too: Ada.' in s.asked[1] and 'Nic, forwarding what Ada wrote' in s.asked[1]
     assert 'speak in it too' not in s.asked[0]
     raw, meta = s.memories()['Ada taught us to wait']
@@ -285,127 +296,12 @@ def test_a_body_that_nobody_kept_is_not_known_and_an_author_stays_the_author(nig
     assert 'Already in' not in raw  # the reader could not look in memory
 
 
-def test_three_parts_in_a_sleep_apart_from_the_questions_and_the_rest_in_the_next(night, monkeypatch):
-    s = night
-    for thread in (8, 9, 10, 11):
-        s.old.topic(thread, f'Asleep {thread}')
-        for n in range(3):
-            s.old.message(thread, f'in {thread}, {n}', NOW - 6 * DAY)
-    s.export()
-    lived(s.tmp, 'coreagy', 0.1)
-    assert len(s.night()) == 3 and len(s.asked) == 3
-    assert '3 of 5 part(s) read, 2 left; written now: 3 memory(ies)' in last_sleep(s) and len(s.files()) == 2
-    s.sh('night')  # the same sleep again asks nothing more
-    assert len(s.asked) == 3
-    s.night()
-    assert len(s.asked) == 5 and 'recovery ended: 5 part(s) of 5 conversation(s)' in last_sleep(s)
-
-
-def test_the_first_refusal_ends_the_lane_and_the_next_sleep_goes_on_from_there(night):
-    s = night
-    for thread in (8, 9):
-        s.old.topic(thread, f'Asleep {thread}')
-        for n in range(3):
-            s.old.message(thread, f'in {thread}, {n}', NOW - 6 * DAY)
-    s.export()
-    replies = [LESSON.replace('{}', 'before the limit'), recovery.Refused('usageLimitExceeded')]
-
-    def reader(text):
-        reply = replies.pop(0) if replies else LESSON.replace('{}', f'after{len(s.asked)}')
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-    s.reader = reader
-    s.night()
-    assert len(s.asked) == 2 and list(s.memories()) == ['before the limit']
-    assert 'it stopped at a refusal (usageLimitExceeded)' in last_sleep(s) and '1 of 3 part(s) read, 2 left' in last_sleep(s)
-    assert s.current_wake()['state'] == 'done' and not s.stop.exists()
-    s.night()
-    assert len(s.asked) == 4 and s.asked[3] == s.asked[1] and 'recovery ended: 3 part(s)' in last_sleep(s)
-    assert 'Nothing was left out' in last_sleep(s)
-
-
-def test_a_part_with_no_usable_answer_is_tried_twice_and_left_out_with_why(night):
-    s = night
-    s.export()
-    s.reader = lambda text: 'no block, with a private phrase'
-    s.night()
-    assert 'no usable answer (answer has no <harvest> block)' in last_sleep(s) and len(s.files()) == 1
-    s.night()
-    said = last_sleep(s)
-    assert 'recovery ended: 0 part(s)' in said and 'left out: Asleep, part 1 of 1: read 2 times' in said
-    assert 'private phrase' not in s.report() and s.rows() == []
-    [part] = s.state()['parts']
-    assert [str(path) for path in s.files()] == [part['file']]  # it can be put back
-    assert f"harvest_recovery.py again" in said and f"[{part['id'][:8]}]" in said
-
-
-@pytest.mark.parametrize('arrives', ['stop', 'human'])
-def test_stop_or_the_persons_return_holds_the_lane(night, arrives):
-    s = night
-    for n in range(3):
-        s.old.message(8, f'second {n}', NOW - 6 * DAY)
-    s.export()
-
-    def reader(text):
-        if arrives == 'stop':
-            s.stop.parent.mkdir(parents=True, exist_ok=True)
-            s.stop.touch()
-        else:
-            human_turn(s.gateway, s.at - dt.timedelta(minutes=1))
-        return LESSON.replace('{}', 'read already')
-    s.reader = reader
-    s.night()
-    assert len(s.asked) == 1 and s.rows() == [] and len(s.files()) == 1  # what was read is kept, and written later
-    if arrives == 'stop':
-        s.stop.unlink()
-    s.reader = lambda text: 'nothing new'
-    s.night() if arrives == 'human' else s.sh('night')
-    assert list(s.memories()) == ['read already'] and len(s.asked) == 2
-
-
-def test_a_sleep_that_dies_in_a_turn_leaves_no_text_and_counts_nothing(night):
-    s = night
-    s.export()
-
-    def dies(text):
-        raise KeyboardInterrupt
-    s.reader = dies
-    with pytest.raises(KeyboardInterrupt):
-        s.night()
-    left = recovery.folder(s.profile) / 'turns' / 'of-the-cut-one'
-    left.mkdir(parents=True)
-    s.reader = lambda text: 'nothing new'
-    s.sh('night')  # the same sleep, started again, does not try it a second time
-    assert len(s.asked) == 1 and 'it stopped in this sleep (the_sleep_was_cut)' in last_sleep(s)
-    s.night()
-    assert 'recovery ended: 1 part(s)' in last_sleep(s) and s.files() == [] and not left.exists()
-
-
-def test_a_part_that_always_cuts_the_sleep_lets_the_others_be_read_and_is_told(night):
-    s = night
-    s.asleep(8, 9)
-    s.export()
-
-    def reader(text):
-        if 'question 0' in text:
-            raise KeyboardInterrupt
-        return 'nothing new'
-    s.reader = reader
-    for _ in range(2):
-        with pytest.raises(KeyboardInterrupt):
-            s.night()
-        s.sh('night')
-    assert len(s.asked) == 4 and '2 of 3 part(s) read, 1 left' in last_sleep(s)
-    [(summary, _)] = s.told()['recovery']
-    assert 'the_sleep_was_cut' in summary and 'in 2 sleep(s)' in summary and not s.state()['parts'][0].get('why')
-
-
 def test_what_the_memory_has_already_is_held_and_not_written_twice(night):
     s = night
     s.export()
     s.reader = lambda text: ONE_PRACTICE.format('it was told already, by a hand')
     asked = s.by_topic(s.night())
+    s.by_hand()
     assert len(s.rows()) == 1
     s.says(asked['100:1'], ONE_PRACTICE.format('it was told already, by a hand'))
     s.night()
@@ -427,7 +323,7 @@ def test_a_broken_recovery_never_stops_the_night(night):
     s.export()
     (recovery.folder(s.profile) / 'recovery.json').write_text('{broken')
     assert len(s.night()) == 2 and s.current_wake()['state'] == 'done'
-    assert 'recovery: it could not go on (JSONDecodeError' in last_sleep(s)
+    assert 'recovery: its parts could not be read (JSONDecodeError' in last_sleep(s) and s.read() == 2
 
 
 # The Topics that answer for themselves.
@@ -445,9 +341,9 @@ def test_a_live_topic_is_asked_about_its_own_file_in_one_of_the_three_places(nig
     lived(s.tmp, 'coreagy', 0.1)
     s.export()
     parts = {p['conversation']: p for p in s.state()['parts']}
-    assert (parts['100:1']['reader'], parts['100:7']['reader'], parts['100:1']['title']) == ('topic', 'sleep', 'CoreClaude')
+    assert (parts['100:1']['reader'], parts['100:7']['reader'], parts['100:1']['title']) == ('topic', 'hand', 'CoreClaude')
     asked = s.by_topic(s.night())
-    assert set(asked) == {'100:1', '100:2', '100:3'} and len(s.asked) == 1 and 'then 0' not in s.asked[0]
+    assert set(asked) == {'100:1', '100:2', '100:3'}
     [question] = [e['payload'] for e in s.journal() if e['dedup'] == f"harvest:{asked['100:1']}"]
     question = json.loads(question) if isinstance(question, str) else question
     assert parts['100:1']['file'] in question['text'] and 'dmk_recall' in question['text'] and 'then 0' not in question['text']
@@ -459,20 +355,17 @@ def test_a_live_topic_is_asked_about_its_own_file_in_one_of_the_three_places(nig
     assert not Path(parts['100:1']['file']).exists() and before is None
     # Its own cursor did not move: now it is asked about what it lived here.
     assert harvest.pending_requests(s.profile)[again['100:1']][1].get('recovered') is None
-    assert 'recovery ended' in last_sleep(s)
+    assert s.read() == 0 and s.read() == 2 and len(s.asked) == 1 and 'then 0' not in s.asked[0]
 
 
 def test_a_question_about_a_file_with_no_answer_is_asked_again_and_then_left_out(night, monkeypatch):
     s = night
     lived_there(s)
     s.export()
-    s.reader = lambda text: 'nothing new'
     for _ in range(9):
         for rid, (_, record) in s.by_id(s.night()).items():
             s.says(rid, 'no block, or nothing usable' if record.get('recovered') else 'nothing new')
-        if s.state().get('ended'):
-            break
-    assert s.state()['ended'] and 'its Topic answered 2 times, and no answer was usable' in s.report()
+    assert next(p for p in s.state()['parts'] if p['conversation'] == '100:1')['why'] == 'its Topic answered 2 times, and no answer was usable'
 
 
 def test_with_one_place_the_live_question_goes_first(night):
@@ -484,7 +377,7 @@ def test_with_one_place_the_live_question_goes_first(night):
     assert not harvest.pending_requests(s.profile)[rid][1].get('recovered')
 
 
-def test_a_topic_that_is_not_asked_any_more_gives_its_part_to_the_sleep(night):
+def test_the_part_of_a_topic_that_is_not_asked_any_more_is_read_by_hand(night):
     s = night
     lived_there(s)
     s.export()
@@ -492,7 +385,7 @@ def test_a_topic_that_is_not_asked_any_more_gives_its_part_to_the_sleep(night):
     for source in harvest.inventory_sources(value):
         source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:1']
     s.profile_path.write_text(json.dumps(value))
-    s.night()
+    s.by_hand()
     assert len(s.asked) == 2 and any('then 0' in text for text in s.asked)
 
 
@@ -530,8 +423,8 @@ def test_a_topic_that_wakes_after_it_was_recovered_is_asked_only_about_what_it_l
     s.profile_path.write_text(json.dumps(value))
     cfg, asleep, _ = harvest_sueno.load(s.cfg)
     recovery.export(cfg, asleep, apply=True)
-    s.night()
-    assert any('long ago' in text for text in s.asked) and s.state()['ended']
+    s.by_hand()
+    assert any('long ago' in text for text in s.asked)
     s.profile_path.write_text(whole)  # it moved to the new core, and the harvest asks it
     lived(s.tmp, 'coreagy', 0.1)
     s.export()
@@ -546,11 +439,18 @@ def test_a_topic_that_wakes_after_it_was_recovered_is_asked_only_about_what_it_l
 
 # The turn itself, with the provider replaced at its wire.
 
+def limits(credits=(False, False), used=3, **more):
+    """What the app-server of Codex 0.167.0 says of the account, before a turn completes, as seen with a false provider."""
+    return dict(dict(limitId='codex', limitName=None, normalModelSlug=None, primary=dict(usedPercent=used, windowDurationMins=10080, resetsAt=9),
+                     secondary=None, credits=credits and dict(hasCredits=credits[0], unlimited=credits[1], balance='5'),
+                     individualLimit=None, spendControlReached=None, planType='pro', rateLimitReachedType=None), **more)
+
+
 @pytest.fixture
 def native(night, monkeypatch):
     import bounded_native_turn
     s = night
-    monkeypatch.setattr(recovery, 'native_turn', TURN)  # only this: the stand-ins of the other fixtures stay
+    monkeypatch.setitem(recovery.TURNS, 'codex', TURN)  # only this: the stand-ins of the other fixtures stay
     catalog, credential = s.tmp / 'catalog.json', s.tmp / 'auth.json'
     catalog.write_text(json.dumps(dict(models=[dict(
         slug='gpt-6.2-sol', apply_patch_tool_type=None, shell_type='disabled', experimental_supported_tools=[],
@@ -558,7 +458,7 @@ def native(night, monkeypatch):
     credential.write_text('{}')
     worker = json.loads(s.worker.read_text())
     s.worker.write_text(json.dumps(dict(worker, review=dict(binary='/bin/codex', catalog=str(catalog), credential_file=str(credential)))))
-    s.wire, run_turn = [], bounded_native_turn.run_turn
+    s.wire, s.limits, run_turn = [], [limits()], bounded_native_turn.run_turn
 
     class Wire:
         """The reader's program, up to its provider: `s.wire` has what the provider would get, and only once it is authorized."""
@@ -590,6 +490,8 @@ def native(night, monkeypatch):
             yield dict(id=3, result=dict(turn=dict(id='n')))
             yield dict(method='item/completed', params=dict(threadId='t', turnId='n', item=dict(
                 type='agentMessage', text=json.dumps(dict(answer=reply)))))
+            for said in s.limits:
+                yield dict(method='account/rateLimits/updated', params=dict(rateLimits=said))
             yield dict(method='turn/completed', params=dict(threadId='t', turn=dict(id='n', status='completed')))
 
     class Program:
@@ -612,7 +514,11 @@ def native(night, monkeypatch):
     monkeypatch.setattr(bounded_native_turn, 'Stdio', Wire)
     monkeypatch.setattr(bounded_native_turn, 'run_turn', run)
     s.place = s.tmp / 'place'
-    s.turn = lambda text='a text': recovery.native_turn(harvest_sueno.load(s.cfg)[0], text, s.place, lambda do: do())
+
+    def turn(text='a text'):
+        TURN(harvest_sueno.load(s.cfg)[0], text, s.place, lambda do: do(), dict(CODEX))
+        return recovery.SAID['codex'](s.place)['text']
+    s.turn = turn
     s.failure = lambda code, **evidence: bounded_native_turn.BoundedTurnFailure(code, 'x', evidence.get('native'))
     return s
 
@@ -627,26 +533,6 @@ def test_the_turn_has_no_tools_no_session_and_no_other_instructions(native):
     assert stat.S_IMODE(s.place.stat().st_mode) == 0o700
 
 
-@pytest.mark.parametrize('native_error,ours', [('usageLimitExceeded', recovery.Refused), ('rateLimitExceeded', recovery.Refused),
-                                               ('unauthorized', recovery.Refused), ('badRequest', recovery.Refused),
-                                               ('contextWindowExceeded', ValueError)])
-def test_a_refusal_of_the_account_is_told_from_a_fault_of_the_part(native, native_error, ours):
-    s = native
-    s.reply = s.failure('terminal_failure', native=dict(codexErrorInfo=native_error))
-    with pytest.raises(ours, match=native_error):
-        s.turn()
-
-
-def test_with_no_reader_named_nothing_is_counted_against_a_part(native):
-    s = native
-    worker = json.loads(s.worker.read_text())
-    del worker['review']
-    s.worker.write_text(json.dumps(worker))
-    with pytest.raises(recovery.Refused, match='names no native reader'):
-        s.turn()
-    assert s.wire == []
-
-
 def test_the_command_says_only_counts(night, capsys):
     s = night
     s.configure(gateway_db=str(s.old.path))
@@ -656,115 +542,6 @@ def test_the_command_says_only_counts(night, capsys):
     assert recovery.main(['export', '--config', s.cfg, '--apply']) == 0 and recovery.main(['status', '--config', s.cfg]) == 0
     assert json.loads(capsys.readouterr().out.split('\n{')[-1].join(['{', '']))['conversations']['100:7']['parts'] == 1
     assert sueno_watch.stop_present(json.loads(Path(s.cfg).read_text())) is False
-
-
-# What counts against a part, and what stops the lane.
-
-def scheduled_retry(request):
-    """The provider refuses, native Codex waits to try again, and the time ends first."""
-    request['retain']('provider_reservation', dict(attemptId='a', ordinal=1))
-    request['retain']('native_retry_scheduled', dict(attempt_id='a', ordinal=1, notifications=1, native_error='rateLimitExceeded'))
-    return TimeoutError('the deadline')
-
-
-@pytest.mark.parametrize('reply,reason', [
-    (scheduled_retry, 'rateLimitExceeded'), (TimeoutError('slow'), 'timeout'), ('bad request', 'badRequest'),
-    ('no model', 'reader_setup'), (OSError('no program'), 'reader_setup')])
-def test_what_is_not_an_answer_about_a_part_stops_the_lane_counts_nothing_and_is_one_alert(native, reply, reason):
-    s = native
-    s.asleep(8, 9, 10)
-    s.export()
-    s.reply = s.failure('terminal_failure', native=dict(codexErrorInfo='badRequest')) if reply == 'bad request' else reply
-    catalog = Path(json.loads(s.worker.read_text())['review']['catalog'])
-    whole = catalog.read_text()
-    if reply == 'no model':
-        catalog.write_text('{"models": []}')
-    turns = 0 if reply == 'no model' else 1
-    s.night()
-    assert len(s.wire) == turns and f'it stopped at a refusal ({reason}' in last_sleep(s) and 'recovery' not in s.told()
-    s.night()
-    [(summary, action)] = s.told()['recovery']
-    assert len(s.wire) == 2 * turns and reason in summary and 'in 2 sleep(s) running' in summary and 'No part is lost' in action
-    s.night()
-    [(summary, _)] = s.told()['recovery']  # the same one, with its count
-    assert 'in 3 sleep(s) running' in summary and len(s.files()) == 4
-    assert not any(p.get('tries') or p.get('why') for p in s.state()['parts'])
-    catalog.write_text(whole)
-    s.reply = 'nothing new'
-    s.night()
-    assert 'recovery' not in s.told() and '3 of 4 part(s) read, 1 left' in last_sleep(s)
-    s.night()
-    assert 'recovery ended: 4 part(s)' in last_sleep(s) and 'Nothing was left out' in last_sleep(s) and s.files() == []
-
-
-@pytest.mark.parametrize('code', ['model_or_usage_ceiling', 'response_frame_limit', 'unexpected_turn_item'])
-def test_a_fault_of_one_part_counts_against_it_and_holds_no_other(native, code):
-    s = native
-    s.asleep(8, 9, 10)
-    s.export()
-
-    def reply(request):
-        if 'question 0' not in request['text']:
-            return 'nothing new'
-        request['retain']('provider_usage', dict(observed_model='gpt-6.2-sol'))
-        return s.failure(code)
-    s.reply = reply
-    s.night()
-    assert '2 of 4 part(s) read, 2 left' in last_sleep(s) and 'recovery' not in s.told()
-    s.night()
-    said = last_sleep(s)
-    assert 'recovery ended: 3 part(s)' in said and f'read 2 times with no usable answer (the turn failed ({code}))' in said
-
-
-def test_another_model_than_the_one_asked_is_of_the_setup(native):
-    s = native
-
-    def reply(request):
-        request['retain']('provider_usage', dict(observed_model='another'))
-        return s.failure('model_or_usage_ceiling')
-    s.reply = reply
-    with pytest.raises(recovery.Refused, match='model_or_usage_ceiling'):
-        s.turn()
-
-
-def test_a_part_that_the_provider_always_refuses_goes_last_and_can_be_left_out(native, capsys):
-    s = native
-    s.asleep(8, 9, 10)
-    s.export()
-    s.reply = lambda request: s.failure('terminal_failure', native=dict(codexErrorInfo='badRequest')) \
-        if 'question 0' in request['text'] else 'nothing new'
-    s.night()
-    s.night()
-    assert '3 of 4 part(s) read, 1 left' in last_sleep(s) and 'recovery' not in s.told()
-    s.night()
-    s.night()
-    assert 'badRequest' in s.told()['recovery'][0][0]
-    s.sh('status')
-    assert recovery.main(['leave-out', '100:7', '--why', 'its reader never takes it', '--config', s.cfg]) == 0
-    s.night()
-    assert 'recovery' not in s.told() and 'its reader never takes it' in last_sleep(s) and len(s.files()) == 1
-
-
-def test_a_state_that_nobody_can_read_is_told(night):
-    s = night
-    s.export()
-    (recovery.folder(s.profile) / 'recovery.json').write_text('{broken')
-    s.night()
-    assert 'state_unreadable' in s.told()['recovery'][0][0]
-
-
-def test_a_lane_that_was_switched_off_is_no_alert(night):
-    s = night
-    s.export()
-    s.reader = lambda text: (_ for _ in ()).throw(recovery.Refused('usageLimitExceeded'))
-    s.night()
-    s.night()
-    assert 'usageLimitExceeded' in s.told()['recovery'][0][0]
-    config = json.loads(Path(s.cfg).read_text())
-    del config['recovery']
-    Path(s.cfg).write_text(json.dumps(config))
-    s.night()
-    assert 'recovery' not in s.told() and len(s.files()) == 1
 
 
 # What a Topic is asked about its own file.
@@ -777,11 +554,10 @@ def test_a_part_whose_question_never_reached_its_topic_keeps_its_count_and_its_t
     s = night
     lived_there(s)
     s.export()
-    s.reader = lambda text: 'nothing new'
     s.control(engine='old')
     for _ in range(8):
         s.night()
-    assert not of(s).get('why') and Path(of(s)['file']).exists() and not s.state().get('ended')
+    assert not of(s).get('why') and Path(of(s)['file']).exists()
     s.control()
     for _ in range(4):
         for rid, (_, record) in s.pending().items():
@@ -815,7 +591,7 @@ def test_a_topic_with_several_parts_is_also_asked_what_it_lives_now(night, monke
     monkeypatch.setattr(recovery.cut, '__defaults__', (300,))
     lived_there(s, count=6)
     s.export()
-    s.reader, seen = lambda text: 'nothing new', []
+    seen = []
     for n in range(4):
         lived(s.tmp, 'coreclaude', 0.05 * (4 - n), first=50 + n)
         rid = s.by_topic(s.night())['100:1']
@@ -835,10 +611,10 @@ def test_a_part_asked_to_a_topic_that_leaves_the_profile_is_read_once(night):
     for source in harvest.inventory_sources(value):
         source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:1']
     s.profile_path.write_text(json.dumps(value))
-    s.night()
+    s.by_hand()
     assert not any('then 0' in text for text in s.asked)  # its question still waits
     for _ in range(3):
-        s.night()
+        s.by_hand()
     assert sum('then 0' in text for text in s.asked) == 1 and len(s.rows()) == 1
     s.profile_path.write_text(whole)
     s.says(asked, ONE_PRACTICE.format('the same fact told with other words by its own Topic'))
@@ -869,9 +645,9 @@ def test_what_somebody_said_is_not_harvested_is_not_read_either(night):
         source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:1']
     s.profile_path.write_text(json.dumps(value))
     s.configure(not_harvested={'100:1': 'its person said so'})
-    s.night()
+    s.by_hand()
     assert not any('then 0' in text for text in s.asked) and Path(of(s)['file']).exists()
-    assert 'not harvested, its person said so' in last_sleep(s) and 'recovery ended' in last_sleep(s)
+    assert 'recovery:' not in last_sleep(s) and s.read(of(s)['id'][:8]) == 2
     s.old.message(1, 'after that word', NOW - 1 * DAY)
     assert len([p for p in s.export()['parts'] if p['conversation'] == '100:1']) == 1 and len(s.files()) == 1
     assert ('100:1', 'its person said so') in [(one['conversation'], one['why']) for one in s.state()['left_out']]
@@ -899,8 +675,6 @@ def test_a_topic_that_was_held_at_the_export_is_told_and_a_later_one_adds_what_i
     set_owner(flag_path(s.tmp), '100:2', 'old')
     state = s.export()
     assert 'early 0' not in text_of(state, '100:2') and [one['conversation'] for one in state['not_yet']] == ['100:2']
-    s.night()
-    assert 'what CoreCodex lived in the core before its first question is not exported' in last_sleep(s)
     set_owner(flag_path(s.tmp), '100:2', 'new')
     state = s.export()
     mine = [p for p in state['parts'] if p['conversation'] == '100:2']
@@ -910,71 +684,30 @@ def test_a_topic_that_was_held_at_the_export_is_told_and_a_later_one_adds_what_i
     assert len(s.export()['parts']) == len(state['parts'])
 
 
-def test_what_is_written_after_the_export_is_told_at_the_end_and_added_by_the_next(night):
+def test_what_is_written_after_the_export_is_added_by_the_next(night):
     s = night
     s.export()
     for n in range(4):
         s.old.message(7, f'later {n}', NOW - n * dt.timedelta(hours=1), answer=f'late answer {n}')
-    s.reader = lambda text: 'nothing new'
-    s.night()
-    said = last_sleep(s)
-    assert 'recovery ended: 1 part(s)' in said and 'Nothing was left out' not in said
-    assert '4 message(s) written after the export of' in said
-    state = s.export()
-    assert not state.get('ended') and len(state['parts']) == 2
+    s.by_hand()
+    assert len(s.export()['parts']) == 2
     [path] = s.files()
     assert 'later 0' in path.read_text() and 'late answer 3' in path.read_text() and 'question 0' not in path.read_text()
-    s.night()
-    assert 'recovery ended: 2 part(s) of 1 conversation(s) read. Nothing was left out.' in last_sleep(s)
-
-
-def test_the_end_of_a_later_export_is_told_too(night):
-    s = night
-    s.export()
-    s.reader = lambda text: 'nothing new'
-    s.night()
-    s.asleep(8)
-    s.export()
-    s.reader = lambda text: 'no block here'
-    s.night()
-    s.night()
-    assert 'recovery ended: 1 part(s)' in last_sleep(s) and 'left out: Asleep 8, part 1 of 1: read 2 times' in last_sleep(s)
-
-
-def test_an_item_that_can_never_be_applied_does_not_hold_the_end_and_can_be_given_up(night, capsys):
-    s = night
-    s.export()
-    s.reader = lambda text: ('<harvest>{"items":[{"kind":"lesson","text":"try it","destination":"experiment","target":"none such"},'
-                             '{"kind":"lesson","text":"password: hunter2hunter2","destination":"dmk","why_durable":"w"}]}</harvest>')
-    s.night()
-    said, [part] = last_sleep(s), s.state()['parts']
-    assert 'recovery ended: 1 part(s)' in said and '2 item(s) of it are not written' in said and '--drop' in said
-    assert 'no configured experiment log' in said and 'unapplied' in s.told()
-    capsys.readouterr()
-    assert harvest.main(['consolidate', '--profile', str(s.profile_path), '--apply', '--sueno-config', s.cfg,
-                         '--drop', f"{part['id']}#1", '--drop', f"{part['id']}#2"]) == 0
-    assert [json.loads(line)['action'] for line in capsys.readouterr().out.splitlines()] == ['drop', 'drop']
-    assert 'unapplied' not in s.told() and s.rows() == []
 
 
 def test_what_was_left_out_is_put_back_with_one_command(night, capsys):
     s = night
     s.old.topic(9, 'Short')
     s.old.message(9, 'only one', NOW - 5 * DAY)
-    s.export()
-    s.reader = lambda text: 'no block here'
-    s.night()
-    s.night()
-    name = last_sleep(s).split('left out: Asleep, part 1 of 1')[1].split('[')[1].split(']')[0]
+    [part] = s.export()['parts']
+    assert recovery.main(['leave-out', part['id'][:8], '--why', 'no', '--config', s.cfg]) == 0 and s.read() == 2
     assert recovery.main(['again', 'nothing-such', '--config', s.cfg]) == 2
-    assert recovery.main(['again', name, '--config', s.cfg]) == 0
-    s.reader = lambda text: 'nothing new'
-    s.night()
-    said = last_sleep(s)
-    assert 'recovery ended: 1 part(s)' in said and 'left out: Short, 1 message(s)' in said and 'Asleep, part' not in said
-    assert recovery.main(['again', '100:9', '--config', s.cfg]) == 0
-    s.night()
-    assert 'recovery ended: 2 part(s) of 2 conversation(s) read. Nothing was left out.' in last_sleep(s)
+    assert recovery.main(['again', part['id'][:8], '--config', s.cfg]) == 0 and s.read() == 0
+    capsys.readouterr()
+    assert recovery.main(['status', '--config', s.cfg]) == 0
+    [short] = json.loads(capsys.readouterr().out)['left_out']
+    assert recovery.main(['again', short['name'], '--config', s.cfg]) == 0 and s.read() == 0
+    assert 'only one' in s.asked[1] and s.state()['left_out'] == []
 
 
 def test_what_was_left_out_keeps_its_text_and_comes_back_with_it(night, capsys):
@@ -983,17 +716,13 @@ def test_what_was_left_out_keeps_its_text_and_comes_back_with_it(night, capsys):
     [path] = s.files()
     before = path.read_text()
     s.old.put("DELETE FROM incoming_updates WHERE payload_json LIKE '%question 1%'")  # it does not need its store
-    s.reader = lambda text: 'no block here'
-    s.night()
-    s.night()
+    assert recovery.main(['leave-out', '100:7', '--why', 'no', '--config', s.cfg]) == 0
     assert path.read_text() == before and s.state()['parts'][0]['why']
     path.write_text(before[:-9])
     assert recovery.main(['again', '100:7', '--config', s.cfg]) == 2 and 'export --apply' in capsys.readouterr().err
     path.write_text(before)
     assert recovery.main(['again', '100:7', '--config', s.cfg]) == 0
-    s.reader = lambda text: 'nothing new'
-    s.night()
-    assert 'recovery ended: 1 part(s)' in last_sleep(s) and before in s.asked[-1]
+    assert s.read() == 0 and before in s.asked[-1]
 
 
 def test_the_same_words_from_the_app_are_kept_and_the_gateways_own_copy_is_not(night):
@@ -1025,7 +754,7 @@ def test_a_note_and_a_proposal_say_who_lived_it_when_who_read_it_and_who_said_it
         dict(kind='lesson', text='water it', destination='skill_change', target='garden', said_by='Ada'),
         dict(kind='lesson', text='ask first', destination='context', said_by='Ada'),
         dict(kind='lesson', text='black tea', destination='experiment', target='tea', said_by='Ada')])) + '</harvest>'
-    s.night()
+    s.by_hand()
     [note] = (Path(s.profile['state_dir']) / 'project-notes').iterdir()
     texts = [note.read_text(), (s.tmp / 'tea.md').read_text(), *(p.read_text() for p in outbox.iterdir())]
     assert len(texts) == 4
@@ -1035,10 +764,10 @@ def test_a_note_and_a_proposal_say_who_lived_it_when_who_read_it_and_who_said_it
     assert texts[0].startswith(f'- {(NOW - 13 * DAY):%Y-%m-%d} ')
 
 
-def test_what_the_sleep_read_is_not_counted_as_arrived_from_its_topic(night):
+def test_what_was_read_by_hand_is_not_counted_as_arrived_from_its_topic(night):
     s = night
     s.export()
-    s.night()
+    s.by_hand()
     assert '100:7' not in harvest.accepted_dates(s.profile)
 
 
@@ -1048,7 +777,7 @@ def test_a_test_that_asks_the_service_manager_fails(native, systemctl_guard):
     s = native
     s.reply = 'nothing new'
     s.export()
-    s.night()  # with the turn of the wire too, the sleep's starter is a stand-in
+    s.by_hand()  # with the turn of the wire too, the sleep's starter is a stand-in
     assert systemctl_guard.take() == []
     for command in (['systemctl', '--user', 'start', 'x.service'], ['sh', '-c', 'systemctl --user start y.service']):
         assert subprocess.run(command).returncode == 9
@@ -1057,27 +786,6 @@ def test_a_test_that_asks_the_service_manager_fails(native, systemctl_guard):
 
 
 # The second reading.
-
-def test_a_lane_that_stops_for_reasons_that_change_is_an_alert_that_names_them_and_their_parts(native, capsys):
-    s = native
-    s.asleep(8, 9, 10)
-    s.export()
-    s.reply = lambda request: s.failure('terminal_failure', native=dict(codexErrorInfo='badRequest')) \
-        if 'question 0' in request['text'] else TimeoutError('slow') if 'in 8, 0' in request['text'] else 'nothing new'
-    for _ in range(5):
-        s.night()
-    [(summary, action)] = s.told()['recovery']
-    bad = {p['title']: p['id'][:8] for p in s.state()['parts'] if p['title'] in ('Asleep', 'Asleep 8')}
-    assert 'badRequest' in summary and 'timeout' in summary and all(name in action for name in bad.values())
-    assert any(f'part 1 of 1 [{name}]' in last_sleep(s) for name in bad.values())
-    capsys.readouterr()
-    assert recovery.main(['status', '--config', s.cfg]) == 0
-    assert {p['part'] for p in json.loads(capsys.readouterr().out)['stopped']['parts']} == set(bad.values())
-    for name in bad.values():
-        assert recovery.main(['leave-out', name, '--why', 'never taken', '--config', s.cfg]) == 0
-    s.night()
-    assert 'recovery' not in s.told() and 'recovery ended: 2 part(s)' in last_sleep(s) and len(s.files()) == 2
-
 
 def test_one_part_is_left_out_and_no_other_of_its_conversation(night, monkeypatch, capsys):
     s = night
@@ -1091,7 +799,7 @@ def test_one_part_is_left_out_and_no_other_of_its_conversation(night, monkeypatc
     assert {str(p) for p in s.files()} == {p['file'] for p in [first, *others]}
 
 
-def test_what_is_not_harvested_after_the_export_waits_as_it_was_and_comes_back_with_its_end(night):
+def test_what_is_not_harvested_after_the_export_waits_as_it_was_and_comes_back(night):
     s = night
     early(s)
     s.export()
@@ -1101,38 +809,19 @@ def test_what_is_not_harvested_after_the_export_waits_as_it_was_and_comes_back_w
         source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:2']
     s.profile_path.write_text(json.dumps(value))
     s.configure(not_harvested={'100:2': 'its person said so', '100:7': 'this one too'})
-    s.night()
-    assert 'recovery ended: 0 part(s)' in last_sleep(s) and s.asked == []
+    s.by_hand()
+    assert 'recovery:' not in last_sleep(s) and s.asked == []
     assert {path: path.read_bytes() for path in s.files()} == files and len(files) == 2
     s.profile_path.write_text(whole)
     s.configure(not_harvested={})
-    s.reader = lambda text: 'nothing new'
-    s.night()
+    s.by_hand()
     assert len(s.asked) == 1 and 'question 0' in s.asked[0] and Path(of(s, '100:2')['file']).read_text().count('early') == 3
+    assert 'recovery: 1 part(s) not read yet' in last_sleep(s)
     for _ in range(3):
-        if 'recovery ended' in last_sleep(s):
-            break
         for rid in s.pending():
             s.nothing(rid)
         s.night()
-    assert 'recovery ended: 2 part(s)' in last_sleep(s) and s.files() == []
-
-
-def test_the_turn_of_a_part_that_was_cut_and_then_left_out_keeps_no_text(night, capsys):
-    s = night
-    s.export()
-    s.reader = lambda text: (_ for _ in ()).throw(KeyboardInterrupt)
-    with pytest.raises(KeyboardInterrupt):
-        s.night()
-    s.sh('night')
-    [part] = s.state()['parts']
-    turns = recovery.folder(s.profile) / 'turns'
-    (turns / part['id'] / '1').mkdir(parents=True)  # a kill leaves it
-    (turns / 'another').mkdir()
-    s.sh('status')
-    assert recovery.main(['leave-out', part['id'][:8], '--why', 'it cuts the sleep', '--config', s.cfg]) == 0
-    s.night()
-    assert not turns.exists() and [str(path) for path in s.files()] == [part['file']]
+    assert 'recovery:' not in last_sleep(s) and s.files() == []
 
 
 # The second reading of #179. 1: whose a text is, before it is read.
@@ -1159,8 +848,7 @@ def test_a_chat_that_nobody_authorized_is_not_read(night, handled):
     state = s.export()
     assert {p['conversation'] for p in state['parts']} == {'100:7'} and not any('foreign' in text for text in handled)
     assert state['left_out'] == [] and state['outside'] == 3
-    s.night()
-    assert '3 message(s) of chats that recovery `chats` does not name' in last_sleep(s)
+
 
 
 def test_an_answer_is_read_only_where_it_was_sent_and_for_whom(night):
@@ -1315,15 +1003,6 @@ def test_an_exclusion_that_arrives_later_stops_the_question_and_its_retry(night,
     assert len(admissions) > before or when == 'sent'  # what its core has is not sent twice
 
 
-def test_the_lane_reads_no_part_that_was_excluded_while_it_ran(night):
-    s = night
-    s.asleep(8)
-    s.export()
-    s.reader = lambda text: (s.configure(not_harvested={'100:7': 'it moves', '100:8': 'it moves'}), 'nothing new')[1]
-    s.night()
-    assert len(s.asked) == 1
-
-
 # 3: the mark that a part was read is only for the text that was made, whole.
 
 DAMAGE = dict(cut=lambda text: text[:len(text) // 2], no_end=lambda text: text[:text.rindex('\n(The text ends')],
@@ -1331,28 +1010,23 @@ DAMAGE = dict(cut=lambda text: text[:len(text) // 2], no_end=lambda text: text[:
 
 
 @pytest.mark.parametrize('damage', DAMAGE)
-def test_a_text_that_is_not_whole_is_not_read_and_waits_until_an_export_gives_it_again(night, monkeypatch, damage):
-    s, accepted, was = night, [], harvest.accept_read
-    monkeypatch.setattr(harvest, 'accept_read', lambda *args, **how: accepted.append(args[1]['id']) or was(*args, **how))
+def test_a_text_that_is_not_whole_is_not_read_and_waits_until_an_export_gives_it_again(night, capsys, damage):
+    s = night
     s.export()
     [path] = s.files()
     whole = path.read_text()
     path.write_text(DAMAGE[damage](whole))
     s.old.put("UPDATE turns SET private_handoff=1")  # and now the store does not give the same one
-    s.reader = lambda text: '<harvest>{"items":[]}</harvest>'
-    s.night()
-    assert accepted == [] and s.asked == [] and not of(s, '100:7').get('why') and not of(s, '100:7').get('tries')
-    assert 'part_text_unreadable' in last_sleep(s) and 'waits: its text is not whole' in last_sleep(s) and '0 of 1' in last_sleep(s)
+    assert s.read(recovery.name_of(of(s, '100:7'))) == 2 and 'its text is not whole' in capsys.readouterr().err
     s.export()
-    s.night()
-    assert accepted == [] and 'gave again 0 of the 1 part(s) of Asleep' in last_sleep(s)
+    assert s.read() == 2 and s.state()['short']['100:7'] == dict(title='Asleep', cut=1, gave=0)
     s.old.put("UPDATE turns SET private_handoff=0")
-    s.night()
-    assert accepted == [] and path.read_text() != whole  # nobody makes it again by itself
+    assert s.read() == 2 and path.read_text() != whole  # nobody makes it again by itself
+    capsys.readouterr()
+    assert recovery.main(['status', '--config', s.cfg]) == 0 and 'its text is not whole' in json.loads(capsys.readouterr().out)['parts_left'][0]['waits_for']
     s.export()
-    assert path.read_text() == whole and not s.state()['short']
-    s.night()
-    assert accepted == [of(s, '100:7')['id']] and whole in s.asked[0] and 'recovery ended' in last_sleep(s)
+    assert path.read_text() == whole and not s.state()['short'] and s.asked == []
+    assert s.read() == 0 and whole in s.asked[0]
 
 
 def test_a_file_is_published_whole_or_not_at_all(night):
@@ -1391,8 +1065,7 @@ def test_a_text_with_other_line_ends_is_the_one_that_was_made(night):
     s.old.message(7, 'one\r\ntwo\rthree', NOW - 6 * DAY)
     s.export()
     assert recovery.condition(harvest_sueno.load(s.cfg)[0], of(s, '100:7')) == 'whole'
-    s.night()
-    assert len(s.asked) == 1 and 'recovery ended' in last_sleep(s)
+    assert s.read() == 0 and len(s.asked) == 1
 
 
 # 4: each item by its own events.
@@ -1402,27 +1075,29 @@ def items(*all_of_them):
                                                 for one in all_of_them])) + '</harvest>'
 
 
-@pytest.mark.parametrize('reader', ['sleep', 'topic'])
+@pytest.mark.parametrize('reader', ['hand', 'topic'])
 def test_each_item_says_only_the_bodies_and_the_authors_of_its_own_events(night, reader):
-    s, thread = night, 7 if reader == 'sleep' else 1
+    s, thread = night, 7 if reader == 'hand' else 1
     if reader == 'topic':
         lived_there(s)  # by claude
     s.old.message(thread, 'the second', NOW - 8 * DAY, answer='by another body', harness='agy')
     s.old.message(thread, 'the third', NOW - 7 * DAY, answer='by nobody known', harness=None)
     s.export()
-    first = 'fixture.codex@host' if reader == 'sleep' else 'fixture.claude@host'
+    first = 'fixture.codex@host' if reader == 'hand' else 'fixture.claude@host'
     text = text_of(s.state(), f'100:{thread}')
     of_it = lambda *words: [mark(text, w) for w in words]  # noqa: E731
-    old, new = ('question 0', 'answer 0') if reader == 'sleep' else ('then 0', 'and 0')
+    old, new = ('question 0', 'answer 0') if reader == 'hand' else ('then 0', 'and 0')
     answer = items(dict(text='walk slowly uphill', **{'from': of_it(old, new)}),
                    dict(text='bread needs patience', **{'from': ['[%s]' % m for m in of_it('the second', 'by another body')]}),
                    dict(text='rivers remember stones', **{'from': of_it(new, 'by another body')}),
                    dict(text='lamps want oil', **{'from': of_it('the second')}), dict(text='gates creak nightly'),
                    dict(text='snow muffles footsteps', **{'from': of_it(new) + ['e99']}),
                    dict(text='foxes cross early', **{'from': of_it('by nobody known')}))
-    s.reader = lambda text: answer if reader == 'sleep' else 'nothing new'
+    s.reader = lambda text: answer if reader == 'hand' else 'nothing new'
     asked = s.by_topic(s.night())
-    if reader == 'topic':
+    if reader == 'hand':
+        s.by_hand()
+    else:
         s.says(asked['100:1'], answer)
         s.night()
     found = {title: {e.split(':', 1)[0]: e.split(':', 1)[1] for e in meta['evidence']} for title, (_, meta) in s.memories().items()}
@@ -1436,7 +1111,7 @@ def test_each_item_says_only_the_bodies_and_the_authors_of_its_own_events(night,
         'foxes cross early': 'the daimon'}
     assert re.fullmatch(r'update:\d+ result:x\d+', found['walk slowly uphill']['events'])
     assert found['gates creak nightly']['events'] == found['snow muffles footsteps']['events'] == 'not known'
-    assert {e['read-by'] for e in found.values()} == {'fixture.codex@host' if reader == 'sleep' else 'fixture.claude@host'}
+    assert {e['read-by'] for e in found.values()} == {'fixture.codex@host' if reader == 'hand' else 'fixture.claude@host'}
     raw = s.memories()['bread needs patience'][0]
     assert 'by: fixture.agy@host. Read from its text, and written, by: ' in raw and first not in raw.split('Read from')[0]
 
@@ -1451,7 +1126,7 @@ def test_an_author_that_is_not_known_is_never_the_paired_person(night):
     state = s.export()
     assert 'Nic' not in text_of(state, '100:9') and next(
         p for p in state['parts'] if p['conversation'] == '100:9')['others'] == ['an author that is not known']
-    s.night()
+    s.by_hand()
     said = {title: [e for e in meta['evidence'] if e.startswith('said')] for title, (_, meta) in s.memories().items()}
     assert said == {'tides keep time': ['said_by:not known (one of: an author that is not known); its reader named Nic'],
                     'moss points north': ['said_by:an author that is not known']}
@@ -1471,7 +1146,7 @@ def test_somebody_with_the_name_of_the_person_is_somebody_else(night):
         dict(text='doors need hinges', **{'from': [mark(text, 'of the pair')]})) if 'of the pair' in text else 'nothing new'
     said = text_of(s.export(), '-300:4')
     assert '· nic (another person of that name) · [e2]' in said and '· Nic, forwarding what Nic (another person of that name) wrote · [e4]' in said
-    s.night()
+    s.by_hand()
     found = {title: [e for e in meta['evidence'] if e.startswith('said')] for title, (_, meta) in s.memories().items()}
     assert found == {
         'kites need wind': ['said-by-id:222', 'said_by:nic (another person of that name)'],
@@ -1499,44 +1174,6 @@ def test_the_core_keeps_who_wrote_it_when_that_is_no_number(night):
     assert marks['o-early0'] == dict(name='Nic', called='Nic', id=str(HUMAN), pair=True)
 
 
-# The follow-up: a stop that lasts does not grow.
-
-def test_a_stop_that_lasts_keeps_its_counts_and_its_last_reasons_and_does_not_grow(night, capsys):
-    s = night
-    s.export()
-    state, sizes = s.state(), []
-    for n in range(300):
-        recovery.stopped(state, f'wake-{n // 2}', f'reason{n % 40}', dict(id=f'{n % 50:08x}-part'))
-        recovery.save(s.profile, state)
-        state = s.state()  # as each sleep finds it
-        sizes.append(len(json.dumps(state['stopped'])))
-    assert max(sizes[100:]) < 1500 and max(sizes[100:]) - min(sizes[100:]) < 60
-    notice = recovery.notice(s.profile)
-    assert notice['count'] == 150 and notice['since'] == NOW.isoformat()
-    assert notice['reasons'] == [f'reason{n % 40}' for n in range(292, 300)]
-    assert notice['parts'] == [f'{n % 50:08x}' for n in range(292, 300)]
-    assert recovery.main(['status', '--config', s.cfg]) == 0
-    held = json.loads(capsys.readouterr().out)['stopped']
-    assert held['sleeps'] == 150 and held['times'] == 300
-
-
-def test_a_part_that_is_refused_every_night_does_not_grow(night):
-    s, sizes = night, []
-    s.export()
-
-    def refuses(text):
-        raise recovery.Refused('usageLimitExceeded')
-    s.reader = refuses
-    for n in range(5):
-        s.night()
-        s.sh('night')  # the same sleep again does not try it again
-        assert len(s.asked) == n + 1
-        sizes.append(len(json.dumps(s.state())))
-    [(summary, _)] = s.told()['recovery']
-    assert 'in 5 sleep(s) running' in summary and 'usageLimitExceeded' in summary
-    assert len(set(sizes)) == 1 and of(s, '100:7')['refused'] == 5
-
-
 # The third reading of #179: the permission in force, at the effect.
 
 def shared(s):
@@ -1551,13 +1188,12 @@ def test_a_chat_that_was_withdrawn_after_the_export_is_not_read(night):
     shared(s)
     s.export()
     s.configure(recovery=dict(BLOCK, chats=['100']))
-    s.night()
+    s.by_hand()
     assert len(s.asked) == 1 and 'of the guest' not in s.asked[0]
     part = of(s, '-300:4')
-    assert not part.get('why') and not part.get('tries') and not part.get('turns') and 'chats' in last_sleep(s)
+    assert not part.get('why') and s.read(part['id'][:8]) == 2
     s.configure(recovery=dict(BLOCK, chats=['100', '-300']))
-    for _ in range(2):
-        s.night()
+    s.by_hand()
     assert len(s.asked) == 2 and 'of the guest 2' in s.asked[1]
 
 
@@ -1592,22 +1228,3 @@ def test_an_exclusion_on_return_from_the_owner_flag_sends_nothing(night, admissi
         if '100:1' in [r[1]['destination'] for r in s.pending().values() if r[1].get('recovered') and r[1].get('admitted_at')]:
             break
     assert any(r.get('recovered') and r.get('admitted_at') for _, r in s.pending().values())
-
-
-def test_an_exclusion_during_the_guard_of_a_reading_reaches_no_reader(night, monkeypatch):
-    s, was = night, harvest_sueno.guard
-    s.export()
-
-    def guard(cfg, effect):
-        found = was(cfg, effect)
-        if effect.startswith('reading'):
-            s.configure(not_harvested={'100:7': 'it moves'})
-        return found
-    monkeypatch.setattr(harvest_sueno, 'guard', guard)
-    s.night()
-    part = of(s, '100:7')
-    assert s.asked == [] and not any(part.get(key) for key in ('why', 'tries', 'refused', 'begun', 'turns')) and 'stopped' not in s.state()
-    monkeypatch.setattr(harvest_sueno, 'guard', was)
-    s.configure(not_harvested={})
-    s.night()
-    assert len(s.asked) == 1 and 'question 0' in s.asked[0]

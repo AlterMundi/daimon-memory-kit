@@ -1085,7 +1085,6 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
     for state in HARVEST_PROBLEMS:
         for cause in HARVEST_CAUSES if state in ('waiting', 'expired') else [None]:
             summary, action = harvest_notice(dict(good, state=state, cause=cause, until='2026-12-27T00:00:00Z',
-                                                  **(dict(reasons=['R' * 60] * 9, parts=['0123abcd'] * 9) if state == 'recovery' else {}),
                                                   **(dict(source='s' * 80, error='E' * 64) if state == 'unread' else {})))
             assert len(summary) <= 280 and len(action) <= 500, (state, cause, len(summary))
     assert {code for _, code in HARVEST_PROBLEMS.values()} <= ALERTS_PROBLEM_CODES
@@ -1096,9 +1095,7 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
         'dispatch_unresolved', 'provider_error'}
     for bad in (dict(state='other'), dict(request='a title'), dict(since='yesterday'), dict(count='3'),
                 dict(cause='any text'), dict(request=None), dict(state='edge', cause=None),
-                dict(state='edge', cause=None, until='a title'), dict(state='recovery', cause=None),
-                dict(state='recovery', cause=None, reasons=['a title'], parts=[]),
-                dict(state='recovery', cause=None, reasons=['timeout'], parts=['a title']),
+                dict(state='edge', cause=None, until='a title'),
                 dict(state='unread', cause=None), dict(state='unread', cause=None, source='/a/path', error='OSError'),
                 dict(state='unread', cause=None, source='core:one', error='any text')):
         assert harvest_notice(dict(good, **bad)) is None

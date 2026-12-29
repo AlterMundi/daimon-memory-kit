@@ -43,6 +43,17 @@ def native_category(native_error):
     return evidence
 
 
+def limits_reading(params):
+    """A summary of one `account/rateLimits/updated`: what it says of paying by use, and nothing else of the account. None: it does not say it."""
+    said = params.get("rateLimits")
+    said = said if isinstance(said, dict) else {}
+    credits, *windows = (value if isinstance(value, dict) else {} for value in map(said.get, ("credits", "primary", "secondary")))
+    has, unlimited = (value if type(value) is bool else None for value in map(credits.get, ("hasCredits", "unlimited")))
+    used = [window["usedPercent"] for window in windows if type(window.get("usedPercent")) is int]
+    return dict(has_credits=has, unlimited=unlimited, used_percent=max(used, default=None),
+                limit_reached=said.get("rateLimitReachedType") is not None or said.get("spendControlReached") is True)
+
+
 class BoundedTurnFailure(ValueError):
     """A fixed protocol failure label, separate from private provider messages."""
 
@@ -146,6 +157,7 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
     final = None
     observed_turn = None
     scheduled_retries = 0
+    limits = []
     step = 1
     wire.send({"id": step, "method": "initialize", "params": {
         "clientInfo": {"name": "dmk-bounded-generation", "version": "1"},
@@ -256,6 +268,10 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
                     raise BoundedTurnFailure("model_or_usage_ceiling", "provider response model or usage outside the ceiling")
             else:
                 raise BoundedTurnFailure("unexpected_approval_or_tool_request", "unexpected native approval or tool request")
+        elif method == "account/rateLimits/updated":  # of the account: it names no thread, and comes before the turn completes
+            limits.append(dict(limits_reading(params), at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                               came="before its attempt" if attempt is None else "during its answer" if usage is None else "after its usage"))
+            retain("provider_limits", limits)
         elif thread is not None and params.get("threadId") == thread:
             if method in ("item/started", "item/completed"):
                 item = params["item"]
@@ -297,6 +313,7 @@ def run_turn(wire, *, model, cwd, text, schema, output_limit, deadline_ms, retai
             if turn_id != completed_turn or observed_turn != turn_id or not (attempt and usage and final):
                 raise BoundedTurnFailure("missing_completion_evidence", "bounded native completion lacks a matched reservation, usage or message")
             json.loads(final)
+            retain("native_response_content", final)  # before its program is waited for: a cut there loses no answer
             return final, usage
     raise BoundedTurnFailure("response_frame_count_limit", "too many native frames")
 

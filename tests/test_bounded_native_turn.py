@@ -110,7 +110,7 @@ def test_capped_native_turn_requires_retained_reservation_and_usage():
     assert content == "{}" and usage == {
         "prompt_tokens": 100, "completion_tokens": 2, "total_tokens": 102,
     }
-    assert [key for key, _ in wire.retained] == ["provider_reservation", "provider_usage"]
+    assert [key for key, _ in wire.retained] == ["provider_reservation", "provider_usage", "native_response_content"]
     assert wire.retained[1][1]["observed_model"] is None
     assert len([p for p in wire.sent if p.get("result", {}).get("authorized")]) == 1
 

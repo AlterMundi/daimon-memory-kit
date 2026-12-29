@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+- No sleep calls a model for the recovery any more. The parts that no Topic answers for are read by hand, one at a time:
+  `harvest_recovery.py read` asks about one part, in one turn, says whether its answer is saved, how the program ended and what its provider
+  said of use, and ends. A part with an earlier turn is not asked again without `--ask-again`; `--save` saves
+  what that turn left, with no model, and nothing deletes the files of the turns. The report of a night
+  says how many parts are left, and the `recovery` alert is gone. A Topic that is asked today still answers for its own.
+- The reader is a body of the same being, in the harness in which it lives today, and no longer always Codex: the one
+  of most of the conversations that the harvest profile names. Codex reads as before. Claude reads with the program, model and account of
+  the being's own Claude adapter, through its pool of seats or a proxy on the same machine that guarantees not to change it.
+  Each memory still says who lived it and who read it.
+
 ## [3.25.1] — 2026-12-28
 
 - A store that the silence watcher cannot read for an hour is told through the alerts, by its configured name.

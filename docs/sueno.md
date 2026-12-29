@@ -1,7 +1,7 @@
 # Sueño: the sleep component
 
 Sueño asks a being's new-core conversations what they learned, during sleep. It
-has no model, except while a [recovery](#recovery-what-was-lived-before) is on. Two scripts ship with DMK and run from the selected release
+has no model. Two scripts ship with DMK and run from the selected release
 (`runtime/current/scripts`). The units are in `templates/systemd/`, and an
 example configuration is in `templates/sueno.json.example`.
 
@@ -149,9 +149,7 @@ derived from the saved requests and answers. There is one incident for each:
 - an accepted answer with items that are not applied, including the ones held
   for the owner;
 - an answer file that cannot be read. It is left as it is, and the sleep and
-  `consolidate` go on with the others;
-- a [recovery](#recovery-what-was-lived-before) that stopped in two sleeps running, or
-  whose state cannot be read.
+  `consolidate` go on with the others.
 
 They are written to the capture worker's own outbox, the one the alerts observer
 already reads: `alerts_worker_profile` names the worker's profile. An incident
@@ -335,34 +333,61 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    `<state_dir>/recovery/parts`; `recovery.json`, beside it, has no text. An old question that
    kept no start stops the export, until `first_question` says where it began. Made again, it adds what
    no part has yet: what was written since, and what a Topic lived in its core when the first export
-   could not read it, which the report of each night names until then. A part that was cut keeps its text and its heading: its "part 1 of 2" counts the
+   could not read it, which `status` names until then. A part that was cut keeps its text and its heading: its "part 1 of 2" counts the
    parts that there were then. It also gives its file again to a part whose
    file is not whole any more, only when its messages give the very same text. When they give fewer parts than were
-   cut, the report of each night says how many, and the others wait.
+   cut, `status` says how many, and the others wait.
 2. **A Topic that is asked today answers for itself.** It gets an ordinary request that
    names the file, in one of the ordinary places: one, when the sleep has two or more, and those
    that nobody else needs. A Topic with several parts is asked by turns about a part and about what
    it lives now. Its own cursor does not move. "Nothing new" counts as an answer only with the code
    of the file's last line. After two answers that are not usable the part is left out; a question that was
    refused, or that nobody answered, counts nothing.
-3. **The sleep reads the others**, at most three parts each night, after its questions are
-   on their way. It uses the isolated native turn that DMK already has for the capture worker
-   (`codex_memory_provider`), with the program, catalog and credential of `review` in
-   `alerts_worker_profile`: no tools, no kept session, no Topic, no goal. STOP and the person's
-   return are checked before each part. Only an answer about a part counts against it, and two that are
-   not usable leave it out. Anything else (a limit of the account, the provider, the time, the catalog, the
-   login, a sleep that was cut) ends the lane for that night: the part keeps its text and its count and goes
-   to the end of the line, and the report says why and names the part. A lane that stopped in two sleeps
-   running, for whatever reasons, opens one `recovery` alert that names the last eight and their parts, and
-   closes when a sleep is not stopped. A text is read, or asked about, only when it is, whole, the one that was made.
-   If it is not, its part waits, and the report says so.
-   A Topic that is not asked any more gives its other parts to the sleep, once no question about them waits; whoever
-   answers first, a part has one answer. A request about a part is not sent or collected by hand.
-4. **Then there is one path.** The answer is accepted, compared with the memory, written and told
+3. **The others are read by hand, one at a time.** No sleep asks a model for them: its report says how many parts are left,
+   and nothing else. `harvest_recovery.py read --config <sueno.json> [<part>]` gives one part to a reader, in one turn, and ends;
+   without a name it is the next one that can be read. Nothing asks for another part by itself: whoever ran it looks at what it said, and decides.
+   - **What it says**: which part it was; whether the answer is saved, and was read again; the file of the turn;
+     how the program ended; and what its provider said of use, as it said it, with no conclusion. It exits with 0 when the answer
+     is saved, 1 when there was a turn and it is not, or nobody knows, and 2 only when nothing was asked.
+   - **What to look at**: a program can end with an error without having written its last line, so read the use beside how it
+     ended. A `rate_limit_info` that is null does not mean that it was within the plan. Codex goes on with the credits of the account past
+     its plan, and does not tell. Of each of its readings a summary is kept, and not all of it: whether there are credits
+     (`has_credits`, `unlimited`), the highest `used_percent` of its windows, `limit_reached`, and when it came (`at`, and `came`: `before its
+     attempt`, `during its answer`, `after its usage`). One from before an answer says nothing of what that answer used.
+   - **A part with an earlier turn and no saved answer is not asked again** until somebody says so. `read` tells what is known of that turn.
+     `read <part> --save` saves what it left, with no model, and `read <part> --ask-again` asks again, which is another turn.
+     While the reader of an earlier turn is still working, both are refused.
+   - When the earlier turns of a part cannot be listed, that is said, and nothing is asked.
+   - Nothing deletes the files of the turns: whoever runs the readings removes `<state_dir>/recovery/turns` when all is saved.
+   - One `read` at a time, and none while a sleep runs: the second is refused.
+
+   **Who reads is a body of this same being, in the harness in which it lives today**: the one of most of
+   the conversations that the harvest profile names, by their open session (of two with the same number, the first that the
+   profile names). There is no option to choose another. With no isolated turn for that harness
+   (DMK has Codex and Claude) nothing is asked. Each memory says who lived it and who read it.
+   The turn has no tools, no kept session, no Topic and no goal, and its configuration is the being's own:
+   - **Codex** (`codex_memory_provider`): the program, catalog and credential of `review` in `alerts_worker_profile`.
+   - **Claude** (`claude_memory_provider`): what its Claude adapter has in the first of those entries: `claude`, `model` (with
+     `model-registry` for a family), `effort`, and the way to its account. That is either `account-pool` with
+     `account-pool-broker`, or a proxy on the same machine in `--env`: `ANTHROPIC_BASE_URL` (`http://localhost`, or a port
+     of it), with `ANTHROPIC_UNIX_SOCKET` if it listens there. A key, another token and other providers are never
+     given to it. The proxy has to guarantee that it does not repeat a refused request with another account: it is asked
+     `GET /daimon/never-moved` before each part, and each request has `x-daimon-never-moved: 1`. If it does not answer 204,
+     nothing is sent. It takes one seat, once: a limit is not tried again, nor on another seat. The
+     reader tells the pool nothing and keeps nothing of an account. With a pool, Claude Code writes its own metadata, a copy of its configuration and a cache of plugins in the
+     seat's directory; the text is not there.
+
+   Whose the entry is and what it configures are read at once, and beside the call that gives the text the entry has to
+   be still the same: if it changed, nothing is sent.
+
+   A text is read, or asked about, only when it is, whole, the one that was made. If it is not, its part waits, and `status`
+   says so. The parts of a Topic that is not asked any more are read by hand too, once no question about them waits; whoever
+   answers first, a part has one answer. A request to a Topic about a part is not sent or collected by hand.
+4. **Then there is one path.** A saved answer is taken up by the next sleep: compared with the memory, written and told
    as any other. The accepted answer is the mark that its part was read, and only then its file is
    deleted, whether or not its conversation is excluded by then. A possible duplicate is held, as in every first answer.
 5. **What was left out can come back**: `harvest_recovery.py again <name> --config <sueno.json>`, with the name
-   that the report gives between `[ ]`, or the key of a conversation for all its parts. The text of a
+   that `status` gives, or the key of a conversation for all its parts. The text of a
    part that is left out stays where it is until then.
    `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` leaves one part out, and no other. Neither runs while a sleep does.
 
@@ -370,7 +395,7 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
 
 What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is not recovered, and neither is a chat
 that `chats` does not name. Being in the list is what excludes: the reason is for people. With an empty one the
-conversation is excluded all the same, and each export and each night's report ask somebody to write it.
+conversation is excluded all the same, and each `harvest_recovery.py` command asks somebody to write it.
 
 **Excluding stops reading and remembering. It does not delete.** While it lasts, nothing of this opens the files of that
 conversation, not even to check them, no reader gets them and nothing of them is written in the memory. The files stay
@@ -379,12 +404,11 @@ for it. An exclusion does not make a file last either: one whose part was read g
 
 The permission is asked **once for each effect, beside it** (`harvest_permission.py`), and there are two effects:
 giving text to a reader, and writing a memory. One function asks whether the core that gave the part is still this
-being's own, then what `sueno.json` says now, then STOP, and then does the effect, with nothing in between. For the
-sleep's own reader, that is where its one attempt is let go to the provider, after everything else of the turn is
+being's own, then what `sueno.json` says now, then STOP, and then does the effect, with nothing in between. For a
+reader, that is where its one attempt is let go to the provider, after everything else of the turn is
 ready; for a Topic, the admission of its question. Preparing takes nothing out and needs no permission: what was
-prepared and may not go is kept, private as the rest, nothing counts against its part, and the same request goes when
-the permission is back. An accepted answer waits, not written, for the same. With the block out of `sueno.json`,
-nothing is permitted. A turn that ends when its part was excluded meanwhile is not taken in, and the part is read again later.
+prepared and may not go takes nothing from its part, which can be asked when the permission is back. An accepted answer waits, not written, for the same. With the block out of `sueno.json`,
+nothing is permitted. A turn that ends when its part was excluded meanwhile is not taken in: it waits in its file for `--save`.
 
 Two limits. Between the last question and the effect there is a moment, and what changes in it arrives late: nothing
 revokes an effect that has begun. And what already went is not called back: a Topic that has its question can still
@@ -397,12 +421,10 @@ be: the bodies and the authors of the whole part. Somebody is the paired person 
 by their name, and never because nobody else is known. `read-by` and `source_instance` are the body that read
 and wrote it. Project notes, proposals and experiment logs say the same, with the days when it was lived.
 
-A Topic that wakes later is asked from its first turn in the core, so never about what was recovered. The
-report of each night says how many parts are read, how many are left and what was written, and at the
-end `recovery ended`, with everything that was left out and why, what was written after the export, and
-the items that are still not written. One that can never be applied does not hold the end:
-`session_harvest.py consolidate --apply --drop <request>#<item>` gives it up. The end is said once, and again if a
-later export or `again` brings more.
+A Topic that wakes later is asked from its first turn in the core, so never about what was recovered.
+`status` says each part that is left, its size, its turns and what it waits for, what was left out and why, and what was written
+after the export. An item of a saved answer that can never be applied is given up with
+`session_harvest.py consolidate --apply --drop <request>#<item>`.
 
 To stop it, take the block out of `sueno.json`: the marks and the parts stay. To give it up,
 delete `<state_dir>/recovery` too.

@@ -1311,8 +1311,8 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
 
 
 def accept_read(profile, part, raw_answer, *, harness, answered_by, now=None):
-    """Accept what the sleep itself read in a given text: the same record, checks and attribution as any answer.
-    No session was asked, so no cursor moves: the saved answer is the mark that the part was read."""
+    """Accept what was read in a given text, with no session asked: the same record, checks and attribution as any answer.
+    No cursor moves: the saved answer is the mark that the part was read."""
     asked = dict(destination=part['conversation'], since_turn=0, through_turn=0, since=part['since'],
                  through_at=part['through'], first=True, recovered=part)
     record = answer_record(profile, part['id'], f"recovered:{part['conversation']}", asked, raw_answer, harness=harness,
@@ -1536,7 +1536,6 @@ def open_notices(profile):
     - unapplied: an accepted answer with items `consolidate --apply` has not written;
     - edge: a conversation with turns nobody asked about that will soon leave its lookback, as the last
       sleep found it (`mark_edges`), until a question covers them or the profile no longer names it;
-    - recovery: the lane that reads what was lived before stopped for the same reason in two sleeps running;
     - damaged: an answer file that cannot be read (one not named by a request ID is only in the
       sleep's report: its name is not repeated)."""
     def stamp(at):
@@ -1600,10 +1599,6 @@ def open_notices(profile):
         if REQUEST_ID.fullmatch(path.stem):
             changed = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
             found.append(notice('damaged', path.stem, changed, 0))
-    if (state_paths(profile)[0] / 'recovery').is_dir():
-        import harvest_recovery
-        held = harvest_recovery.notice(profile)
-        found += [dict(held, since=stamp(held['since']))] if held else []
     return found
 
 

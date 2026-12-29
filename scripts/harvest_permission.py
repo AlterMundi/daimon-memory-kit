@@ -26,11 +26,11 @@ OLD = ('update:', 'result:', 'turn:', 'input:')  # the events of the old store, 
 
 class NotPermitted(NotSent):
     """It may not be done now, and it was not. `stop`: for nobody. Otherwise only for this conversation, and nothing is held
-    against it. `used`: a turn of the reader was spent before that."""
+    against it."""
 
-    def __init__(self, why, stop=False, used=False):
+    def __init__(self, why, stop=False):
         super().__init__(why)
-        self.stop, self.used = stop, used
+        self.stop = stop
 
 
 def in_force(cfg):
@@ -82,13 +82,24 @@ def core_lost(profile, part):
     return harvest.not_owned(dict(part['core'], conversation=part['conversation']), profile['being'])
 
 
-def through(cfg, profile, effect, part, do):
-    """Do one effect of EFFECTS, only if it is permitted now. `part`: its `conversation`, its `events` and its `core`. The
-    slow question goes first; between the last one and the effect there is nothing."""
+def reader_lost(profile, reader):
+    """Why who reads is not, now, the body of this being that was chosen, or None: its entry still says exactly the same, and
+    is its own."""
+    if reader is None:
+        return None
+    if harvest.entry_file(reader['spec']).read_text() != reader['entry']:
+        return 'the entry of its reader changed'
+    why = harvest.decide(reader['spec'], profile['being'])
+    return why and f'the entry of its reader is not its own now: {why}'
+
+
+def through(cfg, profile, effect, part, do, reader=None):
+    """Do one effect of EFFECTS, only if it is permitted now. `part`: its `conversation`, its `events` and its `core`.
+    `reader`: who gets its text, when that is a body that an entry configures. The slow questions go first; between the last one and the effect there is nothing."""
     if effect not in EFFECTS:
         raise KeyError(effect)
     try:
-        why = core_lost(profile, part) or part_excluded(cfg, part)
+        why = core_lost(profile, part) or reader_lost(profile, reader) or part_excluded(cfg, part)
         stop = not why and sueno_watch.stop_present(cfg)
     except Exception as error:  # noqa: BLE001 - who cannot tell does not permit
         raise NotPermitted(f'its permission cannot be read ({type(error).__name__}: {error})') from None

@@ -6,6 +6,7 @@ skills, native memory, tools and session persistence. No native memory is enable
 semantic qualification.
 """
 
+import contextlib
 import json
 import hashlib
 import os
@@ -176,6 +177,23 @@ def command(request, catalog, empty_cwd, logs, binary='codex'):
     return (argv if bounded else argv + ["-"]), stdin
 
 
+def said(root):
+    """What the one bounded turn of `root` left, as `claude_memory_provider.said`. Past its plan, native Codex goes on with the credits
+    of its account when it has them, and does not say that it did: each reading is a summary of what there was, and when it came."""
+    folder = Path(root) / "dispatches"
+    [path] = [folder / name for name in (os.listdir(folder) if folder.is_dir() else []) if name.endswith(".json")] or [None]
+    receipt = json.loads(path.read_text()) if path else {}
+    text, state = None, receipt.get("state")
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        text = json.loads(receipt["content"])["answer"]
+    failure = receipt.get("failure") or {}
+    why = failure.get("native_error") or failure.get("code") or receipt.get("error_type") or f"its receipt says: {state}"
+    ended = dict(completed="its turn was completed, and then it was stopped", failed=f"its turn failed ({why})").get(
+        state, "nobody knows how it ended: who asked it was cut")
+    return dict(text=text if isinstance(text, str) else None, why=why, ended=ended, working=False, file=path or Path(root),
+                use=receipt.get("provider_limits", []))
+
+
 def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file=None, binary='codex',
              timeout=bounded_native_turn.DEFAULT_TIMEOUT_SECONDS, send=None):
     """`send(do)`, of a bounded request, does the one call that lets its attempt go to the provider, or raises
@@ -299,6 +317,8 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
 
             def retain(key, evidence):
                 receipt[key] = evidence
+                if key == "native_response_content":
+                    receipt["content"] = native_response_schema.decode(evidence, original_schema, wrapped)
                 checkpoint(receipt_path, receipt)
 
             content, usage = bounded_native_turn.execute(
@@ -364,6 +384,8 @@ def dispatch(request_path, root, catalog, runner=subprocess.run, credential_file
         # What was refused before its one attempt went out may be dispatched later.
         not_sent = isinstance(error, bounded_native_turn.NotSent)
         receipt.update(state="not_sent" if not_sent else "failed", error_type=type(error).__name__)
+        if isinstance(error, bounded_native_turn.BoundedTurnFailure):
+            receipt["failure"] = error.evidence  # fixed labels only
         raise
     finally:
         if credential_fd is not None:
