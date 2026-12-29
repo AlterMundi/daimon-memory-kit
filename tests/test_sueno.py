@@ -915,6 +915,21 @@ def test_collecting_by_hand_refuses_the_same_invalid_answer(nights, capsys):
     assert json.loads(capsys.readouterr().out)['state'] == 'invalid' and rid in s.pending()
 
 
+@pytest.mark.parametrize('stopped', [dict(reason='refusal'), dict(reason='max_tokens', can_continue=True),
+                                     dict(reason='it took too long', deadline=True), {}])
+def test_an_answer_whose_turn_was_stopped_early_is_not_accepted_and_no_cursor_moves(nights, stopped):
+    s = nights
+    [rid] = s.night()
+    (_, turn), delivery = answering_turn(f'o-{rid[:12]}', ONE_PRACTICE.format('half of it'))
+    put_docs(core_store(s.profile), harvest_original(rid), ('turn', dict(turn, stopped_early=stopped)), delivery)
+    assert harvest.read_core_answer(s.profile, rid)['state'] == 'invalid'
+    again = s.night()
+    assert rid not in again and rid not in s.pending() and s.rows() == []
+    assert not (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists() and 'expired' in s.told()
+    _, entry, record = harvest.find_request(harvest.load_cursors(harvest.state_paths(s.profile)[1]), rid)
+    assert 'through_turn' not in entry and record['unanswered']['cause'] == 'invalid'
+
+
 def test_a_request_never_answered_is_told_then_expires_and_another_topic_is_asked(nights):
     s = nights
     [rid] = s.night()

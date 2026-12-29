@@ -368,6 +368,34 @@ def test_a_question_about_a_file_with_no_answer_is_asked_again_and_then_left_out
     assert next(p for p in s.state()['parts'] if p['conversation'] == '100:1')['why'] == 'its Topic answered 2 times, and no answer was usable'
 
 
+@pytest.mark.parametrize('text', ['empty', 'an item'])
+def test_a_topic_that_was_stopped_early_did_not_read_its_part_and_a_clean_answer_did(night, text):
+    s = night
+    lived_there(s)
+    s.export()
+    part, folder = of(s), harvest.state_paths(s.profile)[2]
+    path, before = Path(part['file']), Path(part['file']).read_bytes()
+    raw = f"<harvest>{{\"items\":[]}}</harvest> {part['code']}" if text == 'empty' else ONE_PRACTICE.format('from its own file')
+
+    def asked():
+        for _ in range(4):
+            for rid, (_, record) in s.by_id(s.night()).items():
+                if record.get('recovered'):
+                    return rid
+                s.says(rid, 'nothing new')
+    rid = asked()
+    s.says(rid, raw)
+    with closing(sqlite3.connect(core_store(s.profile, 'coreclaude'))) as con:
+        con.execute("UPDATE docs SET body=json_set(body, '$.stopped_early', json(?)) WHERE kind='turn' AND EXISTS "
+                    "(SELECT 1 FROM json_each(body, '$.originals') WHERE value=?)", ('{"reason": "refusal"}', f'o-{rid[:12]}'))
+        con.commit()
+    second = asked()
+    assert second != rid and path.read_bytes() == before and not (folder / f'{rid}.json').exists() and s.rows() == []
+    s.says(second, raw)
+    s.night()
+    assert not path.exists() and (folder / f'{second}.json').exists()
+
+
 def test_with_one_place_the_live_question_goes_first(night):
     s = night
     lived_there(s, thread=2)

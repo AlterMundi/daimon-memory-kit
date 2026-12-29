@@ -1,7 +1,15 @@
 ## [Unreleased]
 
+## [3.26.1] — 2026-12-29
+
 - An answer that its provider stopped does not count as read, also when Claude Code went on by itself and ended with an empty
   one: the part waits. The reader tells Claude Code not to ask a second time after that.
+- An answer whose turn the core says was stopped before its end (`stopped_early`: a limit, a refusal, a deadline) is not
+  accepted, whatever it says: neither about a part of the recovery, whose text stays, nor about what a Topic lives. It
+  counts as an answer that is not usable, and its turns are asked about again.
+
+## [3.26.0] — 2026-12-29
+
 - No sleep calls a model for the recovery any more. The parts that no Topic answers for are read by hand, one at a time:
   `harvest_recovery.py read` asks about one part, in one turn, says whether its answer is saved, how the program ended and what its provider
   said of use, and ends. A part with an earlier turn is not asked again without `--ask-again`; `--save` saves
