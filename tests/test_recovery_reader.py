@@ -50,7 +50,7 @@ PROXY = dict(ANTHROPIC_UNIX_SOCKET=SOCKET, ANTHROPIC_BASE_URL='http://localhost'
              CLAUDE_CODE_OAUTH_TOKEN=claude.PLACEHOLDER, CLAUDE_CODE_SUBSCRIPTION_TYPE='team')
 GIVEN = dict(PROXY, ANTHROPIC_CUSTOM_HEADERS='x-daimon-never-moved: 1')
 OWN = {'HOME', 'PATH', 'LANG', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
-       'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS'}
+       'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_DISABLE_REFUSAL_RETRY', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS'}
 MODEL = 'claude-opus-5-6'
 # As Claude Code 2.1.354 says them, seen with a false provider on a local socket.
 INIT = dict(type='system', subtype='init', model=MODEL)
@@ -371,7 +371,7 @@ def test_an_entry_that_changes_after_it_was_proved_gives_no_text_to_what_it_name
 @pytest.mark.parametrize('reply,why', [
     ([INIT, dict(type='assistant', message=dict(model='<synthetic>'), error='rate_limit'), dict(
         type='result', subtype='success', is_error=True, api_error_status=429, result="the provider's own words")], '"api_error_status": 429'),
-    (answered('x', stop_reason='refusal'), '"stop_reason": "refusal"'), (answered('  '), 'no text of the model'),
+    (answered('x', stop_reason='refusal'), '"stop_reason": "refusal"'), (answered(LESSON, safety_stops=1), 'provider stopped'), (answered('  '), 'no text of the model'),
     (answered('x', model='claude-haiku-5-5'), 'another model'), (answered('x', model='<synthetic>'), 'no text of the model'), ([INIT], 'no result'), ([], 'no result')])
 def test_what_is_no_answer_says_why_without_the_words_of_its_provider(body, reply, why):
     s = body
@@ -488,6 +488,17 @@ def test_a_part_with_a_turn_that_is_not_saved_is_not_asked_again_without_a_word(
     assert len(s.calls()) == 1 and answers(s) == []
     assert s.read(name, '--save') == 0 and len(s.calls()) == 1 and len(answers(s)) == 1
     assert s.read(name) == 2 and s.read(of(s, '100:8')['id'][:8], '--save') == 2 and len(s.calls()) == 1
+
+
+def test_an_empty_answer_after_its_provider_stopped_one_is_not_nothing_new(body, capsys):
+    """As Claude Code 2.1.354 leaves it: it asked a second time by itself, and that answer ended well, with an empty block."""
+    s = asleep(body, answered('It was stopped. <harvest>{"items":[]}</harvest>', num_turns=2, safety_stops=1))
+    name = of(s, '100:7')['id'][:8]
+    assert s.read(name) == 1 and 'its provider stopped an answer' in capsys.readouterr().out
+    assert s.read(name, '--save') == 1 and answers(s) == [] and s.calls()[0]['env']['CLAUDE_CODE_DISABLE_REFUSAL_RETRY'] == '1'
+    s.night()
+    s.night()
+    assert Path(of(s, '100:7')['file']).exists() and len(s.calls()) == 1
 
 
 def test_to_ask_again_is_another_turn_and_the_first_one_stays(body, capsys):

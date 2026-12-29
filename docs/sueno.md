@@ -349,6 +349,8 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    - **What it says**: which part it was; whether the answer is saved, and was read again; the file of the turn;
      how the program ended; and what its provider said of use, as it said it, with no conclusion. It exits with 0 when the answer
      is saved, 1 when there was a turn and it is not, or nobody knows, and 2 only when nothing was asked.
+   - **An answer that its provider stopped is no answer**, also an empty one: the part waits. Claude Code says it in its result
+     (`safety_stops`), and is told not to ask again by itself, so that a turn is one call.
    - **What to look at**: a program can end with an error without having written its last line, so read the use beside how it
      ended. A `rate_limit_info` that is null does not mean that it was within the plan. Codex goes on with the credits of the account past
      its plan, and does not tell. Of each of its readings a summary is kept, and not all of it: whether there are credits
