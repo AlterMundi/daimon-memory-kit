@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- An answer that its provider stopped does not count as read, also when Claude Code went on by itself and ended with an empty
+  one: the part waits. The reader tells Claude Code not to ask a second time after that.
 - No sleep calls a model for the recovery any more. The parts that no Topic answers for are read by hand, one at a time:
   `harvest_recovery.py read` asks about one part, in one turn, says whether its answer is saved, how the program ended and what its provider
   said of use, and ends. A part with an earlier turn is not asked again without `--ask-again`; `--save` saves

@@ -154,6 +154,8 @@ def answer_in(events):
     used = {name for event in replies if (name := (event.get('message') or {}).get('model')) not in (None, '<synthetic>')}
     if used and not isinstance(asked, str) or any(name != asked and not name.startswith(f'{asked}-') for name in used):
         return None, 'another model answered'
+    if final.get('safety_stops'):  # also when it went on by itself after that, and its last answer ended well
+        return None, f"its provider stopped an answer of this turn: {json.dumps(dict(safety_stops=final['safety_stops']))}"
     if final.get('is_error') is not False or final.get('stop_reason') == 'refusal':
         labels = {name: final.get(name) for name in ('subtype', 'terminal_reason', 'api_error_status', 'stop_reason') if final.get(name)}
         return None, f'its result is an error: {json.dumps(labels)}'
@@ -188,7 +190,8 @@ def dispatch(adapter, system, text, place, *, output_tokens, timeout, send):
                '--system-prompt', system, *(['--effort', options['effort']] if options.get('effort') else [])]
     how = dict(input=text.encode(), stderr=subprocess.DEVNULL, cwd=str(empty), timeout=timeout, env=dict(
         account, HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
-        CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_MAX_RETRIES='0', CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(output_tokens)))
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_MAX_RETRIES='0', CLAUDE_CODE_DISABLE_REFUSAL_RETRY='1',
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(output_tokens)))
     with open(Path(place) / EVENTS, 'wb') as events:
         fcntl.flock(events, fcntl.LOCK_EX | fcntl.LOCK_NB)  # of this opening, which the program has too: also when it outlives this process
         try:
