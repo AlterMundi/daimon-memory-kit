@@ -22,6 +22,7 @@ import sys
 
 SCHEMA = "dmk.same-being-native/v1"
 MAX_BYTES = 16 * 1024 * 1024
+TOO_LARGE = "exceeds_packet_budget"
 MAX_RECORDS = 128
 BINDING_FIELDS = {
     "being_ref",
@@ -573,6 +574,60 @@ def _bound_record(con, origin):
     return row["id"]
 
 
+REVISED = (
+    "raw",
+    "spr",
+    "title",
+    "tags_json",
+    "importance",
+    "engram_type",
+    "event_ts",
+    "actor",
+    "location_json",
+    "source_metadata_json",
+)
+
+
+def already_lived(con, doc):
+    """Whether this version of a record of this very pool is one it already went through, and not the one it has now.
+
+    Proven by its own history, or by that of a version it received. The same UID with another text proves nothing:
+    after a restore, what comes back may be newer than what is here, or a branch of it.
+    """
+    source = doc["record"]
+    row = con.execute(
+        "SELECT id FROM chapters WHERE record_uid=?", (source.get("record_uid"),)
+    ).fetchone()
+    if row is None:
+        return False
+    revisions = [record(con, row["id"])]
+    if all(revisions[0].get(k) == v for k, v in source.items()):
+        return False
+    if table(con, "chapter_revisions"):
+        revisions += _snapshots(
+            con.execute(
+                "SELECT revision,snapshot_json FROM chapter_revisions WHERE record_uid=?",
+                (source["record_uid"],),
+            )
+        )
+    if table(con, "dmk_sync_origins"):
+        for saved in con.execute(
+            "SELECT document FROM dmk_sync_origins WHERE logical_key=?",
+            (doc["logical_key"],),
+        ).fetchall():
+            revisions += _snapshots(_history_rows(con, json.loads(saved["document"])))
+    return any(
+        all(old.get(k) == source.get(k) for k in ("revision", *REVISED))
+        for old in revisions
+    )
+
+
+def _snapshots(rows):
+    return [
+        dict(json.loads(row["snapshot_json"]), revision=row["revision"]) for row in rows
+    ]
+
+
 def _continues(con, doc, previous):
     current, old = doc["record"], previous["record"]
     if (
@@ -582,20 +637,8 @@ def _continues(con, doc, previous):
         or current.get("revision", 0) <= old.get("revision", 0)
     ):
         return False
-    fields = (
-        "raw",
-        "spr",
-        "title",
-        "tags_json",
-        "importance",
-        "engram_type",
-        "event_ts",
-        "actor",
-        "location_json",
-        "source_metadata_json",
-    )
     return any(
-        all(json.loads(v["snapshot_json"]).get(k) == old.get(k) for k in fields)
+        all(json.loads(v["snapshot_json"]).get(k) == old.get(k) for k in REVISED)
         for v in _history_rows(con, doc)
     )
 
@@ -619,7 +662,7 @@ def _import(memory, con, entry, owner, legacy=None):
         or memory.normalize_text(source["spr"]) != source["spr"]
     )
     text_options = {"preserve_text": True} if preserve_text else {}
-    legacy_target = None
+    legacy_target = restored = None
     for alias in doc["legacy_sources"]:
         original = _content(con, alias["record_ref"])
         if {k: v for k, v in original.items() if k not in VOLATILE} == source and alias[
@@ -647,23 +690,31 @@ def _import(memory, con, entry, owner, legacy=None):
         )
         if own:
             actual = record(con, own["id"])
-            if protected(con, own["id"]) or any(
-                actual.get(k) != v for k, v in source.items()
+            changed = any(actual.get(k) != v for k, v in source.items())
+            if protected(con, own["id"]) or (
+                changed and (not source.get("record_uid") or already_lived(con, doc))
             ):
                 raise ValueError(
                     "original native record changed; retain its local correction"
                 )
-            con.execute(
-                "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
-                (origin, doc["logical_key"], wire(doc).decode()),
-            )
-            con.execute(
-                "INSERT INTO dmk_sync_bindings VALUES(?,?,?,1)",
-                (origin, actual["record_uid"], digest(actual)),
-            )
-            return own["id"], False
-    title = "Sync " + origin[:16] + " " + str(source["title"] or source["book_title"])
-    if con.execute(
+            if not changed:
+                con.execute(
+                    "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
+                    (origin, doc["logical_key"], wire(doc).decode()),
+                )
+                con.execute(
+                    "INSERT INTO dmk_sync_bindings VALUES(?,?,?,1)",
+                    (origin, actual["record_uid"], digest(actual)),
+                )
+                return own["id"], False
+            # This pool was restored, or its own version went another way since: one that follows from what is here
+            # goes on in the same record, and any other stays beside it.
+            if _continues(con, doc, dict(doc, record=actual)):
+                restored = own["id"]
+    title = str(source["title"] or source["book_title"])
+    if restored is None:
+        title = "Sync " + origin[:16] + " " + title
+    if restored is None and con.execute(
         "SELECT 1 FROM books b JOIN shelves s ON s.id=b.shelf_id WHERE s.name=? AND b.slug=?",
         (source["shelf_name"], memory.slugify(title)),
     ).fetchone():
@@ -690,8 +741,14 @@ def _import(memory, con, entry, owner, legacy=None):
         raise ValueError("ambiguous receiving correction; preserve variants")
     if legacy_target is not None and protected(con, legacy_target):
         raise ValueError("signed receiving row is not native memory")
-    if continuing or legacy_target is not None:
-        target = continuing[0] if continuing else legacy_target
+    if restored is not None or continuing or legacy_target is not None:
+        target = (
+            restored
+            if restored is not None
+            else continuing[0]
+            if continuing
+            else legacy_target
+        )
         before = record(con, target)
         memory.update_chapter(
             target,
@@ -699,7 +756,9 @@ def _import(memory, con, entry, owner, legacy=None):
             title=title,
             tags=json.loads(source["tags_json"]),
             importance=source["importance"],
-            source_path=PREFIX + origin,
+            source_path=source["book_source_path"]
+            if restored is not None
+            else PREFIX + origin,
             source_kind=source["book_source_kind"],
             engram_type=source.get("engram_type"),
             event_ts=source.get("event_ts"),
@@ -1091,7 +1150,8 @@ def inventory(database_path, owner):
 def serve(database_path, owner, request, *, legacy=None):
     """One page for another body of this being: `export`, with what that body already has given by the body itself.
 
-    A page that does not fit in a packet is asked for again with half the records.
+    A page that does not fit in a packet is asked for again with half the records. One record that does not fit alone is
+    named as omitted, and the pages go on after it: it is offered again to the next one who asks from the start.
     """
     if not isinstance(request, dict) or set(request) != {"after", "known", "known_content"}:
         raise ValueError("a page request has after, known and known_content")
@@ -1101,8 +1161,27 @@ def serve(database_path, owner, request, *, legacy=None):
             return export(database_path, owner, limit=limit, legacy=legacy, **request)
         except PacketTooLarge:
             if limit == 1:
-                raise
+                return _without_one(database_path, owner, request["after"])
             limit //= 2
+
+
+def _without_one(database_path, owner, after):
+    path = database(database_path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as con:
+        ids = con.execute(
+            "SELECT id FROM chapters WHERE id>? ORDER BY id LIMIT 2", (after,)
+        ).fetchall()
+    return dict(
+        schema=SCHEMA,
+        being_ref=owner["being_ref"],
+        exporter=owner,
+        content=[],
+        records=[],
+        links=[],
+        omissions=[dict(chapter_id=ids[0][0], reason=TOO_LARGE)],
+        cursor=ids[0][0],
+        more=len(ids) > 1,
+    )
 
 
 def write_private(path, value):

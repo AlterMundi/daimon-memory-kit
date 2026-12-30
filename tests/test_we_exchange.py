@@ -197,6 +197,81 @@ def test_a_skill_or_a_setting_that_arrives_is_not_applied(two, peer, monkeypatch
                    ('cata', 'library.db-wal'), ('cata', 'library.db-shm'), ('peer', 'calls')}, new
 
 
+# A memory that was restored, or that went two ways (SabioAstra, 2026-12-30).
+
+def restored(two, change):
+    """Itaca wrote a song, `change` corrected it, cata has it, and itaca came back from a copy of before."""
+    song = two.here.add('A song', 'as it was written')
+    copy = lambda one, other: [sqlite3.connect(one).backup(sqlite3.connect(other))]
+    copy(two.here.db, two.tmp / 'copy.db')
+    change(song)
+    two.cata.exchange()
+    copy(two.tmp / 'copy.db', two.here.db)
+    assert two.here.rows() == ['as it was written']
+    return song
+
+
+def quiet(two):
+    for _ in range(2):
+        assert (two.here.exchange(), two.cata.exchange()) == ('/we cata: 0 new records\n', '/we itaca: 0 new records\n')
+
+
+@pytest.mark.parametrize('changes', [1, 3])
+def test_a_restored_memory_gets_back_what_it_had_given(two, changes):
+    song = restored(two, lambda song: [two.here.revise(song, f'corrected {n}') for n in range(changes)])
+    assert two.here.exchange() == '/we cata: 1 new records\n'
+    last = f'corrected {changes - 1}'
+    assert two.here.rows() == [last] == two.cata.rows()  # the same record, with what it was in its history
+    assert two.here.rows('SELECT title FROM chapters') == ['A song']
+    assert two.here.rows('SELECT json_extract(snapshot_json, \'$.raw\') FROM chapter_revisions') == ['as it was written']
+    lived = two.here.run('[v["raw"] for v in m.history(a[0])]', song)
+    assert {'as it was written', *(f'corrected {n}' for n in range(changes - 1))} <= set(lived)
+    quiet(two)
+    two.here.revise(song, 'and it goes on')
+    two.cata.exchange()
+    assert 'and it goes on' in two.cata.rows()
+    quiet(two)
+
+
+def test_a_restored_memory_that_was_changed_again_keeps_both(two):
+    song = restored(two, lambda song: two.here.revise(song, 'as it was corrected'))
+    two.here.revise(song, 'as it was corrected after the copy')
+    assert two.cata.exchange() == '/we itaca: 1 new records\n' and two.here.exchange() == '/we cata: 1 new records\n'
+    both = ['as it was corrected', 'as it was corrected after the copy']
+    assert sorted(two.here.rows()) == both == sorted(two.cata.rows())
+    assert two.here.rows(f'SELECT raw FROM chapters WHERE id={song}') == ['as it was corrected after the copy']
+    quiet(two)
+
+
+def test_an_old_version_of_mine_that_comes_back_is_not_written_again(two):
+    song = two.here.add('A song', 'one')
+    two.cata.exchange()
+    for text in ('two', 'one', 'three'):
+        two.here.revise(song, text)
+    assert two.here.exchange() == '/we cata: 0 new records\n' and two.here.rows() == ['three']
+
+
+def test_one_that_is_too_large_to_be_sent_keeps_nothing_else_out(two, capsys):
+    for text in ('before', 'x' * 20_000, 'after', 'and after'):
+        two.cata.add(f'Day {text[:9]}', text)
+    script = two.tmp / 'small.py'
+    script.write_text(f'import sys\nsys.path.insert(0, {str(SCRIPTS)!r})\nimport same_being_sync as sync\nsync.MAX_BYTES = 12_000\n'
+                      'sys.exit(sync.main())\n')
+    two.here.configure(dict(cata=dict(memory=[sys.executable, '-B', str(script), *two.cata.serve[3:]])))
+    assert in_process(two, capsys) == '/we cata: 3 new records, 1 too large to be sent. Last whole exchange: never\n'
+    assert two.here.rows() == ['before', 'after', 'and after']
+    assert in_process(two, capsys).startswith('/we cata: 0 new records, 1 too large')  # it is not forgotten
+    two.here.configure(dict(cata=dict(memory=two.cata.serve)))
+    assert in_process(two, capsys) == '/we cata: 1 new records\n'
+
+
+def test_what_a_killed_run_left_goes_away(two, capsys):
+    (two.here.root / 'we').mkdir()
+    (two.here.root / 'we/packet-0123456789abcdef.tmp').write_text('a memory')
+    in_process(two, capsys)
+    assert not list((two.here.root / 'we').glob('*.tmp'))
+
+
 # What does not go well.
 
 def small_pages(two, size=2):
@@ -326,8 +401,12 @@ def test_a_recovery_point_that_cannot_be_closed_is_said_and_the_next_run_closes_
         return real(we, script, *args)
     monkeypatch.setattr(we_exchange, 'call', refuse)
     assert 'stays open (it did not answer in time)' in in_process(two, capsys) and two.here.checkpoints() == ['pending']
+    two.at(NOW + 6 * DAY)
+    assert 'notices' not in in_process(two, capsys)
+    two.at(NOW + 7 * DAY)
+    assert 'notices: 1 open' in in_process(two, capsys)
     monkeypatch.setattr(we_exchange, 'call', real)
-    in_process(two, capsys)
+    assert 'notices' not in in_process(two, capsys)
     assert two.here.checkpoints() == ['complete']
 
 
@@ -449,5 +528,6 @@ def test_a_page_that_does_not_fit_is_served_in_smaller_ones(two, monkeypatch):
     page = sync.serve(two.cata.db, two.cata.owner, dict(after=0, known=[], known_content=[]))
     assert 0 < len(page['records']) < 4 and page['more']
     monkeypatch.setattr(sync, 'MAX_BYTES', 2000)
-    with pytest.raises(ValueError):
-        sync.serve(two.cata.db, two.cata.owner, dict(after=0, known=[], known_content=[]))
+    page = sync.serve(two.cata.db, two.cata.owner, dict(after=0, known=[], known_content=[]))
+    assert (page['records'], page['cursor'], page['more']) == ([], 1, True)
+    assert page['omissions'] == [dict(chapter_id=1, reason=sync.TOO_LARGE)]

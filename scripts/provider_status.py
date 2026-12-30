@@ -106,7 +106,8 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
                     'damaged': ('consolidation', 'response_incomplete'),
                     'unread': ('selection', 'service_unavailable'),
                     'no_sleep': ('selection', 'service_unavailable'),
-                    'no_exchange': ('selection', 'service_unavailable')}
+                    'no_exchange': ('selection', 'service_unavailable'),
+                    'open_checkpoint': ('selection', 'service_unavailable')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -159,8 +160,12 @@ def harvest_notice(harvest):
         return (f'Since {since} this body has had no whole exchange with {harvest["source"]}, another body of the same being: '
                 'what one lives does not reach the other.',
                 'journalctl --user -u dmk-we-exchange.service says why the last tries failed. That body may be off, unreachable '
-                'or without its credential, or same_being_sync refuses one of its records. Nothing is lost: it closes with the '
+                'or without its credential, or one of its records is refused or too large. Nothing is lost: it closes with the '
                 'next whole exchange.')
+    if state == 'open_checkpoint':
+        return (f'The recovery point of what other bodies of this being gave is open since {since}: it could not be closed.',
+                'What arrived is written; what fails is the backup of this memory. journalctl --user -u dmk-we-exchange.service '
+                f'says how it ended (operation we-{request}). It closes with the next run that can close it.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):

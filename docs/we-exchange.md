@@ -19,13 +19,19 @@ being lived is the being's own, so nobody is asked. An empty memory receives eve
 special case.
 
 **Nothing is overwritten.** What both bodies changed stays in its two versions in both, and keeps nothing else waiting.
-What only one of them changed goes on as the same record, with its history.
+A record that is changed where it was lived goes on as the same one everywhere, with its history. One that is changed in
+another body stays beside the first, as its version.
+
+**A memory that was restored gets back what it had given.** A version that follows from the one it has goes on in the same
+record. If the record was changed again after the restore, both versions stay. Only a version that this memory went through,
+by its own history, is left out.
 
 **What changes how a body acts is not applied.** Skills, instructions and settings go on being each body's own choice. The
 signed events stay as received and not adopted, as daimon-matrix keeps them.
 
 A run asks from what this memory has, so there is no list of what is left to do. One that was cut, or a record that
-`same_being_sync.py` refuses, is asked for again by the next one. A refused record keeps no other out.
+`same_being_sync.py` refuses, is asked for again by the next one. A refused record keeps no other out, and neither does one
+that is too large for a packet (16 MiB with its history); the exchange is not whole while there is one.
 
 ## When
 
@@ -42,6 +48,9 @@ A try that fails is only in the journal of the unit: that another body does not 
 
 There is one notice for each body, by age: **seven days** (`TOLD_AFTER`, one number of the kit) without a whole exchange
 with it, with the date of the last one. A record that is refused counts as not whole. It closes with the next whole exchange.
+
+There is another one, with the same age, if the recovery point of these writes cannot be closed: what arrived is written, and
+what fails is the backup of this memory.
 
 Seven days because a closed laptop, a weekend or a short trip are normal, and nothing is lost by waiting. The bodies'
 credentials are given for 30 days, so a week leaves three to repair it.

@@ -16,7 +16,7 @@ events stay as received.
 There is no list of what is left to do. Each run asks from what this memory has, so one that was cut, or a record that was
 refused, is simply asked for again by the next one.
 
-One notice, by age: TOLD_AFTER without a whole exchange with a body. A try that fails is only in the output: that another
+Told by age: TOLD_AFTER without a whole exchange with a body, or with the recovery point of these writes still open. A try that fails is only in the output: that another
 body does not answer today is normal. Documented in docs/we-exchange.md.
 """
 import argparse
@@ -92,7 +92,7 @@ def state_file(we):
 
 def load_state(we):
     """bodies: since when each is configured, and when it was last tried and last brought whole. checkpoint: the recovery
-    point that was open when a run was cut."""
+    point that is still open, and since when."""
     return dict(dict(bodies={}, checkpoint=None), **read_json(state_file(we), {}))
 
 
@@ -170,13 +170,8 @@ def pull_events(lane):
 # --- the memory
 
 def older_version_of_mine(con, document, me):
-    """Whether it is a record of this very memory as it was before this memory changed it: it is in its history already."""
-    source = document['record']
-    if document['source_binding']['pool_lineage'] != me['pool_lineage'] or not source.get('record_uid'):
-        return False
-    row = con.execute('SELECT id FROM chapters WHERE record_uid=?', (source['record_uid'],)).fetchone()
-    here = sync.record(con, row['id']) if row else None
-    return here is not None and any(here.get(key) != value for key, value in source.items())
+    """Whether it is a record of this very memory as it was before: it is in its history already."""
+    return document['source_binding']['pool_lineage'] == me['pool_lineage'] and sync.already_lived(con, document)
 
 
 def pull_memory(we, state, command, found):
@@ -193,13 +188,15 @@ def pull_memory(we, state, command, found):
             records = [entry for entry in packet['records'] if not older_version_of_mine(con, entry['document'], me)]
             links = [edge for edge in packet['links'] if not sync.table(con, 'dmk_sync_edges') or not con.execute(
                 'SELECT 1 FROM dmk_sync_edges WHERE edge_hash=?', (sync.digest(edge),)).fetchone()]
+        found['too_large'] += sum(omitted.get('reason') == sync.TOO_LARGE for omitted in packet['omissions'])
         if records or links:
             if not state['checkpoint']:  # kept before the first write: a run that was cut goes on with the same one
-                state['checkpoint'] = 'we-' + str(uuid.uuid4())
+                state['checkpoint'] = dict(operation='we-' + str(uuid.uuid4()), at=now().isoformat())
                 write_json(state_file(we), state)
-            call(we, 'backupctl.py', 'begin', '--profile', we['backup_config'], '--operation', state['checkpoint'],
-                 '--reason', 'Before selected same-being integration ' + state['checkpoint'])
-            apply(we, dict(packet, links=links, omissions=[]), records, state['checkpoint'], found)
+            checkpoint = state['checkpoint']['operation']
+            call(we, 'backupctl.py', 'begin', '--profile', we['backup_config'], '--operation', checkpoint,
+                 '--reason', 'Before selected same-being integration ' + checkpoint)
+            apply(we, dict(packet, links=links, omissions=[]), records, checkpoint, found)
         if not packet['more']:
             return
         if packet['cursor'] <= after:
@@ -243,6 +240,8 @@ def exchange(we, names):
     """Bring everything of the bodies in `names`. Returns (what to say of each, the ones that were not whole)."""
     lines, not_whole = [], []
     with alone(we):
+        for rest in Path(we['state_dir']).glob('packet-*.tmp'):  # of a run that was killed: it is asked for again
+            rest.unlink()
         state = load_state(we)
         for name in names:
             body, whole, brought = we['bodies'][name], True, []
@@ -257,14 +256,15 @@ def exchange(we, names):
                     f", {len(failed)} of {len(body['events'])} not brought whole ({'; '.join(sorted(set(failed)))})" if failed else ''))
                 whole = not failed
             if 'memory' in body:
-                found, cut = dict(written=0, refused=0), ''
+                found, cut = dict(written=0, refused=0, too_large=0), ''
                 try:
                     pull_memory(we, state, body['memory'], found)
                 except Exception as error:  # noqa: BLE001
                     cut = f', not brought whole ({said(error)})'
                 brought.append(f"{found['written']} new records" + (
-                    f", {found['refused']} refused by same_being_sync" if found['refused'] else '') + cut)
-                whole = whole and not cut and not found['refused']
+                    f", {found['refused']} refused by same_being_sync" if found['refused'] else '') + (
+                    f", {found['too_large']} too large to be sent" if found['too_large'] else '') + cut)
+                whole = whole and not cut and not found['refused'] and not found['too_large']
             at = now().isoformat()
             record = state['bodies'].setdefault(name, dict(since=at))
             record.update(tried_at=at, **(dict(good_at=at) if whole else {}))
@@ -275,8 +275,8 @@ def exchange(we, names):
                 '' if whole else f". Last whole exchange: {record.get('good_at', 'never')[:16]}"))
         if state['checkpoint']:
             try:
-                call(we, 'backupctl.py', 'complete', '--profile', we['backup_config'], '--operation', state['checkpoint'],
-                     '--reason', 'The exchange with the other bodies was written')
+                call(we, 'backupctl.py', 'complete', '--profile', we['backup_config'], '--operation',
+                     state['checkpoint']['operation'], '--reason', 'The exchange with the other bodies was written')
                 write_json(state_file(we), dict(state, checkpoint=None))
             except (OSError, ValueError) as error:  # what was written is written; the next run closes it
                 lines.append(f'the recovery point of this run stays open ({said(error)})')
@@ -284,7 +284,8 @@ def exchange(we, names):
 
 
 def tell(we):
-    """Make the alerts say exactly which bodies have had no whole exchange for TOLD_AFTER."""
+    """Make the alerts say exactly which bodies have had no whole exchange for TOLD_AFTER, and a recovery point that has been
+    open for as long."""
     state, notices = load_state(we), []
     for name in we['bodies']:
         record = state['bodies'].get(name) or {}
@@ -293,6 +294,9 @@ def tell(we):
             notices.append(dict(state='no_exchange', count=0, source=name, request=str(uuid.uuid5(
                 uuid.NAMESPACE_URL, f"we-exchange:{we['state_dir']}:{name}")),
                 since=iso_time(since).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
+    if state['checkpoint'] and now() - iso_time(state['checkpoint']['at']) >= TOLD_AFTER:
+        notices.append(dict(state='open_checkpoint', count=0, request=state['checkpoint']['operation'].removeprefix('we-'),
+                            since=iso_time(state['checkpoint']['at']).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
     if not we.get('alerts_worker_profile'):
         return f'{len(notices)} open, told nowhere: the configuration names no alerts_worker_profile' if notices else ''
     from provider_status import tell_worker

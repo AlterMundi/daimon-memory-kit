@@ -31,6 +31,10 @@ access counters and queries do not require stopping consumers or replaying work.
 An untouched mirror accepts an explicitly linked source correction through the
 native revision API; local edits remain variants rather than being overwritten.
 
+A record that comes back to the pool where it was lived is recognized by history, not by its UID alone. The current
+version is bound, and one the pool already went through is refused. After a restore, a version that follows from the
+present one continues the same record; any other is kept beside it.
+
 Historical text is preserved exactly in both the receiving record and its
 attributed original. The native `add_text` and `update_chapter` APIs offer explicit
 `preserve_text=True` for this purpose, including empty explicit summaries,
