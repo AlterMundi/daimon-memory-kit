@@ -404,11 +404,15 @@ def gather(cfg, profile, wanted=()):
     # The Topics that the harvest asks answer for themselves, also for what they lived in the core before that.
     named = {spec['conversation']: (spec, harvest.entry_title(spec), name) for _, spec, name in harvest.named_entries(profile)}
     cursors, unknown, not_yet, read = harvest.load_cursors(harvest.state_paths(profile)[1]), [], [], {}
-    (sessions, _, notes), able = harvest.read_sessions(profile), harvest.eligibility(profile)
+    (sessions, _, notes), able, asleep = harvest.read_sessions(profile), harvest.eligibility(profile), sueno_watch.moved_asleep(cfg)
     for key, (spec, title, name) in named.items():
         if key in conversations:
             conversations[key]['title'] = title
         if key in chosen['leave_out'] and key not in wanted:
+            continue
+        if able[name] == harvest.ASLEEP:  # what its core has from before it moved, if anything
+            add(key, spec, title, asleep[key])
+            read[key] = dict(entry=str(harvest.entry_file(spec)))
             continue
         held = able[name] or next((note.partition(': ')[2] for note in notes if note.startswith(f'{name}: unreadable')), None)
         if held:  # what it lived in the core before its first question cannot be read now
@@ -421,8 +425,8 @@ def gather(cfg, profile, wanted=()):
         if None in asked:
             unknown.append(f'{title} ({key})')
             continue
-        before = min(asked, default=start)
-        if any(harvest.parse_time(at) < before for s in sessions if s['conversation'] == key for _, at in s['turns']):
+        before = max(filter(None, (min(asked, default=start), asleep.get(key))))
+        if key in asleep or any(harvest.parse_time(at) < before for s in sessions if s['conversation'] == key for _, at in s['turns']):
             add(key, spec, title, before)
             read[key] = dict(entry=str(harvest.entry_file(spec)))
     if unknown:
@@ -503,8 +507,8 @@ def export(cfg, profile, *, apply=False):
     """Make the parts of every conversation. Made again, it adds what no part has yet: what was written since, and
     what a Topic that was held then lived in the core. What it leaves out, and what it cannot read, it says anew. A
     part whose file is not whole any more gets it again when its messages give the very same text (`short`: when not).
-    What one that moved asleep lived in the old store is read by hand, also after it woke: its core began with nothing of
-    it. Only what it lived in the core is asked of its Topic."""
+    What one that moved asleep lived before that is read by hand, also after it woke, in whichever store it is. Only what it
+    lived in its core since is asked of its Topic."""
     chosen, now = settings(cfg), sueno_watch.now()
     if chosen is None:
         raise ValueError('sueno.json has no recovery block')
@@ -536,8 +540,9 @@ def export(cfg, profile, *, apply=False):
             state['unknown_writers'][key] = conversation['unknown']
         by_hand, by_topic = [], events
         if key in asleep:
-            by_hand, by_topic = ([e for e in events if e[5].startswith(permission.OLD) is old] for old in (True, False))
-        parts, had = cut(by_hand, label) + cut(by_topic, label), [p for p in state['parts'] if p['conversation'] == key]
+            by_hand, by_topic = ([e for e in events if (e[5].startswith(permission.OLD) or e[0] < asleep[key]) is old] for old in (True, False))
+        by_hand = cut(by_hand, label)
+        parts, had = by_hand + cut(by_topic, label), [p for p in state['parts'] if p['conversation'] == key]
         for part in not_whole[key]:  # a message that was cut between parts is in each of them by the same id: the code says which piece it is
             again_cut = [''.join(one['text']) for one in cut([e for e in conversation['events'] if e[5] in part['events']], label)]
             files.update({part['id']: text + THE_END.format(part['code']) for text in again_cut if code_of(text) == part['code']})
@@ -552,7 +557,7 @@ def export(cfg, profile, *, apply=False):
             state['parts'].append(dict(
                 part, id=pid, conversation=key, title=conversation['title'], person=person, n=n, of=len(had) + len(parts),
                 since=part['since'].isoformat(), through=part['through'].isoformat(), code=code,
-                reader='topic' if key in named and not (key in asleep and permission.is_old(part)) else 'hand', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
+                reader='topic' if key in named and n - first >= len(by_hand) else 'hand', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
     for key, lost in not_whole.items():
         gave = sum(p['id'] in files for p in lost)
         if gave < len(lost):
@@ -895,19 +900,22 @@ def waits_for(cfg, profile, part):
 
 
 def asleep_now(cfg, profile, state, answers):
-    """The conversations that moved to the new core asleep and that nothing came to since: no sleep asks them, and what they
-    lived is read by hand, as of any conversation of the old store. `waits_for`: why none of it is taken, or None."""
-    named = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}
+    """(the conversations that moved to the new core asleep and that no turn came to since, the ones of which nobody can tell):
+    no sleep asks them, and what they lived is read by hand, as of any conversation of the old store. `waits_for`: why none
+    of it is taken, or None. One whose core no file names is with the first: nobody enrolled it."""
+    woke = sueno_watch.who_woke(cfg, {spec['conversation']: str(harvest.entry_file(spec)) for _, spec, _ in harvest.named_entries(profile)})
     state = state or dict(parts=[], left_out=[])
-    left, out = {one['conversation']: one for one in state['left_out']}, []
+    left, out, unsure = {one['conversation']: one for one in state['left_out']}, [], []
     for key, at in sorted(sueno_watch.moved_asleep(cfg).items(), key=lambda one: one[1]):
-        if key in named:
+        if woke.get(key) is True:
             continue
+        unknown = woke.get(key) or None
         parts = [p for p in state['parts'] if p['conversation'] == key]
         why = permission.excluded(cfg, key) or (None if parts else left[key]['why'] if key in left else 'nothing of it was exported')
-        out.append(dict(conversation=key, name=short_name(key), title=next((one['title'] for one in [*parts, *filter(None, [left.get(key)])]), None),
-                        moved_at=at.isoformat(), parts=len(parts), read=sum(p['id'] in answers for p in parts), waits_for=why))
-    return out
+        (unsure if unknown else out).append(dict(conversation=key, name=short_name(key), title=next((one['title'] for one in [*parts, *filter(None, [left.get(key)])]), None),
+                        moved_at=at.isoformat(), parts=len(parts), read=sum(p['id'] in answers for p in parts), waits_for=why,
+                        **(dict(unknown=unknown) if unknown else {})))
+    return dict(asleep=out, asleep_unknown=unsure)
 
 
 # ---- by hand ------------------------------------------------------------
@@ -1012,18 +1020,18 @@ def main(argv=None):
         print('\n'.join(said_of_it))
         return 0 if saved else 1
     if state is None:
-        print(json.dumps(dict(state='nothing exported', asleep=asleep), ensure_ascii=False))
+        print(json.dumps(dict(state='nothing exported', **asleep), ensure_ascii=False))
         return 0
     rows = defaultdict(lambda: dict(parts=0, read=0, left_out=0, messages=0, answers=0, chars=0))
     for part in state['parts']:
         row = rows[part['conversation']]
-        row.update(title=part['title'], reader=part['reader'], parts=row['parts'] + 1, read=row['read'] + (part['id'] in answers),
+        row.update(title=part['title'], reader=' and '.join(sorted({*filter(None, row.get('reader', '').split(' and ')), part['reader']})), parts=row['parts'] + 1, read=row['read'] + (part['id'] in answers),
                    left_out=row['left_out'] + bool(part.get('why')),
                    **{k: row[k] + part[k] for k in ('messages', 'answers', 'chars')})
     written = bool(a.apply and made or a.what)
     print(json.dumps(dict(
         made=made, written=written, conversations=rows, left_out=[dict(one, name=short_name(one['conversation'])) for one in state['left_out']],
-        asleep=asleep,
+        **asleep,
         parts_left_out=[dict(part=name_of(p), title=p['title'], n=p['n'], why=p['why']) for p in state['parts'] if p.get('why')],
         parts_left=[] if a.action == 'export' and not a.apply else [
             dict(part=name_of(p), title=p['title'], n=p['n'], of=p['of'], reader=p['reader'], chars=p['chars'],

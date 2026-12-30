@@ -397,17 +397,32 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
 ### What moved asleep
 
 `asleep` in `sueno.json` (`{"<chat>:<thread>": epoch seconds}`) names the conversations that moved to the new core with
-nobody writing to them, and when. The mover writes a key once, and it stays: one is asleep while the harvest's profile
-does not name it, and it woke when the profile does.
+nobody writing to them, and when. The mover writes a key once, before it starts the new entry, and it stays.
 
-No sleep asks one that is asleep, and the report of a night does not count it with the Topics that have no path. Being
-asleep excuses a silence, never a turn: one with a human turn since it moved, and that the profile does not name, is listed
-as one with no path, because its enrolment failed. What it
-lived in the old store is read by hand in parts, as of any other conversation of an authorized chat (being asleep does not
-exclude it; `not_harvested` does). `export` and `status` list them in `asleep`: how many parts each one has, how many are
-read, and what it waits for. Once it wakes, a sleep asks it from its first turn in the core, never about what came before: that is
-still read by hand, also when it is exported only then, and never in one part with what it lived in the core. With an `asleep`
-of another form, `export`, `again` and `leave-out` write nothing, and a night goes on and says it in its report.
+One of them woke when its own core has a turn that began since that moment, whoever or whatever it came from (its person, a
+commission, a result, its goal) and however it ended. Nothing else wakes it: that the harvest's profile names it says
+nothing. It is read from `core.sqlite` each time and kept nowhere. A turn that was never committed (`preparing`,
+`withdrawn`) reached nobody and does not count.
+
+- Asleep: no sleep asks it, also when the profile names it, and a question that was planned before is not admitted. The
+  report says so, and does not count it with the Topics that have no path.
+- Awake: it is asked as any other, once the profile names it, and only about its turns since that moment. While the profile
+  does not name it, it is listed with those that have no path.
+- Its core cannot be read: it is not asked either, and it is listed by itself, neither asleep nor awake.
+- Its core is named neither by the profile nor by `watch.entries`: there is nowhere to look. It counts as asleep, unless
+  the Gateway shows that its person wrote since; then it has no path.
+
+What it lived before that moment is read by hand in parts, whether it woke or not, as of any other conversation of an
+authorized chat, and never in one part with what it lived since (being asleep does not exclude it; `not_harvested` does).
+`export` and `status` list the ones that sleep in `asleep`, and the ones of which nobody can tell in `asleep_unknown`: how
+many parts each one has, how many are read, and what it waits for.
+
+With an `asleep` of another form, `export`, `again` and `leave-out` write nothing, and a night goes on and says it in its
+report. Whom it may name is not asked: the one of a wrong date, or, when it is not an object, everyone.
+
+`sueno_watch.py rules` says how the installed release reads this, for who has to know before writing there:
+`"asleep": "woke-by-turn/v1"` is the above. Releases up to 3.27.0 do not know the command and end with 2. The commands of
+`session_harvest.py` read only the profile, not `sueno.json`: only a sleep asks.
 
 ### What is excluded, and the one permission
 

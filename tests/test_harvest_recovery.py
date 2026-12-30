@@ -1272,9 +1272,10 @@ def test_one_that_moved_asleep_is_named_apart_never_asked_and_read_by_hand(night
     s.old.topic(10, 'Of few words')
     s.old.message(10, 'one', NOW - 6 * DAY)
     moved = {f'100:{thread}': int((NOW - 2 * DAY).timestamp()) + thread for thread in (8, 9, 10, 11)}
-    s.configure(asleep=dict(moved, **{'100:1': int(NOW.timestamp()), '300:4': 5}), not_harvested={'100:9': 'its person said so'})
+    lived(s.tmp, 'coreclaude', 0.1)
+    s.configure(asleep=dict(moved, **{'100:1': int((NOW - DAY).timestamp()), '300:4': 5}), not_harvested={'100:9': 'its person said so'})
     before = lanes(s, capsys)
-    assert list(before) == ['300:4', '100:8', '100:9', '100:10', '100:11'], 'the profile names 100:1: it woke'
+    assert list(before) == ['300:4', '100:8', '100:9', '100:10', '100:11'], '100:1 had a turn since: it woke'
     s.export()
     now = lanes(s, capsys)
     assert (now['100:8']['title'], now['100:8']['parts'], now['100:8']['read'], now['100:8']['waits_for']) == ('Asleep 8', 1, 0, None)
@@ -1297,11 +1298,11 @@ def test_one_that_wakes_is_asked_from_its_first_turn_in_the_core_and_nothing_twi
     for source in harvest.inventory_sources(value):
         source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:2']
     whole, asleep_at = s.profile_path.read_text(), NOW - 3 * DAY
+    clear_turns(s.tmp, 'corecodex')
     s.profile_path.write_text(json.dumps(value))
     s.configure(asleep={'100:2': int(asleep_at.timestamp())})
     [part] = [p for p in s.export()['parts'] if p['conversation'] == '100:2']
     assert woke and part['reader'] == 'hand' and list(lanes(s, capsys)) == ['100:2']
-    clear_turns(s.tmp, 'corecodex')
     lived(s.tmp, 'corecodex', 1, 0.5)
     s.profile_path.write_text(whole)  # something came to it: enrolled, and nothing else
     assert lanes(s, capsys) == {} and [p for p in s.export()['parts'] if p['conversation'] == '100:2'] == [part]
@@ -1320,7 +1321,7 @@ def test_what_one_lived_before_it_moved_asleep_is_never_asked_of_its_topic(night
     put_docs(core_store(s.profile), ('original', dict(
         id='o-woke', conversation='100:2', author=dict(kind='human', id=str(HUMAN)), text='it woke', audience=dict(kind='everyone'),
         receipts=dict(reception=at), envelope=dict(raw=dict(message={'from': {'first_name': 'Nic'}})))),
-        ('turn', dict(id='t-e0000000050', session='100:2~1', conversation='100:2', originals=['o-woke'],
+        ('turn', dict(id='t-e0000000050', session='100:2~1', conversation='100:2', originals=['o-woke'], started_at=at,
                       state=dict(state='finished', result=dict(result='completed'), at=at))),
         ('delivery', seen(core_delivery('t-e0000000050', 'good morning', covers=['o-woke'], surface='telegram'))))
     s.budget(initial_lookback_days=3)
@@ -1362,4 +1363,82 @@ def test_an_asleep_of_another_form_is_said_and_stops_no_night(night, capsys, wro
     s.configure(asleep=wrong)
     assert recovery.main(['status', '--config', s.cfg]) == 2 and 'asleep is {' in capsys.readouterr().err
     s.night()
-    assert 'Coverage: ' in s.report() and 'asleep is {' in s.report() and s.pending()
+    assert 'Coverage: ' in s.report() and 'asleep is {' in s.report()
+    # Nobody whom it may name is asked; the others are.
+    assert bool(s.pending()) == isinstance(wrong, dict)
+
+
+FROM = dict(
+    person=dict(author=dict(kind='human', id=str(HUMAN))), commission=dict(author=dict(kind='conversation', id='100:9')),
+    result=dict(author=dict(kind='module', name='worker')), goal=None)
+
+
+def asleep_and_enrolled(s, moved, *turns, source='person', **last):
+    """100:2 is in the profile and moved asleep `moved` days ago; its core has only these turns, of so many days ago."""
+    clear_turns(s.tmp, 'corecodex')
+    for n, days in enumerate(turns, 70):
+        at, oid = int((NOW - days * DAY).timestamp() * 1000), f'o-{n}'
+        made = FROM[source] and dict(FROM[source], id=oid, conversation='100:2', text=f'word {n}', audience=dict(kind='everyone'),
+                                     receipts=dict(reception=at), envelope=dict(raw=dict(message={'from': {'first_name': 'Nic'}})))
+        put_docs(core_store(s.profile), *([('original', made)] if made else []), ('turn', dict(dict(
+            id=f't-e{n:010d}', session='100:2~1', conversation='100:2', originals=[oid] if made else [], started_at=at,
+            kind=dict(kind='originals') if made else dict(kind='continuation', goal_revision=1),
+            state=dict(state='finished', result=dict(result='completed'), at=at + 1000)), **last)))
+    s.configure(asleep={'100:2': int((NOW - moved * DAY).timestamp())})
+
+
+def asks(s):
+    return {r['destination']: r for _, r in s.pending().values()}
+
+
+@pytest.mark.parametrize('turns, last', [
+    ((), {}), ((5, 4), {}), ((1, 0.5), dict(state=dict(state='withdrawn'))), ((1, 0.5), dict(state=dict(state='preparing')))])
+def test_one_that_moved_asleep_is_not_asked_because_the_profile_names_it(night, capsys, turns, last):
+    s = night
+    s.budget(max_sessions_per_night=3)
+    s.configure(max_requests_per_sleep=3)
+    asleep_and_enrolled(s, 3, *turns, **last)
+    s.night()
+    assert '100:2' not in asks(s) and asks(s) and harvest.ASLEEP in s.report()
+    assert list(lanes(s, capsys)) == ['100:2']
+    profile = harvest_sueno.load(s.cfg)[1]
+    assert harvest.ineligibility(profile, 'core:corecodex:100:2~1', '100:2') == harvest.ASLEEP, 'nor admitted by what was planned before'
+
+
+@pytest.mark.parametrize('source', FROM)
+def test_any_turn_since_it_moved_wakes_it_and_it_is_asked_only_from_there(night, capsys, source):
+    s = night
+    s.budget(max_sessions_per_night=3)
+    s.configure(max_requests_per_sleep=3)
+    asleep_and_enrolled(s, 3, 5, 4, 1, 0.5, source=source)
+    s.night()
+    asked = asks(s)['100:2']
+    assert harvest.parse_time(asked['since']) >= NOW - 3 * DAY and asked['through_turn'] == 73 and lanes(s, capsys) == {}
+    [session] = [one for one in harvest.read_sessions(harvest_sueno.load(s.cfg)[1])[0] if one['conversation'] == '100:2']
+    assert [n for n, _ in session['turns']] == [72, 73]
+
+
+@pytest.mark.parametrize('woke', [False, True])
+def test_what_its_core_has_from_before_it_moved_asleep_is_read_by_hand(night, woke):
+    s = night
+    asleep_and_enrolled(s, 3, 6, 5, 4, *([1, 0.5] if woke else []))
+    [part] = [p for p in s.export()['parts'] if p['conversation'] == '100:2']
+    assert part['reader'] == 'hand' and part['events'] == ['o-70', 'o-71', 'o-72']
+    assert part['id'] in {p['id'] for p in recovery.by_hand(sueno_watch.load(s.cfg), s.profile, s.state())}
+
+
+@pytest.mark.parametrize('broken', ['sidecar', 'no moment', 'gone'])
+def test_one_whose_core_cannot_be_read_is_not_asked_and_is_neither_asleep_nor_awake(night, capsys, broken):
+    s = night
+    asleep_and_enrolled(s, 3, 1, 0.5, **(dict(started_at=None) if broken == 'no moment' else {}))
+    store, cfg = core_store(s.profile), sueno_watch.load(s.cfg)
+    if broken == 'sidecar':
+        Path(f'{store}-wal').write_bytes(b'')
+    elif broken == 'gone':
+        store.unlink()
+    profile = harvest_sueno.load(s.cfg)[1]
+    held = harvest.eligibility(profile)
+    assert held['corecodex'] not in (None, harvest.ASLEEP) and held['coreclaude'] is None
+    said = recovery.asleep_now(dict(cfg, asleep=json.loads(Path(s.cfg).read_text())['asleep']), profile, None, {})
+    assert said['asleep'] == [] and [(one['conversation'], bool(one['unknown'])) for one in said['asleep_unknown']] == [('100:2', True)]
+    assert '100:2' not in {r['destination'] for r in harvest.plan(profile, now=NOW)['requests']}

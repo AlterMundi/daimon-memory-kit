@@ -73,6 +73,7 @@ def load(path):
     top = session_harvest.MAX_QUESTIONS_PER_SLEEP
     if profile['mode'] != 'live':
         raise ValueError('the harvest profile must be live')
+    profile['asleep'] = cfg.get('asleep', {})  # as it is: whom it cannot be read of is not asked
     for name, value in (('the profile budget max_sessions_per_night', profile['budget'].get('max_sessions_per_night')),
                         ('max_requests_per_sleep', cfg.setdefault('max_requests_per_sleep', 1))):
         if type(value) is not int or not 1 <= value <= top:
@@ -436,9 +437,11 @@ def coverage(cfg, profile, harvest):
         asleep = sueno_watch.moved_asleep(cfg)
     except ValueError as error:  # it stops no night, and hides nothing: they are listed with those that have no path
         return coverage(dict(cfg, asleep={}), profile, harvest) + f' ({error})'
+    entries = {spec['conversation']: str(harvest.entry_file(spec)) for _, spec, _ in harvest.named_entries(profile)}
     return sueno_watch.topic_coverage(watch_cfg(cfg), {
         spec['conversation']: name for _, spec, name in harvest.named_entries(profile)
-        if spec.get('conversation')}, harvest.accepted_dates(profile), asleep=asleep)
+        if spec.get('conversation')}, harvest.accepted_dates(profile), asleep=asleep,
+        woke=sueno_watch.who_woke(cfg, entries))
 
 
 def night(cfg, profile, harvest):
