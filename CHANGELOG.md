@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+- The bodies of one being keep up to date by themselves (`we` in `sueno.json`, `we_exchange.py`, [docs](docs/we-exchange.md)).
+  When its sleep ends, each body brings what is new from the others: the signed events with daimon-matrix's `sync peer-pull`,
+  then the memory with `same_being_sync.py`, until there is no more. What arrives waits until a conversation of the being
+  says, in a later sleep, what it takes and what it leaves. Nothing is overwritten. Without the block nothing changes.
+- The silence watcher tells when a body has not been up to date with another for seven days. One try that fails is only in
+  the night report.
+- `same_being_sync.py serve` answers one page of a memory over a pipe, read-only.
+
 ## [3.29.0] — 2026-12-30
 
 - The silence watcher tells, through the alerts, when a person wrote and no sleep has ended after it for three days, or before

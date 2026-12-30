@@ -37,7 +37,8 @@ same being may also use an explicitly configured being-level durable-memory pool
 while keeping native sessions and body-specific configuration separate. Such
 membership and access come from the runtime's authorized binding, not matching
 agent names, workspace paths, models or copied SOUL files. This kit's bootstrap
-does not establish those bindings or synchronize offline SQLite copies. See the
+does not establish those bindings or synchronize offline SQLite copies. Bodies of one being with a memory each keep up to
+date through their sleeps ([we-exchange.md](we-exchange.md)). See the
 [general-memory review](general-memory-review.md).
 
 ## Bootstrapping a new agent

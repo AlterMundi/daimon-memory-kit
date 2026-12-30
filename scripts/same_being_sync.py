@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import sys
 
 SCHEMA = "dmk.same-being-native/v1"
 MAX_BYTES = 16 * 1024 * 1024
@@ -268,6 +269,10 @@ def _document(con, chapter_id, owner, contents, legacy=None):
     )
 
 
+class PacketTooLarge(ValueError):
+    """The selected page does not fit in one packet; a smaller one may."""
+
+
 def export(
     database_path, owner, *, after=0, limit=64, known=(), known_content=(), legacy=None
 ):
@@ -354,7 +359,7 @@ def export(
         more=len(candidates) > limit,
     )
     if len(wire(packet)) > MAX_BYTES:
-        raise ValueError(
+        raise PacketTooLarge(
             "native packet exceeds budget; select a smaller page, preserve originals"
         )
     return packet
@@ -1083,6 +1088,23 @@ def inventory(database_path, owner):
     return result
 
 
+def serve(database_path, owner, request, *, legacy=None):
+    """One page for another body of this being: `export`, with what that body already has given by the body itself.
+
+    A page that does not fit in a packet is asked for again with half the records.
+    """
+    if not isinstance(request, dict) or set(request) != {"after", "known", "known_content"}:
+        raise ValueError("a page request has after, known and known_content")
+    limit = MAX_RECORDS
+    while True:
+        try:
+            return export(database_path, owner, limit=limit, legacy=legacy, **request)
+        except PacketTooLarge:
+            if limit == 1:
+                raise
+            limit //= 2
+
+
 def write_private(path, value):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as stream:
@@ -1108,6 +1130,9 @@ def main():
     catalog.add_argument("--database", type=Path, required=True)
     catalog.add_argument("--binding", type=Path, required=True)
     catalog.add_argument("--output", type=Path, required=True)
+    serving = commands.add_parser("serve")
+    serving.add_argument("--database", type=Path, required=True)
+    serving.add_argument("--binding", type=Path, required=True)
     for name in ("apply", "status"):
         command = commands.add_parser(name)
         command.add_argument("--binding", type=Path, required=True)
@@ -1117,7 +1142,7 @@ def main():
         if name == "apply":
             command.add_argument("--backup-config", type=Path, required=True)
             command.add_argument("--checkpoint-operation", required=True)
-    for command in (exporting, commands.choices["apply"]):
+    for command in (exporting, serving, commands.choices["apply"]):
         command.add_argument("--legacy-provenance", type=Path)
         command.add_argument("--legacy-provenance-sha256")
         command.add_argument("--legacy-receiving-lineage")
@@ -1151,6 +1176,13 @@ def main():
             args, "legacy_receiving_lineage", None
         ):
             raise ValueError("legacy provenance selection needs its local file")
+        if args.command == "serve":
+            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise ValueError("bounded page request required")
+            packet = serve(args.database, owner, json.loads(raw), legacy=legacy)
+            sys.stdout.buffer.write(wire(packet) + b"\n")
+            return 0
         if args.command == "export":
             known = json.loads(args.known.read_text()) if args.known else []
             packet = export(

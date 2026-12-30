@@ -1,9 +1,10 @@
 # Selected same-being native-memory exchange
 
-Development component of Matrix#376. The complete integration and real Legion
-acceptance are unfinished. Do not select this branch as a production replacement
-as an implicit production update. The native-memory component is implemented;
-the cross-component integration and actual receiving adoption remain pending.
+What exports, recognizes and writes the memories that the bodies of one being exchange. It is a component: by itself it
+starts nothing. In regular use the [sleep](we-exchange.md) calls it: each body brings what is new from the others when its
+sleep ends, and takes it in when it has decided. That exchange wakes nobody. It can also be run by hand for a chosen
+selection, or through the Cluster same-being operator ([Matrix#376](https://github.com/AlterMundi/daimon-matrix/issues/376)),
+which adds a signed proposal and its receipt.
 
 `scripts/same_being_sync.py` uses the current initialized native API rather than
 requiring an old Git checkout, a whole-database restore or stopped harnesses.
@@ -65,7 +66,7 @@ integration (`--backup-config`, `--checkpoint-operation`), not a full new snapsh
 per record or page. The parent completes it only after all selected effects,
 preserved history and retrieval are verified. A status/read does not dispatch
 recovery or complete the checkpoint. No models, providers, hooks, inbox attention,
-service controls or automatic retries are installed.
+service controls or automatic retries are installed by this script: when it runs is decided by whoever calls it.
 
 ## Existing unsigned native-sync imports
 
@@ -95,21 +96,16 @@ remains a distinct variant, with the original retained through native `history`.
 Ambiguous aliases never pick a winner by time. Missing provenance refuses a
 generated-row export rather than inventing exporting-body authorship.
 
-The command set is `export`, `inventory`, `apply` and read-only `status`. A parent
+The command set is `export`, `serve`, `inventory`, `apply` and read-only `status`. `serve` is `export` for another body
+that asks over a pipe: it reads `{"after", "known", "known_content"}` from its input and writes one packet to its output,
+smaller when the page does not fit. It is read-only. A parent
 operation supplies the receiving binding and stable page operation IDs. It may
 pass the receiver inventory's `origins` and `content` arrays as `--known` and
 `--known-content` JSON files on later exports. Packet and inventory files are
 private, exclusively created outputs. CLI stdout contains summaries/receipts,
 not raw memory. No command completes the parent's checkpoint implicitly.
 
-## Remaining integration
-
-- Use the maintained Cluster same-being integration operator to connect exact
-  references, local decisions and effect receipts with the selective Skills
-  installer. Native event sync alone does not apply this content.
-- Qualify the exact receiving package, real source/Legion incorporation and
-  compatible rollback. Published source and a prepared binding do not prove
-  receiving adoption or actual harness consumption.
+## Bounds
 
 Packets are bounded at sixteen MiB and at most128records per page. An oversized
 selection is an explicit unresolved input, never an excuse to omit source

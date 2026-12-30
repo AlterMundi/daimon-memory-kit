@@ -105,7 +105,8 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
                     'edge': ('selection', 'dispatch_unresolved'),
                     'damaged': ('consolidation', 'response_incomplete'),
                     'unread': ('selection', 'service_unavailable'),
-                    'no_sleep': ('selection', 'service_unavailable')}
+                    'no_sleep': ('selection', 'service_unavailable'),
+                    'no_exchange': ('selection', 'service_unavailable')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -133,7 +134,8 @@ def harvest_notice(harvest):
                 or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
                 or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)
                 or state == 'unread' and not (SAFE_SOURCE.fullmatch(harvest['source'])
-                                              and SAFE_TYPE.fullmatch(harvest['error']))):
+                                              and SAFE_TYPE.fullmatch(harvest['error']))
+                or state == 'no_exchange' and not SAFE_SOURCE.fullmatch(harvest['source'])):
             return None
     except (KeyError, TypeError):
         return None
@@ -153,6 +155,13 @@ def harvest_notice(harvest):
                 'sueno_watch.py status says how the watcher is, and the wakes in its state directory how each sleep ended. '
                 'Look whether there is a STOP in the outbox, whether the pipeline fails or is interrupted each time, and '
                 'whether there is ever enough silence (watch.fallback starts one without it). It closes when a sleep ends.')
+    if state == 'no_exchange':
+        return (f'This body and {harvest["source"]}, another body of the same being, are not up to date with each other since '
+                f'{since}.',
+                'we_exchange.py status says when each body was last brought whole and how much waits for a decision; the night '
+                'report says why the last tries failed. That body may be off, unreachable or without its credential, or the '
+                'conversation that decides did not answer. Nothing is lost: it closes with the next whole exchange that is '
+                'decided.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):
