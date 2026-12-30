@@ -780,7 +780,7 @@ def pull(memory, me, other, body):
 
 
 def alive(memory):
-    """Each version that is live, as the one that lived it wrote it: (record, number, text, source)."""
+    """Each version that is live, as the one that lived it wrote it: (record, number, text, source and its path)."""
     with memory.connect() as con:
         rows = []
         for (chapter,) in con.execute(
@@ -796,7 +796,8 @@ def alive(memory):
                 bound = sync._represented(saved, row)
                 row = json.loads(bound["document"])["record"] if bound else row
             rows.append(
-                (row["record_uid"], row["revision"], row["raw"], row["book_source_kind"])
+                (row["record_uid"], row["revision"], row["raw"])
+                + (row["book_source_kind"], row["book_source_path"])
             )
         return rows
 
@@ -807,7 +808,7 @@ def alive(memory):
     [
         (["north", "east", "south"], dict(content="east")),
         ([dict(source_kind="config")], dict(source_kind="code")),
-        ([dict(source_path="/a")], dict(source_path="/b", content="and more")),
+        ([dict(source_path="/a")], dict(source_path="/b")),
         (["north"], dict(content="north", source_kind="code")),
     ],
 )
@@ -843,6 +844,31 @@ def test_a_restored_record_that_was_corrected_again_keeps_every_live_version(
     assert [pull(*side) for side in sides * 2] == [0] * 4
 
 
+def test_a_version_written_again_after_a_restore_is_the_same_one(pools):
+    """Equal in everything, with another history: it is one record there, and what follows it goes on in it."""
+    here, there = pools
+    chapter = here.add_text("library", "a song", "as it was")
+    with here.connect() as con, sqlite3.connect(
+        str(here.DB_PATH) + ".copy"
+    ) as copy_of_before:
+        con.backup(copy_of_before)
+    for text in ("north", "east"):
+        here.update_chapter(chapter, content=text)
+    pull(there, "target", here, "source")
+    with here.connect() as con, sqlite3.connect(
+        str(here.DB_PATH) + ".copy"
+    ) as copy_of_before:
+        copy_of_before.backup(con)
+    for text in ("south", "east"):
+        here.update_chapter(chapter, content=text)
+    assert pull(there, "target", here, "source") == 0
+    assert alive(there) == alive(here)
+    here.update_chapter(chapter, content="and it goes on")
+    assert pull(there, "target", here, "source") == 1
+    assert alive(there) == alive(here) and len(alive(there)) == 1
+    assert pull(here, "source", there, "target") == 0
+
+
 @pytest.mark.parametrize("seed", range(SEEDS))
 def test_whatever_happens_no_live_version_is_lost(pools, seed):
     """Corrections in both, restores of the first and pulls, in any order: what is live in one is live in the other after
@@ -876,10 +902,10 @@ def test_whatever_happens_no_live_version_is_lost(pools, seed):
                 continue
             index = chance.randrange(len(chapters))
             before = alive(memory)[index]
-            change = (
-                dict(source_kind=chance.choice(["config", "code"]))
-                if chance.random() < 0.4
-                else dict(content=chance.choice(["north", "east", "south"]))
+            change = chance.choice(
+                [dict(content=text) for text in ("north", "east", "south")]
+                + [dict(source_kind=chance.choice(["config", "code"]))]
+                + [dict(source_path=chance.choice(["/a", "/b"]))]
             )
             if not memory.update_chapter(chapters[index], **change).get("noop"):
                 parent.setdefault(alive(memory)[index], set()).add(before)
@@ -896,9 +922,8 @@ def test_whatever_happens_no_live_version_is_lost(pools, seed):
             with here.connect() as con, sqlite3.connect(chance.choice(copies)) as past:
                 past.backup(con)
     live = alive(here) + alive(there)
-    for _ in range(3):
-        for side in sides:
-            pull(*side)
+    for side in sides:
+        pull(*side)
     assert [pull(*side) for side in sides] == [0, 0]
     for version in live:
         assert lives_on(version, alive(here)) and lives_on(version, alive(there)), version
