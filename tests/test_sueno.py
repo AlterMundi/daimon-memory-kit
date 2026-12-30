@@ -265,7 +265,8 @@ def test_stop_holds_the_watcher_before_any_wake_is_spent(sueno):
     s.outbox.mkdir()
     s.stop.write_text('{}')
     assert s.wake().startswith('hold: STOP')
-    assert not (s.tmp / 'watch').exists() and s.starts == []
+    assert [str(path.relative_to(s.tmp / 'watch')) for path in (s.tmp / 'watch').rglob('*')] == ['watch.json'] and s.starts == []
+    assert json.loads((s.tmp / 'watch' / 'watch.json').read_text()).keys() == {'created_at'}  # since when it is there
 
 
 # SabioAstra's r3 cases (sabioastra-dmk-143-r3-145-144.md), as written.
@@ -1721,7 +1722,8 @@ def test_under_stop_it_is_told_only_when_the_turn_is_about_to_leave_the_lookback
 def test_before_its_first_sleep_a_being_waits_since_the_watcher_is_there(watched):
     """One that has just moved, and whose person never leaves silence enough."""
     s = watched
-    s.check()
+    human_turn(s.gateway, s.at)
+    assert s.check().startswith('awake')  # no sleep starts, and nothing else is written
     s.at += HOUR
     no_sleep_yet(s)
     keep_awake(s, 2.9)
