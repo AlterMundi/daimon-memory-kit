@@ -408,7 +408,8 @@ nothing. It is read from `core.sqlite` each time and kept nowhere. A turn that w
   report says so, and does not count it with the Topics that have no path.
 - Awake: it is asked as any other, once the profile names it, and only about its turns since that moment. While the profile
   does not name it, the report lists it with those that have no path, or by itself when no person wrote to it that day. A
-  question that was planned about before that moment and never reached its core is dropped, and a new one takes its place.
+  question that an earlier planner left about before that moment is not admitted: it expires as any other that is refused,
+  and then a new one is asked.
 - Its core cannot be read: it is not asked either, and it is listed by itself, neither asleep nor awake.
 - Its core is named neither by the profile nor by `watch.entries`: there is nowhere to look. It counts as asleep, unless
   the Gateway shows that its person wrote since; then it has no path.

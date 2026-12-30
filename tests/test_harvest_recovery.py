@@ -1444,13 +1444,36 @@ def test_what_an_earlier_planner_left_never_asks_about_before_it_moved(night, ke
         state['sessions']['core:corecodex:100:2~1'] = dict(through_turn=70, through_at=(NOW - 8 * DAY).isoformat())
         harvest.checkpoint(cursors, state)
     asleep_and_enrolled(s, 3, 8, 7, 6, 5, 1, 0.5)
-    s.night()
+    nights = 0
+    while kept == 'question' and asks(s).get('100:2', old)['request_id'] == old['request_id']:
+        s.night()
+        assert old['request_id'] not in str(s.journal()), 'it is refused, and expires as any other'
+        nights += 1
+        assert nights < 6
+    if kept == 'cursor':
+        s.night()
     asked = asks(s)['100:2']
     assert harvest.parse_time(asked['since']) >= NOW - 3 * DAY and asked['admitted_at'] and asked['through_turn'] == 75
     if kept == 'question':
-        assert asked['request_id'] != old['request_id'] and old['request_id'] not in str(s.told())
+        assert asked['request_id'] != old['request_id'] and old['request_id'][:8] not in str(s.told())
         [dropped] = harvest.load_cursors(cursors)['sessions']['core:corecodex:100:2~1']['expired_requests']
         assert (dropped['request_id'], dropped['since']) == (old['request_id'], old['since']), 'kept as it was'
+
+
+def test_a_question_that_an_earlier_release_journaled_keeps_its_place_while_nobody_knows_that_its_core_is_done(night, monkeypatch):
+    """That release was cut before it wrote that it was admitted: the journal still has it, and the core does not."""
+    s = night
+    asleep_and_enrolled(s, 9, 8, 7, 6, 5)
+    admitted = harvest.mark_admitted
+    monkeypatch.setattr(harvest, 'mark_admitted', lambda *a, **k: None)
+    s.night()
+    monkeypatch.setattr(harvest, 'mark_admitted', admitted)
+    [old] = [r for r in asks(s).values() if r['destination'] == '100:2']
+    asleep_and_enrolled(s, 3, 8, 7, 6, 5, 1, 0.5)
+    for _ in range(5):
+        s.night()
+        about = [e['dedup'] for e in s.journal() if e['dedup'].startswith('harvest:') and e['conversation'] == '100:2']
+        assert set(about) == {harvest.harvest_dedup(old['request_id'])}, 'and no other question joins it'
 
 
 def test_a_question_about_before_it_moved_is_not_admitted_either(night):
