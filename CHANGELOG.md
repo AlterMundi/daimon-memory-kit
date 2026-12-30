@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+- The silence watcher tells, through the alerts, when a person wrote and no sleep has ended after it for three days. Until now
+  nothing did: every other notice of the harvest is worked out by a sleep. An interrupted or stopped sleep does not close
+  it, and a being to whom nobody writes is told nothing. Under STOP it is told when the oldest turn is about to leave what the
+  harvest can ask.
+- A turn that no sleep followed starts one also when it is older than the watcher's 14 days.
+
 ## [3.28.0] — 2026-12-30
 
 - One that moved asleep (`asleep` in `sueno.json`) wakes only by a turn that its core has since then, whatever it came from.

@@ -104,7 +104,8 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
                     'unapplied': ('consolidation', 'response_incomplete'),
                     'edge': ('selection', 'dispatch_unresolved'),
                     'damaged': ('consolidation', 'response_incomplete'),
-                    'unread': ('selection', 'service_unavailable')}
+                    'unread': ('selection', 'service_unavailable'),
+                    'no_sleep': ('selection', 'service_unavailable')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -147,6 +148,11 @@ def harvest_notice(harvest):
                 'A person may be writing where it cannot see. Look at that store: its entry.json, core.sqlite and its -wal '
                 'and -shm files, their permissions and the disk. If the entry was retired, take it out of watch.entries '
                 'in sueno.json. It closes when a check reads it.')
+    if state == 'no_sleep':
+        return (f'A person wrote on {since} and no sleep has ended since: nothing lived after that is being learned.',
+                'sueno_watch.py status says how the watcher is, and the wakes in its state directory how each sleep ended. '
+                'Look whether there is a STOP in the outbox, whether the pipeline fails or is interrupted each time, and '
+                'whether there is ever enough silence (watch.fallback starts one without it). It closes when a sleep ends.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):

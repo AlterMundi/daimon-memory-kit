@@ -164,7 +164,7 @@ The night report has one section for each sleep, with what it collected, wrote,
 expired, resumed and planned. Planning again on the same day keeps the earlier sections. A
 sleep that only resumes a request writes its report too.
 
-The watcher has one notice of its own, through the same outbox: a source of
+The watcher has two notices of its own, through the same outbox. The first: a source of
 `watch.entries`, or the Gateway store, that it has not been able to read for an hour.
 While that lasts it cannot know whether a person is writing, so no sleep starts, a
 sleep in progress waits, and no Topic is asked. Every check reads all the sources, also
@@ -173,6 +173,25 @@ since when, and the kind of error. A shorter lock tells nothing. It closes at th
 check that reads the source, or when the entry is no longer in `watch.entries`. If the
 outbox cannot be written, the check's own output says so and the next one tries again.
 One unreadable source holds all the Topics: the person may be writing in that one.
+
+The second: a person wrote and no sleep has ended after it. Every other notice of the harvest is worked out by a sleep,
+so none of them can say that sleeps stopped happening. It is told when the oldest of those turns is three days old (one number
+of the kit), or before if by then it is about to leave what the harvest can ask: the lookback less its own notice, 23 days
+with the usual 30. Under STOP somebody may want no sleep, and only the second counts; if the harvest's profile cannot be
+read, only the three days.
+
+Before the first sleep that ends, the oldest turn the watcher sees counts, by its real age: nobody there knows who learned
+from it. So a being that has just moved is usually told at once, and that closes with its first sleep that
+ends. If it does not close, the move is not finished for its memory.
+
+Only a sleep that did its whole work counts (`done`): one that is interrupted or stopped each night does not close it. Once
+told it stays until a sleep ends after that turn, whatever is done with STOP or cannot be read, and it is not passed on to
+a later turn. All the sources are needed to say that nobody writes, and not to say that somebody waits: a turn already
+seen is told in time also while another source, or its own, cannot be read. A being to whom nobody writes has no such turn, and is told nothing. The watcher reads the turns as far
+back as the last sleep, or before the first one as far as the harvest can ask, so an old turn that no sleep followed is told, and starts one.
+
+The watcher cannot say that its own timer stopped. Whoever watches the units of that machine has to look at
+`dmk-sueno-watch.timer` as at any other scheduled one.
 
 ## One record per request, and every step can run again
 

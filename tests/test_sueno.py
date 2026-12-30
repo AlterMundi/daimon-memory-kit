@@ -265,7 +265,8 @@ def test_stop_holds_the_watcher_before_any_wake_is_spent(sueno):
     s.outbox.mkdir()
     s.stop.write_text('{}')
     assert s.wake().startswith('hold: STOP')
-    assert not (s.tmp / 'watch').exists() and s.starts == []
+    assert [str(path.relative_to(s.tmp / 'watch')) for path in (s.tmp / 'watch').rglob('*')] == ['watch.json'] and s.starts == []
+    assert json.loads((s.tmp / 'watch' / 'watch.json').read_text()).keys() == {'created_at', 'waiting_since'}  # what it saw, and when
 
 
 # SabioAstra's r3 cases (sabioastra-dmk-143-r3-145-144.md), as written.
@@ -1631,6 +1632,311 @@ def test_what_could_not_be_told_is_said_and_tried_again(watched, monkeypatch, ca
     monkeypatch.setattr(provider_status, 'tell_worker', real)
     s.mend_store()
     assert s.check() == 'woke (silence)' and s.incidents() == ['resolved']
+
+
+# That sleeps stopped happening is what no sleep can tell.
+
+DAY = 24 * HOUR
+
+
+def no_sleep_yet(s):
+    """A person's turn that never has silence enough after it, from here on."""
+    first = s.at
+    human_turn(s.gateway, first)
+    return first
+
+
+def set_lookback(s, days):
+    Path(json.loads(Path(s.cfg).read_text())['profile']).write_text(
+        json.dumps(dict(s.profile, budget=dict(s.profile['budget'], initial_lookback_days=days))))
+
+
+def keep_awake(s, days):
+    for _ in range(int(days * 12)):
+        assert s.check(120).startswith(('awake', 'hold', 'sleep'))
+        human_turn(s.gateway, s.at)
+
+
+def end_sleep(s, outcome):
+    """One wake, ended as the pipeline ends it."""
+    assert s.check(180) == 'woke (silence)'
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state=outcome, ended_at=s.at.isoformat())))
+    assert s.check() == 'sleep ended'
+
+
+def test_turns_with_no_sleep_after_them_are_told_at_three_days_and_a_sleep_that_ends_closes_it(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    first = no_sleep_yet(s)
+    keep_awake(s, 2.9)
+    assert 'no_sleep' not in s.told()
+    keep_awake(s, 0.2)
+    [(summary, _)] = s.told()['no_sleep']
+    assert first.strftime('%Y-%m-%dT%H:%M:%SZ') in summary
+    for outcome in ('interrupted', 'stopped'):  # it did not do its work: nothing was learned
+        end_sleep(s, outcome)
+        s.check()
+        assert [summary] == [said for said, _ in s.told()['no_sleep']]
+        human_turn(s.gateway, s.at)
+    end_sleep(s, 'done')
+    s.check()
+    assert s.told() == {} and s.incidents() == ['resolved']
+
+
+def test_a_silent_being_is_told_nothing_however_long_no_sleep_happens(watched):
+    s = watched
+    end_sleep(s, 'done')
+    for _ in range(40):
+        s.check(24 * 60)
+    assert s.incidents() == []
+
+
+def test_a_turn_that_no_sleep_followed_is_told_and_slept_however_old_it_is(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    no_sleep_yet(s)
+    s.at += 40 * DAY  # nothing ran
+    assert s.check() == 'woke (silence)' and 'no_sleep' in s.told()
+
+
+def test_under_stop_it_is_told_only_when_the_turn_is_about_to_leave_the_lookback(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    set_lookback(s, 30)
+    s.at += HOUR
+    no_sleep_yet(s)
+    s.check(4 * 24 * 60)
+    assert s.told() == {}
+    s.check(18 * 24 * 60)
+    assert s.told() == {}
+    s.check(24 * 60)
+    assert 'no_sleep' in s.told()
+
+
+def test_before_its_first_sleep_the_oldest_turn_seen_counts(watched):
+    """One that has just moved, and whose person never leaves silence enough."""
+    s = watched
+    with closing(sqlite3.connect(s.gateway)) as con:
+        con.execute('DELETE FROM incoming_updates')
+        con.commit()
+    human_turn(s.gateway, s.at)
+    assert s.check().startswith('awake')  # no sleep starts
+    keep_awake(s, 2.9)
+    assert s.told() == {}
+    keep_awake(s, 0.2)
+    assert 'no_sleep' in s.told()
+
+
+def test_before_its_first_sleep_and_under_stop_no_turn_leaves_in_silence(watched):
+    s = watched
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    set_lookback(s, 30)
+    s.check()
+    s.at += HOUR
+    human_turn(s.gateway, s.at)
+    for day in range(24):
+        assert s.told() == {}, day
+        s.check(24 * 60)
+        if day >= 22:
+            break
+    assert 'no_sleep' in s.told()
+
+
+def test_the_turn_that_the_first_sleep_was_for_waits_too_when_that_sleep_does_not_end(watched):
+    s = watched
+    end_sleep(s, 'interrupted')
+    s.check(60 * 60)
+    assert s.told() == {}
+    s.check(24 * 60)
+    assert 'no_sleep' in s.told()
+
+
+def test_a_turn_from_before_the_first_check_does_not_leave_in_silence_under_stop(watched):
+    s = watched
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    set_lookback(s, 30)
+    human_turn(s.gateway, s.at)
+    s.check(5)
+    s.check(22 * 24 * 60)
+    assert s.told() == {}
+    s.check(24 * 60)
+    assert 'no_sleep' in s.told()
+
+
+def test_an_old_turn_is_told_at_the_first_check_and_closes_with_the_first_sleep_that_ends(watched):
+    """As in each move: nobody here knows who learned from it."""
+    s = watched
+    set_lookback(s, 30)
+    s.at += 8 * DAY
+    s.check()
+    assert 'no_sleep' in s.told()
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state='done', ended_at=s.at.isoformat())))
+    assert s.check() == 'sleep ended' and s.told() == {} and s.incidents() == ['resolved']
+
+
+@pytest.mark.parametrize('age', [dt.timedelta(minutes=5), 14 * DAY + HOUR / 60, 14 * DAY + 12 * HOUR + HOUR / 30, 22 * DAY])
+def test_a_turn_once_seen_is_never_lost_and_is_told_once_at_its_real_age(watched, monkeypatch, age):
+    """SabioAstra's R3 case, with a clock that does not stand still while a check reads."""
+    s = watched
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    set_lookback(s, 30)
+    with closing(sqlite3.connect(s.gateway)) as con:
+        con.execute('DELETE FROM incoming_updates')
+        con.commit()
+    human_turn(s.gateway, s.at)
+    first, clock = s.at, [s.at + age]
+
+    def now():
+        clock[0] += dt.timedelta(milliseconds=7)
+        return clock[0]
+    monkeypatch.setattr(sueno_watch, 'now', now)
+    while clock[0] - first < 40 * DAY:
+        s.wake()
+        assert s.incidents() == ([] if clock[0] - first < 23 * DAY else ['open']), clock[0] - first
+        clock[0] += dt.timedelta(hours=5, minutes=57)
+
+
+@pytest.mark.parametrize('slept', [False, True])
+@pytest.mark.parametrize('stop', [False, True])
+def test_a_turn_that_was_seen_is_told_in_time_whatever_other_source_cannot_be_read(watched, slept, stop):
+    """SabioAstra's R4 case: all are needed to say that nobody writes, and not to say that somebody waits."""
+    s = watched
+    if slept:
+        end_sleep(s, 'done')
+    else:
+        with closing(sqlite3.connect(s.gateway)) as con:
+            con.execute('DELETE FROM incoming_updates')
+            con.commit()
+    s.outbox.mkdir(exist_ok=True)
+    set_lookback(s, 30)
+    s.at += HOUR
+    first = no_sleep_yet(s)
+    if stop:
+        (s.outbox / 'STOP').touch()
+        s.check(5)
+    else:
+        assert s.check(5).startswith('awake')
+        keep_awake(s, 2.8)
+    s.at = first + (23 if stop else 3) * DAY - HOUR / 4
+    if not stop:
+        human_turn(s.gateway, s.at)
+    s.check(5)
+    assert s.told() == {}
+    away = s.gateway.with_name('away')
+    for turn in range(26):  # two sources, one or the other: neither fails for an hour, and one has the very turn
+        if turn % 2:
+            s.break_store()
+        else:
+            s.gateway.rename(away)
+        assert s.check(5).startswith('hold')
+        s.mend_store() if turn % 2 else away.rename(s.gateway)
+        assert list(s.told()) == ([] if s.at - first < (23 if stop else 3) * DAY else ['no_sleep']), s.at - first
+    assert s.incidents() == ['open']
+
+
+@pytest.mark.parametrize('unreadable', [False, True])
+def test_what_was_told_of_one_turn_is_not_passed_on_to_a_later_one(watched, unreadable):
+    s = watched
+    end_sleep(s, 'done')
+    set_lookback(s, 30)
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 3.1)
+    assert s.incidents() == ['open']
+    assert s.check(180) == 'woke (silence)'
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state='done', ended_at=s.at.isoformat())))
+    human_turn(s.gateway, s.at + HOUR / 30)
+    if unreadable:
+        s.break_store()
+        s.check()
+        assert s.incidents() == ['resolved']  # that a sleep ended after it is known, whatever cannot be read
+        s.mend_store()
+    s.check()
+    assert s.told() == {} and s.incidents() == ['resolved']
+    keep_awake(s, 3.2)
+    assert s.incidents() == ['resolved', 'open']
+
+
+def test_a_sleep_that_ended_in_time_is_known_before_anything_is_told(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    first = no_sleep_yet(s)
+    keep_awake(s, 2.8)
+    assert s.check(180) == 'woke (silence)'
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state='done', ended_at=(first + 3 * DAY - HOUR / 20).isoformat())))
+    s.at = first + 3 * DAY - HOUR / 15
+    assert s.check() == 'sleep ended' and s.incidents() == []
+
+
+def test_stop_neither_closes_nor_repeats_what_was_told(watched):
+    s = watched
+    end_sleep(s, 'done')
+    set_lookback(s, 30)
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 3.1)
+    assert s.incidents() == ['open']
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    s.check()
+    assert s.incidents() == ['open']
+    (s.outbox / 'STOP').unlink()
+    s.check(1)
+    assert s.incidents() == ['open']
+
+
+def test_a_short_lookback_is_told_before_its_turns_leave_it(watched):
+    s = watched
+    end_sleep(s, 'done')
+    set_lookback(s, 3)  # its own notice is half of it
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 1.4)
+    assert s.told() == {}
+    keep_awake(s, 0.2)
+    assert 'no_sleep' in s.told()
+
+
+def test_with_a_profile_that_cannot_be_read_it_is_told_at_three_days(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    Path(json.loads(Path(s.cfg).read_text())['profile']).write_text('{')
+    s.at += HOUR
+    no_sleep_yet(s)
+    s.check(2 * 24 * 60)
+    assert s.told() == {}
+    s.check(25 * 60)
+    assert 'no_sleep' in s.told()
+
+
+def test_what_was_told_of_no_sleep_stays_while_a_source_cannot_be_read(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 3.1)
+    s.break_store()
+    s.check()
+    s.check(60)
+    assert set(s.told()) == {'unread', 'no_sleep'}
+    s.mend_store()
+    s.check(1)
+    assert set(s.told()) == {'no_sleep'} and sorted(s.incidents()) == ['open', 'resolved']
 
 
 def test_a_dry_check_tells_nothing_of_an_unreadable_source(watched):
