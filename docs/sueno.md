@@ -186,7 +186,8 @@ ends. If it does not close, the move is not finished for its memory.
 
 Only a sleep that did its whole work counts (`done`): one that is interrupted or stopped each night does not close it. Once
 told it stays until a sleep ends after that turn, whatever is done with STOP or cannot be read, and it is not passed on to
-a later turn. A being to whom nobody writes has no such turn, and is told nothing. The watcher reads the turns as far
+a later turn. All the sources are needed to say that nobody writes, and not to say that somebody waits: a turn already
+seen is told in time also while another source, or its own, cannot be read. A being to whom nobody writes has no such turn, and is told nothing. The watcher reads the turns as far
 back as the last sleep, or before the first one as far as the harvest can ask, so an old turn that no sleep followed is told, and starts one.
 
 The watcher cannot say that its own timer stopped. Whoever watches the units of that machine has to look at

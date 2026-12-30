@@ -249,11 +249,16 @@ def last_sleep(state):
     return iso_time(at) if at else None
 
 
-def first_waiting(state, events):
+def first_waiting(state, sources):
     """When the first turn was written that no sleep ended after, or None. Before the first sleep that ends, it is the oldest
-    one that the watcher sees: nobody here knows who learned from it."""
-    slept = last_sleep(state)
-    return next((event['at'] for event in events if not slept or event['at'] > slept), None)
+    one that the watcher sees: nobody here knows who learned from it. All the sources are needed to say that nobody
+    writes, and not to say that somebody waits: while one cannot be read, what was seen (`waiting_since`) still waits, and so
+    does what the others have."""
+    slept, seen = last_sleep(state), state.get('waiting_since')
+    turns = [event['at'] for *_, found, error in sources if error is None for event in found[0]]
+    if seen and any(error is not None for *_, error in sources):
+        turns.append(iso_time(seen))
+    return min((at for at in turns if not slept or at > slept), default=None)
 
 
 def reads_since(cfg, state, at):
@@ -263,7 +268,7 @@ def reads_since(cfg, state, at):
     starts = [at - dt.timedelta(days=max(2, int(cfg['watch']['fallback']['histogram_days'])))]
     slept, seen = last_sleep(state), state.get('waiting_since')
     if slept:
-        starts.append(slept)
+        starts.append(slept)  # what it has seen waiting is of after that
     else:
         with contextlib.suppress(*NO_PROFILE):
             starts.append(at - lookback(cfg)[0])
@@ -285,19 +290,15 @@ def lookback(cfg):
     return dt.timedelta(days=session_harvest.lookback_days(profile)), session_harvest.edge_notice(profile)
 
 
-def no_sleep(cfg, state, sources, at):
+def no_sleep(cfg, state, at):
     """The notice of a person's turn that no sleep ended after, since too long; None when there is none. It is told at
     NO_SLEEP_TOLD_AFTER, or before if by then the turn is about to leave what the harvest can ask, which no sleep says then
     either. Under STOP a being may want no sleep, and only the second counts. Once told it stays until a sleep ends after that
-    turn, whatever is done with STOP, and also while a source cannot be read."""
+    turn, whatever is done with STOP or cannot be read."""
     slept, told = last_sleep(state), state.get('no_sleep')
     if told and slept and iso_time(told['since']) <= slept:
         told = None  # it was of a turn that a sleep ended after: a later one waits as any other
-    try:
-        events, _, _ = joined(sources)
-    except Unreadable:
-        return told
-    first = first_waiting(state, events)
+    first = iso_time(state['waiting_since']) if state.get('waiting_since') else None
     if first is None:
         return None
     if not told:
@@ -330,7 +331,7 @@ def tell(cfg, state, sources, at):
                 since=iso_time(since).astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
                 source=name if safe else f'watch.entries:{place}',
                 error=getattr(error, 'sqlite_errorname', None) or type(error).__name__))
-    state['no_sleep'] = no_sleep(cfg, state, sources, at)
+    state['no_sleep'] = no_sleep(cfg, state, at)
     if state['no_sleep']:
         notices.append(state['no_sleep'])
     changed = state.get('told_unread', []) != notices
@@ -550,7 +551,7 @@ def check(cfg, dry_run):
         return report('would end the sleep', wake=str(wake_path), outcome=wake['state'])
     if ended:  # before anything is told: what this sleep did is no longer waiting
         state.update(active=None, slept_period=wake['period'],
-                     **({'last_sleep_completed_at': wake.get('ended_at') or at.isoformat(), 'waiting_since': None}
+                     **({'last_sleep_completed_at': wake.get('ended_at') or at.isoformat()}
                         if wake['state'] == 'done' else {}))
         if wake['state'] == 'interrupted' and state.get('canary_woken') == wake['id']:
             # The work it carried is kept; the next authorized silence finishes it.
@@ -559,11 +560,11 @@ def check(cfg, dry_run):
     # Read before anything can hold the check: what keeps a sleep from ending is told as well.
     start = reads_since(cfg, state, at)
     sources, days = list(read_sources(cfg, start)), (at - start).days
-    if not dry_run and not last_sleep(state) and all(error is None for *_, error in sources):
-        first = first_waiting(state, joined(sources)[0])
-        if first and first.isoformat() != state.get('waiting_since'):
-            state['waiting_since'] = first.isoformat()
-            write_json(state_path(cfg), state)
+    first = first_waiting(state, sources)
+    waiting = first.isoformat() if first else None
+    if not dry_run and waiting != state.get('waiting_since'):
+        state['waiting_since'] = waiting
+        write_json(state_path(cfg), state)
     told = {} if dry_run else tell(cfg, state, sources, at)
     if ended:
         return report('sleep ended', wake=str(wake_path), outcome=wake['state'], **told)

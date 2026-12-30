@@ -1806,6 +1806,44 @@ def test_a_turn_once_seen_is_never_lost_and_is_told_once_at_its_real_age(watched
         clock[0] += dt.timedelta(hours=5, minutes=57)
 
 
+@pytest.mark.parametrize('slept', [False, True])
+@pytest.mark.parametrize('stop', [False, True])
+def test_a_turn_that_was_seen_is_told_in_time_whatever_other_source_cannot_be_read(watched, slept, stop):
+    """SabioAstra's R4 case: all are needed to say that nobody writes, and not to say that somebody waits."""
+    s = watched
+    if slept:
+        end_sleep(s, 'done')
+    else:
+        with closing(sqlite3.connect(s.gateway)) as con:
+            con.execute('DELETE FROM incoming_updates')
+            con.commit()
+    s.outbox.mkdir(exist_ok=True)
+    set_lookback(s, 30)
+    s.at += HOUR
+    first = no_sleep_yet(s)
+    if stop:
+        (s.outbox / 'STOP').touch()
+        s.check(5)
+    else:
+        assert s.check(5).startswith('awake')
+        keep_awake(s, 2.8)
+    s.at = first + (23 if stop else 3) * DAY - HOUR / 4
+    if not stop:
+        human_turn(s.gateway, s.at)
+    s.check(5)
+    assert s.told() == {}
+    away = s.gateway.with_name('away')
+    for turn in range(26):  # two sources, one or the other: neither fails for an hour, and one has the very turn
+        if turn % 2:
+            s.break_store()
+        else:
+            s.gateway.rename(away)
+        assert s.check(5).startswith('hold')
+        s.mend_store() if turn % 2 else away.rename(s.gateway)
+        assert list(s.told()) == ([] if s.at - first < (23 if stop else 3) * DAY else ['no_sleep']), s.at - first
+    assert s.incidents() == ['open']
+
+
 @pytest.mark.parametrize('unreadable', [False, True])
 def test_what_was_told_of_one_turn_is_not_passed_on_to_a_later_one(watched, unreadable):
     s = watched
