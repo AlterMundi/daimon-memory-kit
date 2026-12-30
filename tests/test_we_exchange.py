@@ -229,7 +229,7 @@ def test_a_restored_memory_gets_back_what_it_had_given(two, changes):
     quiet(two)
     two.here.revise(song, 'and it goes on')
     two.cata.exchange()
-    assert 'and it goes on' in two.cata.rows()
+    assert two.cata.rows() == ['and it goes on'] == two.here.rows()
     quiet(two)
 
 

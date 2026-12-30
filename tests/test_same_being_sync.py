@@ -6,6 +6,9 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import os
+import random
+import sqlite3
 import sys
 
 import pytest
@@ -13,6 +16,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import same_being_sync as sync  # noqa: E402 - resolve the selected source tree first
+
+
+SEEDS = int(os.environ.get("DMK_SYNC_SEEDS", 40))
 
 
 def load_memory(monkeypatch, path, name):
@@ -745,3 +751,154 @@ def test_exact_text_requires_supported_api_before_write(pools, monkeypatch):
     assert canonical_rows(target) == []
     with target.connect() as con:
         assert con.execute("SELECT 1 FROM sqlite_master WHERE name='dmk_sync_origins'").fetchone() is None
+
+
+def pull(memory, me, other, body):
+    """What `me` brings from `other`, record by record, as we_exchange does it."""
+    known = sync.inventory(memory.DB_PATH, owner(me))
+    page = sync.serve(
+        other.DB_PATH,
+        owner(body),
+        dict(after=0, known=known["origins"], known_content=[]),
+    )
+    written = 0
+    for entry in page["records"]:
+        with memory.connect() as con:
+            if sync.already_lived(con, entry["document"]):
+                continue
+        needed = {ref["sha256"] for ref in sync._references(entry["document"])}
+        part = dict(
+            page,
+            records=[entry],
+            links=[],
+            content=[c for c in page["content"] if c["sha256"] in needed],
+        )
+        written += sync.apply(
+            memory, part, owner(me), operation_id="pull-" + sync.digest(part)
+        )["imported"]
+    return written
+
+
+def alive(memory):
+    """Each version that is live, as the one that lived it wrote it: (record, number, text, source)."""
+    with memory.connect() as con:
+        rows = []
+        for (chapter,) in con.execute(
+            "SELECT id FROM chapters ORDER BY id"
+        ).fetchall():
+            row = sync.record(con, chapter)
+            if sync.table(con, "dmk_sync_bindings"):
+                saved = con.execute(
+                    "SELECT o.document,b.applied_hash,o.origin_hash FROM dmk_sync_bindings b JOIN dmk_sync_origins o USING(origin_hash) "
+                    "WHERE b.target_uid=?",
+                    (row["record_uid"],),
+                ).fetchall()
+                bound = sync._represented(saved, row)
+                row = json.loads(bound["document"])["record"] if bound else row
+            rows.append(
+                (row["record_uid"], row["revision"], row["raw"], row["book_source_kind"])
+            )
+        return rows
+
+
+@pytest.mark.parametrize("first", ["here", "there"])
+@pytest.mark.parametrize(
+    "lost, own",
+    [
+        (["north", "east", "south"], dict(content="east")),
+        ([dict(source_kind="config")], dict(source_kind="code")),
+        ([dict(source_path="/a")], dict(source_path="/b", content="and more")),
+        (["north"], dict(content="north", source_kind="code")),
+    ],
+)
+def test_a_restored_record_that_was_corrected_again_keeps_every_live_version(
+    pools, first, lost, own
+):
+    here, there = pools
+    chapter = here.add_text("library", "a song", "as it was")
+    with here.connect() as con, sqlite3.connect(
+        str(here.DB_PATH) + ".copy"
+    ) as copy_of_before:
+        con.backup(copy_of_before)
+    for change in lost:
+        here.update_chapter(
+            chapter, **(dict(content=change) if isinstance(change, str) else change)
+        )
+    given = alive(here)
+    pull(there, "target", here, "source")
+    with here.connect() as con, sqlite3.connect(
+        str(here.DB_PATH) + ".copy"
+    ) as copy_of_before:
+        copy_of_before.backup(con)
+    here.update_chapter(chapter, **own)
+    mine = alive(here)
+    sides = [(here, "source", there, "target"), (there, "target", here, "source")]
+    for side in sides if first == "here" else sides[::-1]:
+        assert pull(*side) == 1
+    assert (
+        sorted(alive(here), key=str)
+        == sorted(alive(there), key=str)
+        == sorted(given + mine, key=str)
+    )
+    assert [pull(*side) for side in sides * 2] == [0] * 4
+
+
+@pytest.mark.parametrize("seed", range(SEEDS))
+def test_whatever_happens_no_live_version_is_lost(pools, seed):
+    """Corrections in both, restores of the first and pulls, in any order: what is live in one is live in the other after
+    they pull, or something that was written from it is. A pull never puts away what its own body has. Texts and sources
+    are few, so that different versions look alike."""
+    chance = random.Random(seed)
+    here, there = pools
+    sides = [(here, "source", there, "target"), (there, "target", here, "source")]
+    here.add_text("library", "a song", "north")
+    parent, copies = {}, []
+
+    def lives_on(version, versions):
+        """It is there, or one that comes from it."""
+        seen, look = set(), list(versions)
+        while look:
+            one = look.pop()
+            if one not in seen:
+                seen.add(one)
+                look += parent.get(one, ())
+        return version in seen
+
+    whole = ["here", "here", "there", "pull", "pull", "copy", "restore"]
+    steps = ["copy", *["here"] * chance.randint(1, 4), "give", "restore"]
+    steps += ["here"] * chance.randint(1, 2) + chance.choices(whole, k=6)
+    for step, what in enumerate(steps):
+        if what in ("here", "there"):
+            memory = here if what == "here" else there
+            with memory.connect() as con:
+                chapters = [r[0] for r in con.execute("SELECT id FROM chapters ORDER BY id")]
+            if not chapters:
+                continue
+            index = chance.randrange(len(chapters))
+            before = alive(memory)[index]
+            change = (
+                dict(source_kind=chance.choice(["config", "code"]))
+                if chance.random() < 0.4
+                else dict(content=chance.choice(["north", "east", "south"]))
+            )
+            if not memory.update_chapter(chapters[index], **change).get("noop"):
+                parent.setdefault(alive(memory)[index], set()).add(before)
+        elif what in ("pull", "give"):
+            side = chance.choice(sides) if what == "pull" else sides[1]
+            before = alive(side[0])
+            pull(*side)
+            assert all(lives_on(version, alive(side[0])) for version in before)
+        elif what == "copy" or not copies:
+            copies.append(f"{here.DB_PATH}.{step}")
+            with here.connect() as con, sqlite3.connect(copies[-1]) as copy_of_now:
+                con.backup(copy_of_now)
+        else:
+            with here.connect() as con, sqlite3.connect(chance.choice(copies)) as past:
+                past.backup(con)
+    live = alive(here) + alive(there)
+    for _ in range(3):
+        for side in sides:
+            pull(*side)
+    assert [pull(*side) for side in sides] == [0, 0]
+    for version in live:
+        assert lives_on(version, alive(here)) and lives_on(version, alive(there)), version

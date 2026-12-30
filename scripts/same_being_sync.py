@@ -171,6 +171,15 @@ def _references(doc):
     return [*doc["history"], *(v["record_ref"] for v in doc["legacy_sources"])]
 
 
+def _represented(saved, row):
+    """Which of its bound origins a record is now, or None if it was changed here since."""
+    exact = [item for item in saved if item["applied_hash"] == digest(row)]
+    # One same version can have been reached by two histories; any other coincidence is not decided here.
+    if len({_version(json.loads(item["document"])["record"]) for item in exact}) > 1:
+        raise ValueError("ambiguous native origin representation; preserve variants")
+    return max(exact, key=lambda item: item["origin_hash"]) if exact else None
+
+
 def _document(con, chapter_id, owner, contents, legacy=None):
     row = record(con, chapter_id)
     if (
@@ -186,13 +195,9 @@ def _document(con, chapter_id, owner, contents, legacy=None):
             "JOIN dmk_sync_origins o ON o.origin_hash=b.origin_hash WHERE b.target_uid=?",
             (row["record_uid"],),
         ).fetchall()
-        exact = [item for item in saved if item["applied_hash"] == digest(row)]
-        if len(exact) > 1:
-            raise ValueError(
-                "ambiguous native origin representation; preserve variants"
-            )
+        exact = _represented(saved, row)
         if exact:
-            doc = json.loads(exact[0]["document"])
+            doc = json.loads(exact["document"])
             for ref in _references(doc):
                 contents[ref["sha256"]] = _content(con, ref)
             return doc
@@ -575,6 +580,7 @@ def _bound_record(con, origin):
 
 
 REVISED = (
+    "revision",
     "raw",
     "spr",
     "title",
@@ -588,44 +594,46 @@ REVISED = (
 )
 
 
-def already_lived(con, doc):
-    """Whether this version of a record of this very pool is one it already went through, and not the one it has now.
+def _version(value):
+    """What tells one version of a record from another: its number and all that a revision may change. A live record and
+    an archived one name their source apart."""
+    if "snapshot_json" in value:
+        old = json.loads(value["snapshot_json"])
+        source = (old["source_kind"], old["source_path"])
+        value = dict(old, revision=value["revision"])
+    else:
+        source = (value["book_source_kind"], value["book_source_path"])
+    return (*(value.get(k) for k in REVISED), *source)
 
-    Proven by its own history, or by that of a version it received. The same UID with another text proves nothing:
-    after a restore, what comes back may be newer than what is here, or a branch of it.
+
+def already_lived(con, doc):
+    """Whether this version of a record is one that this memory went through, and not the one it has now.
+
+    Proven by that exact version in the record's own history, if it is of this pool, or in that of a version it received.
+    The same UID, text or number alone proves nothing: after a restore, what comes back may be newer than what is here,
+    or a branch of it.
     """
-    source = doc["record"]
-    row = con.execute(
-        "SELECT id FROM chapters WHERE record_uid=?", (source.get("record_uid"),)
-    ).fetchone()
-    if row is None:
-        return False
-    revisions = [record(con, row["id"])]
-    if all(revisions[0].get(k) == v for k, v in source.items()):
-        return False
-    if table(con, "chapter_revisions"):
-        revisions += _snapshots(
-            con.execute(
-                "SELECT revision,snapshot_json FROM chapter_revisions WHERE record_uid=?",
-                (source["record_uid"],),
-            )
-        )
+    source, lived = doc["record"], []
     if table(con, "dmk_sync_origins"):
         for saved in con.execute(
             "SELECT document FROM dmk_sync_origins WHERE logical_key=?",
             (doc["logical_key"],),
         ).fetchall():
-            revisions += _snapshots(_history_rows(con, json.loads(saved["document"])))
-    return any(
-        all(old.get(k) == source.get(k) for k in ("revision", *REVISED))
-        for old in revisions
-    )
-
-
-def _snapshots(rows):
-    return [
-        dict(json.loads(row["snapshot_json"]), revision=row["revision"]) for row in rows
-    ]
+            lived += _history_rows(con, json.loads(saved["document"]))
+    row = con.execute(
+        "SELECT id FROM chapters WHERE record_uid=?", (source.get("record_uid"),)
+    ).fetchone()
+    if row:
+        here = record(con, row["id"])
+        if all(here.get(k) == v for k, v in source.items()):
+            return False
+        lived.append(here)
+        if table(con, "chapter_revisions"):
+            lived += con.execute(
+                "SELECT revision,snapshot_json FROM chapter_revisions WHERE record_uid=?",
+                (source["record_uid"],),
+            ).fetchall()
+    return _version(source) in map(_version, map(dict, lived))
 
 
 def _continues(con, doc, previous):
@@ -637,10 +645,7 @@ def _continues(con, doc, previous):
         or current.get("revision", 0) <= old.get("revision", 0)
     ):
         return False
-    return any(
-        all(json.loads(v["snapshot_json"]).get(k) == old.get(k) for k in REVISED)
-        for v in _history_rows(con, doc)
-    )
+    return _version(old) in map(_version, _history_rows(con, doc))
 
 
 def _import(memory, con, entry, owner, legacy=None):
@@ -772,6 +777,11 @@ def _import(memory, con, entry, owner, legacy=None):
             _con=con,
             **text_options,
         )
+        if restored is not None:  # it is that version, not a new one made here
+            con.execute(
+                "UPDATE chapters SET revision=? WHERE id=?",
+                (source["revision"], target),
+            )
     else:
         target = memory.add_text(
             source["shelf_name"],
@@ -1025,10 +1035,7 @@ def source_history(con, chapter_id):
     ).fetchall()
     if not rows or all(r["original_native"] for r in rows):
         return []
-    current = digest(record(con, chapter_id))
-    exact = [r for r in rows if r["applied_hash"] == current]
-    if len(exact) > 1:
-        raise ValueError("ambiguous native origin history")
+    exact = _represented(rows, record(con, chapter_id))
     # Local later edits retain source originals too; they cannot choose a
     # source version by timestamp. All retained origins remain attributed.
     legacy_versions = {}
@@ -1063,7 +1070,7 @@ def source_history(con, chapter_id):
                 )
             )
         return versions
-    row = exact[0]
+    row = exact
     doc = json.loads(row["document"])
     attribution = dict(
         origin_hash=row["origin_hash"],

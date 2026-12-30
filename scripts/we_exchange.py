@@ -169,11 +169,6 @@ def pull_events(lane):
 
 # --- the memory
 
-def older_version_of_mine(con, document, me):
-    """Whether it is a record of this very memory as it was before: it is in its history already."""
-    return document['source_binding']['pool_lineage'] == me['pool_lineage'] and sync.already_lived(con, document)
-
-
 def pull_memory(we, state, command, found):
     """Bring and write what one body has and this memory does not. `found` counts it, also when it is cut."""
     me, after = sync.binding(json.loads(Path(we['binding']).read_text())), 0
@@ -185,7 +180,7 @@ def pull_memory(we, state, command, found):
         with closing(sqlite3.connect(Path(database(we)).as_uri() + '?mode=ro', uri=True)) as con:
             con.row_factory = sqlite3.Row
             sync._validate_packet(packet, me, con=con)
-            records = [entry for entry in packet['records'] if not older_version_of_mine(con, entry['document'], me)]
+            records = [entry for entry in packet['records'] if not sync.already_lived(con, entry['document'])]
             links = [edge for edge in packet['links'] if not sync.table(con, 'dmk_sync_edges') or not con.execute(
                 'SELECT 1 FROM dmk_sync_edges WHERE edge_hash=?', (sync.digest(edge),)).fetchone()]
         found['too_large'] += sum(omitted.get('reason') == sync.TOO_LARGE for omitted in packet['omissions'])
