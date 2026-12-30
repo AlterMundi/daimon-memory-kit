@@ -250,9 +250,8 @@ def last_sleep(state):
 
 
 def first_waiting(state, events):
-    """When the first turn was written that no sleep ended after, or None. Until one ends, that is the last turn
-    there was when the watcher made its first check: the one its first sleep is for. Those before it are of a time that
-    had no watcher, and nobody here knows who learned from them."""
+    """When the first turn was written that no sleep ended after, or None. Before the first sleep that ends, it is the last
+    one there was at the watcher's first check, or the first one after it: nobody here knows who learned from the others."""
     slept, there = last_sleep(state), iso_time(state['created_at'])
     if slept:
         return next((event['at'] for event in events if event['at'] > slept), None)
@@ -270,25 +269,27 @@ def lookback(cfg):
 
 
 def no_sleep(cfg, state, sources, at):
-    """The notice of a person's turn that no sleep ended after, since too long; None when there is none. It is told at
-    NO_SLEEP_TOLD_AFTER, or before if by then that turn is about to leave what the harvest can ask, which no sleep says then
-    either. Under STOP a being may want no sleep, and only the second counts. Once told it stays until a sleep ends, whatever
-    is done with STOP. While a source cannot be read nobody knows, and what was said stays."""
+    """The notice of a person's turn that no sleep ended after, since too long; None when there is none. It has two clocks.
+    NO_SLEEP_TOLD_AFTER measures the watcher: it runs from that turn, and never from before the watcher's first check. The
+    edge measures the turn, by its real age: it is about to leave what the harvest can ask, which no sleep says then either.
+    Under STOP a being may want no sleep, and only the edge counts. Once told it stays until a sleep ends after that turn,
+    whatever is done with STOP, and also while a source cannot be read."""
+    slept, told = last_sleep(state), state.get('no_sleep')
+    if told and slept and iso_time(told['since']) <= slept:
+        told = None  # it was of a turn that a sleep ended after: a later one waits as any other
     try:
         events, _, _ = joined(sources)
     except Unreadable:
-        return state.get('no_sleep')
-    first, slept, told = first_waiting(state, events), last_sleep(state), state.get('no_sleep')
+        return told
+    first = first_waiting(state, events)
     if first is None:
         return None
-    # What was told is of a turn: once a sleep ended after that one, a later turn waits as any other.
-    if not told or slept and iso_time(told['since']) <= slept:
-        waits = at - max(first, iso_time(state['created_at']))  # nobody was to put it to sleep before
-        stop = stop_present(cfg)
+    if not told:
+        waits, stop = at - max(first, iso_time(state['created_at'])), stop_present(cfg)
         try:
             reach, notice = lookback(cfg)
             leaves = at - first >= reach - notice
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # how long it has is not known
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # how long it has is not known: three days
             stop, leaves = False, False
         if not leaves and (stop or waits < NO_SLEEP_TOLD_AFTER):
             return None

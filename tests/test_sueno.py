@@ -1793,7 +1793,7 @@ def test_what_was_told_of_one_turn_is_not_passed_on_to_a_later_one(watched, unre
     if unreadable:
         s.break_store()
         s.check()
-        assert s.incidents() == ['open']
+        assert s.incidents() == ['resolved']  # that a sleep ended after it is known, whatever cannot be read
         s.mend_store()
     s.check()
     assert s.told() == {} and s.incidents() == ['resolved']

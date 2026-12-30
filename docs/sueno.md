@@ -174,17 +174,23 @@ check that reads the source, or when the entry is no longer in `watch.entries`. 
 outbox cannot be written, the check's own output says so and the next one tries again.
 One unreadable source holds all the Topics: the person may be writing in that one.
 
-The second: a person wrote and no sleep has ended after it for three days. Every other notice of the harvest is
-worked out by a sleep, so none of them can say that sleeps stopped happening. The three days are one number of the kit.
-Only a sleep that did its whole work counts (`done`): one that is interrupted or stopped each night does not
-close it. A being to whom nobody writes has no such turn, and is told nothing. Under STOP somebody may want no
-sleep, so it waits until the oldest of those turns is about to leave what the harvest can ask (the lookback less its own
-notice, 23 days with the usual 30). Without STOP a lookback so short that this comes before the three days is told then.
-Once told it stays until a sleep ends: putting or taking out a STOP changes nothing. Before a being's first sleep,
-the first turn that counts is the last one there was at the watcher's first check, the one that sleep is for, and its three
-days begin at that check. What was told of one turn is not passed on to a later one. If the harvest's profile cannot be read, it is told at three days. While a source cannot
-be read, what was said stays. The watcher reads the turns as far back as the last sleep, so an old turn that no sleep
-followed is told, and starts one.
+The second: a person wrote and no sleep has ended after it. Every other notice of the harvest is worked out by a sleep,
+so none of them can say that sleeps stopped happening. It has two clocks, and is told at the first that arrives:
+
+- **Three days measure the watcher.** They run from that turn, and never from before the watcher's first check. It is one
+  number of the kit.
+- **The edge measures the turn, by its real age.** It arrives when the turn is about to leave what the harvest can ask: the
+  lookback less its own notice, 23 days with the usual 30.
+
+Under STOP somebody may want no sleep, and only the edge counts; if the harvest's profile cannot be read, only the three days.
+Before the first sleep that ends, the turn is the last one there was at the first check, or the first one after it if there was
+none. So a being to whom nobody has written for more than 23 days is told as soon as the watcher starts, until
+its first sleep ends.
+
+Only a sleep that did its whole work counts (`done`): one that is interrupted or stopped each night does not close it. Once
+told it stays until a sleep ends after that turn, whatever is done with STOP or cannot be read, and it is not passed on to
+a later turn. A being to whom nobody writes has no such turn, and is told nothing. The watcher reads the turns as far
+back as the last sleep, so an old turn that no sleep followed is told, and starts one.
 
 The watcher cannot say that its own timer stopped. Whoever watches the units of that machine has to look at
 `dmk-sueno-watch.timer` as at any other scheduled one.
