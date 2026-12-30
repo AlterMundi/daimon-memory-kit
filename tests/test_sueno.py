@@ -1748,6 +1748,59 @@ def test_before_its_first_sleep_and_under_stop_no_turn_leaves_in_silence(watched
     assert 'no_sleep' in s.told()
 
 
+def test_the_turn_that_the_first_sleep_was_for_waits_too_when_that_sleep_does_not_end(watched):
+    s = watched
+    end_sleep(s, 'interrupted')
+    s.check(60 * 60)
+    assert s.told() == {}
+    s.check(24 * 60)
+    assert 'no_sleep' in s.told()
+
+
+def test_a_turn_from_before_the_first_check_does_not_leave_in_silence_under_stop(watched):
+    s = watched
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    set_lookback(s, 30)
+    human_turn(s.gateway, s.at)
+    s.check(5)
+    s.check(22 * 24 * 60)
+    assert s.told() == {}
+    s.check(24 * 60)
+    assert 'no_sleep' in s.told()
+
+
+def test_an_old_turn_is_not_told_before_the_first_sleep_had_its_chance(watched):
+    s = watched
+    set_lookback(s, 30)
+    s.at += 8 * DAY  # the only turn is of long before the watcher
+    assert s.check() == 'woke (silence)' and s.told() == {}
+
+
+@pytest.mark.parametrize('unreadable', [False, True])
+def test_what_was_told_of_one_turn_is_not_passed_on_to_a_later_one(watched, unreadable):
+    s = watched
+    end_sleep(s, 'done')
+    set_lookback(s, 30)
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 3.1)
+    assert s.incidents() == ['open']
+    assert s.check(180) == 'woke (silence)'
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state='done', ended_at=s.at.isoformat())))
+    human_turn(s.gateway, s.at + HOUR / 30)
+    if unreadable:
+        s.break_store()
+        s.check()
+        assert s.incidents() == ['open']
+        s.mend_store()
+    s.check()
+    assert s.told() == {} and s.incidents() == ['resolved']
+    keep_awake(s, 3.2)
+    assert s.incidents() == ['resolved', 'open']
+
+
 def test_a_sleep_that_ended_in_time_is_known_before_anything_is_told(watched):
     s = watched
     end_sleep(s, 'done')

@@ -180,8 +180,9 @@ Only a sleep that did its whole work counts (`done`): one that is interrupted or
 close it. A being to whom nobody writes has no such turn, and is told nothing. Under STOP somebody may want no
 sleep, so it waits until the oldest of those turns is about to leave what the harvest can ask (the lookback less its own
 notice, 23 days with the usual 30). Without STOP a lookback so short that this comes before the three days is told then.
-Once told it stays until a sleep ends: putting or taking out a STOP changes nothing. Before a being's first sleep, the turns
-count since the watcher's first check. If the harvest's profile cannot be read, it is told at three days. While a source cannot
+Once told it stays until a sleep ends: putting or taking out a STOP changes nothing. Before a being's first sleep,
+the first turn that counts is the last one there was at the watcher's first check, the one that sleep is for, and its three
+days begin at that check. What was told of one turn is not passed on to a later one. If the harvest's profile cannot be read, it is told at three days. While a source cannot
 be read, what was said stays. The watcher reads the turns as far back as the last sleep, so an old turn that no sleep
 followed is told, and starts one.
 

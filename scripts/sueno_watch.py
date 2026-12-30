@@ -244,9 +244,20 @@ def human_turns(cfg, days):
 
 
 def last_sleep(state):
-    """When the last sleep that did its whole work ended (an interrupted or a stopped one is none), or since when this
-    watcher is there."""
-    return iso_time(state.get('last_sleep_completed_at') or state['created_at'])
+    """When the last sleep that did its whole work ended (an interrupted or a stopped one is none), or None."""
+    at = state.get('last_sleep_completed_at')
+    return iso_time(at) if at else None
+
+
+def first_waiting(state, events):
+    """When the first turn was written that no sleep ended after, or None. Until one ends, that is the last turn
+    there was when the watcher made its first check: the one its first sleep is for. Those before it are of a time that
+    had no watcher, and nobody here knows who learned from them."""
+    slept, there = last_sleep(state), iso_time(state['created_at'])
+    if slept:
+        return next((event['at'] for event in events if event['at'] > slept), None)
+    before = [event['at'] for event in events if event['at'] <= there]
+    return before[-1] if before else events[0]['at'] if events else None
 
 
 def lookback(cfg):
@@ -267,16 +278,19 @@ def no_sleep(cfg, state, sources, at):
         events, _, _ = joined(sources)
     except Unreadable:
         return state.get('no_sleep')
-    slept = last_sleep(state)
-    first = next((event['at'] for event in events if event['at'] > slept), None)
+    first, slept, told = first_waiting(state, events), last_sleep(state), state.get('no_sleep')
     if first is None:
         return None
-    if not state.get('no_sleep'):
-        after = NO_SLEEP_TOLD_AFTER
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):  # its limit is not known: 3 days
+    # What was told is of a turn: once a sleep ended after that one, a later turn waits as any other.
+    if not told or slept and iso_time(told['since']) <= slept:
+        waits = at - max(first, iso_time(state['created_at']))  # nobody was to put it to sleep before
+        stop = stop_present(cfg)
+        try:
             reach, notice = lookback(cfg)
-            after = reach - notice if stop_present(cfg) else min(after, reach - notice)
-        if at - first < after:
+            leaves = at - first >= reach - notice
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # how long it has is not known
+            stop, leaves = False, False
+        if not leaves and (stop or waits < NO_SLEEP_TOLD_AFTER):
             return None
     return dict(state='no_sleep', request=str(uuid.uuid5(uuid.NAMESPACE_URL, f"sueno-watch:no-sleep:{cfg['watch']['state_dir']}")),
                 count=0, since=first.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'))
@@ -510,7 +524,7 @@ def quiet_hour(events, at, days):
 def check(cfg, dry_run):
     watch, at = cfg['watch'], now()
     state = read_json(state_path(cfg), {})
-    if 'created_at' not in state:  # kept from the first check: until a sleep ends, a turn waits since then
+    if 'created_at' not in state:  # kept from the first check: it says since when a sleep could have ended
         state['created_at'] = at.isoformat()
         if not dry_run:
             write_json(state_path(cfg), state)
@@ -528,7 +542,10 @@ def check(cfg, dry_run):
         write_json(state_path(cfg), state)
     # Read before anything can hold the check: what keeps a sleep from ending is told as well.
     # As far back as the last sleep: a turn that none ended after is not forgotten because it is old.
-    days = max(2, int(watch['fallback']['histogram_days']), (at - last_sleep(state)).days + 1)
+    # Before the first one, as far back as the watcher looked in its first check.
+    days = max(2, int(watch['fallback']['histogram_days']))
+    slept = last_sleep(state)
+    days = max(days, (at - slept).days + 1) if slept else days + (at - iso_time(state['created_at'])).days + 1
     sources = list(read_sources(cfg, days))
     told = {} if dry_run else tell(cfg, state, sources, at)
     if ended:
@@ -556,7 +573,7 @@ def check(cfg, dry_run):
         return wake_up(cfg, state, dry_run, 'silence', period, base)
     fb = watch['fallback']
     if fb['enabled']:
-        waited = (at - last_sleep(state)).total_seconds() / 3600
+        waited = (at - (last_sleep(state) or iso_time(state['created_at']))).total_seconds() / 3600
         if waited >= fb['latest_hours'] and not running:
             return wake_up(cfg, state, dry_run, 'fallback-latest', period,
                            dict(base, hours_since_last_sleep=round(waited, 2)))
