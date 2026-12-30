@@ -484,6 +484,29 @@ def test_a_refusal_that_arrives_while_the_body_is_enrolled_again_is_not_of_the_n
     assert state['retired'] == state['refused'] == {} and told(two) == []
 
 
+@pytest.mark.parametrize('client', [None, '', '{"expected_server": {}}', '{"expected_server": {"embodiment_id": null}}'])
+@pytest.mark.parametrize('code, state', [('embodiment_retired', 'retired'), ('authority_chain_rejected', 'refused')])
+def test_what_is_known_of_a_body_stays_while_its_client_cannot_be_read(two, peer, worker, capsys, client, code, state):
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane])), alerts_worker_profile=worker)
+    peer.pages(code)
+    in_process(two, capsys)
+    [before], file = told(two), two.tmp / 'peer/client.json'
+    whole = file.read_text()
+    two.cata.add('A walk', 'by the river')
+    file.unlink() if client is None else file.write_text(client)
+    peer.pages()  # nor does its service answer
+    in_process(two, capsys)
+    assert told(two) == [before] and before[2] == 'open'
+    assert two.here.rows() == ([] if state == 'retired' else ['by the river'])
+    file.write_text(whole)
+    in_process(two, capsys)
+    assert told(two) == [before]
+    peer.enrol('embodiment:here-again')
+    peer.pages([3, False])
+    assert '3 new events' in in_process(two, capsys) and [row[2] for row in told(two)] == ['resolved']
+    assert two.here.rows() == ['by the river']
+
+
 def test_what_the_list_of_bodies_did_is_told_before_the_next_try(two, peer, worker, monkeypatch, capsys):
     two.here.configure(dict(cata=dict(events=[peer.lane]), gone=dict(memory=['/nowhere/ssh'])), alerts_worker_profile=worker)
     seen = []

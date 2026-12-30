@@ -73,7 +73,8 @@ does what follows from its code:
 - any other refusal is only in the journal, with its code.
 
 A refusal is of the signed body that asked. If its client was replaced meanwhile by another enrolment, nothing is marked and
-the new one asks.
+the new one asks. What is known of a body stays while its client is missing or cannot be read: only a new enrolment that is
+seen changes it.
 
 A retirement is told at once, before the other bodies and the next tries, once for each retired body, as a critical incident
 with phase `embodiment_retired`, so it also reaches the person. It closes when that body is taken out of `we.json`. A change that was not applied is told at once too, to

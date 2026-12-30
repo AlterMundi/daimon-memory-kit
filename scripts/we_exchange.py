@@ -100,8 +100,9 @@ def state_file(we):
 def load_state(we):
     """bodies: since when each is configured, and when it was last tried and last brought whole. checkpoint: the recovery
     point that was open when a run was cut. retired: the signed bodies here that their being retired, and since when.
-    refused: by lane, the changes of the being's list of bodies that could not be applied."""
-    return dict(dict(bodies={}, checkpoint=None, retired={}, refused={}), **read_json(state_file(we), {}))
+    refused: by lane, the changes of the being's list of bodies that could not be applied. clients: the body that each
+    client was last seen to be."""
+    return dict(dict(bodies={}, checkpoint=None, retired={}, refused={}, clients={}), **read_json(state_file(we), {}))
 
 
 @contextlib.contextmanager
@@ -180,16 +181,29 @@ NOT_APPLIED = ('authority_chain_rejected', 'authority_update_needs_endpoint', 'a
 
 
 def own_body(lane):
-    """The signed body here that a lane pulls for. One that is enrolled again is another."""
+    """The signed body here that a lane pulls for, as its client says now. One that is enrolled again is another."""
     try:
-        client = json.loads(Path(lane['command'][lane['command'].index('--client-config') + 1]).read_text())
-        return str(client['expected_server']['embodiment_id'])
+        mine = json.loads(Path(client_of(lane)).read_text())['expected_server']['embodiment_id']
+        return mine if isinstance(mine, str) and mine else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
+def client_of(lane):
+    return lane['command'][lane['command'].index('--client-config') + 1]
+
+
+def known_body(state, lane):
+    """The same, and while its client cannot be read, the last one that it was: only a new enrolment that is seen changes
+    what is known of a lane."""
+    mine = own_body(lane)
+    if mine:
+        state['clients'][client_of(lane)] = mine
+    return mine or state['clients'].get(client_of(lane))
+
+
 def retired(state, lane):
-    return own_body(lane) in state['retired']
+    return known_body(state, lane) in state['retired']
 
 
 def left_a_note(lane, mine):
@@ -357,11 +371,12 @@ def exchange(we, names):
                         continue
                     try:
                         count += pull_events(lane)
-                        if state['refused'].pop(lane_key(own_body(lane), lane), None):
+                        if state['refused'].pop(lane_key(known_body(state, lane), lane), None):
                             changed(we, state, lines)
                     except Exception as error:  # noqa: BLE001 - said, and the rest goes on
                         code = getattr(error, 'code', None)
-                        mine = error.body if code else own_body(lane)
+                        mine = known_body(state, lane)  # also kept: it may have been enrolled again since it was looked at
+                        mine = error.body if code else mine
                         if mine and (code == 'embodiment_retired' or left_a_note(lane, mine)):  # proved by its own service
                             state['retired'][mine] = now().isoformat()
                             changed(we, state, lines)
@@ -433,7 +448,7 @@ def tell_bodies(we, state):
     body here however many others it pulls from."""
     here = {}
     for lane in (lane for body in we['bodies'].values() for lane in body.get('events', [])):
-        mine = own_body(lane)
+        mine = known_body(state, lane)
         refused = state['refused'].get(lane_key(mine, lane))
         if mine in state['retired']:
             here[mine] = notice('retired', state['retired'][mine], mine, mine)
