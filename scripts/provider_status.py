@@ -162,7 +162,7 @@ def harvest_notice(harvest):
                 'Restore it from a copy, or move it away: if its request is still open, the next sleep collects '
                 'the answer from the core again.')
     if cause == 'read_by_hand':
-        return (f'Harvest request {request[:8]} (asked {since}) is not sent: {HARVEST_CAUSES[cause]}.',
+        return (f'Harvest request {request[:8]} (asked {since}) is not sent again: {HARVEST_CAUSES[cause]}.',
                 'Nothing failed and there is nothing to do. It expires by itself, and then its conversation is asked about what '
                 'it lives since it moved.')
     look = f'session_harvest.py collect --request-id {request}'
