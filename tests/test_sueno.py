@@ -1645,6 +1645,11 @@ def no_sleep_yet(s):
     return first
 
 
+def set_lookback(s, days):
+    Path(json.loads(Path(s.cfg).read_text())['profile']).write_text(
+        json.dumps(dict(s.profile, budget=dict(s.profile['budget'], initial_lookback_days=days))))
+
+
 def keep_awake(s, days):
     for _ in range(int(days * 12)):
         assert s.check(120).startswith(('awake', 'hold', 'sleep'))
@@ -1702,7 +1707,7 @@ def test_under_stop_it_is_told_only_when_the_turn_is_about_to_leave_the_lookback
     s.outbox.mkdir(exist_ok=True)
     (s.outbox / 'STOP').touch()
     profile = json.loads(Path(s.cfg).read_text())['profile']
-    Path(profile).write_text(json.dumps(dict(s.profile, budget=dict(s.profile['budget'], initial_lookback_days=30))))
+    set_lookback(s, 30)
     s.at += HOUR
     no_sleep_yet(s)
     s.check(4 * 24 * 60)
@@ -1711,8 +1716,89 @@ def test_under_stop_it_is_told_only_when_the_turn_is_about_to_leave_the_lookback
     assert s.told() == {}
     s.check(24 * 60)
     assert 'no_sleep' in s.told()
-    Path(profile).write_text('{')  # how long it has is not known: it is told as any other
+
+
+def test_before_its_first_sleep_a_being_waits_since_the_watcher_is_there(watched):
+    """One that has just moved, and whose person never leaves silence enough."""
+    s = watched
     s.check()
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 2.9)
+    assert s.told() == {}
+    keep_awake(s, 0.2)
+    assert 'no_sleep' in s.told()
+
+
+def test_before_its_first_sleep_and_under_stop_no_turn_leaves_in_silence(watched):
+    s = watched
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    set_lookback(s, 30)
+    s.check()
+    s.at += HOUR
+    human_turn(s.gateway, s.at)
+    for day in range(24):
+        assert s.told() == {}, day
+        s.check(24 * 60)
+        if day >= 22:
+            break
+    assert 'no_sleep' in s.told()
+
+
+def test_a_sleep_that_ended_in_time_is_known_before_anything_is_told(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    first = no_sleep_yet(s)
+    keep_awake(s, 2.8)
+    assert s.check(180) == 'woke (silence)'
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state='done', ended_at=(first + 3 * DAY - HOUR / 20).isoformat())))
+    s.at = first + 3 * DAY - HOUR / 15
+    assert s.check() == 'sleep ended' and s.incidents() == []
+
+
+def test_stop_neither_closes_nor_repeats_what_was_told(watched):
+    s = watched
+    end_sleep(s, 'done')
+    set_lookback(s, 30)
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 3.1)
+    assert s.incidents() == ['open']
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    s.check()
+    assert s.incidents() == ['open']
+    (s.outbox / 'STOP').unlink()
+    s.check(1)
+    assert s.incidents() == ['open']
+
+
+def test_a_short_lookback_is_told_before_its_turns_leave_it(watched):
+    s = watched
+    end_sleep(s, 'done')
+    set_lookback(s, 3)  # its own notice is half of it
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 1.4)
+    assert s.told() == {}
+    keep_awake(s, 0.2)
+    assert 'no_sleep' in s.told()
+
+
+def test_with_a_profile_that_cannot_be_read_it_is_told_at_three_days(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    Path(json.loads(Path(s.cfg).read_text())['profile']).write_text('{')
+    s.at += HOUR
+    no_sleep_yet(s)
+    s.check(2 * 24 * 60)
+    assert s.told() == {}
+    s.check(25 * 60)
     assert 'no_sleep' in s.told()
 
 

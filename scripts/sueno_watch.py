@@ -259,24 +259,25 @@ def lookback(cfg):
 
 
 def no_sleep(cfg, state, sources, at):
-    """The notice of a person's turn that no sleep ended after, since too long; None when there is none. Under STOP a being
-    may want no sleep, and it is told only when that turn is about to leave what the harvest can ask, which no sleep
-    says then either. While a source cannot be read nobody knows, and what was said stays."""
+    """The notice of a person's turn that no sleep ended after, since too long; None when there is none. It is told at
+    NO_SLEEP_TOLD_AFTER, or before if by then that turn is about to leave what the harvest can ask, which no sleep says then
+    either. Under STOP a being may want no sleep, and only the second counts. Once told it stays until a sleep ends, whatever
+    is done with STOP. While a source cannot be read nobody knows, and what was said stays."""
     try:
         events, _, _ = joined(sources)
     except Unreadable:
         return state.get('no_sleep')
     slept = last_sleep(state)
     first = next((event['at'] for event in events if event['at'] > slept), None)
-    after = NO_SLEEP_TOLD_AFTER
-    if first is None or at - first < after:
+    if first is None:
         return None
-    if stop_present(cfg):
+    if not state.get('no_sleep'):
+        after = NO_SLEEP_TOLD_AFTER
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):  # its limit is not known: 3 days
             reach, notice = lookback(cfg)
-            after = reach - notice
-    if at - first < after:
-        return None
+            after = reach - notice if stop_present(cfg) else min(after, reach - notice)
+        if at - first < after:
+            return None
     return dict(state='no_sleep', request=str(uuid.uuid5(uuid.NAMESPACE_URL, f"sueno-watch:no-sleep:{cfg['watch']['state_dir']}")),
                 count=0, since=first.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'))
 
@@ -508,17 +509,16 @@ def quiet_hour(events, at, days):
 
 def check(cfg, dry_run):
     watch, at = cfg['watch'], now()
-    state = read_json(state_path(cfg), {'created_at': at.isoformat()})
-    state.setdefault('created_at', at.isoformat())
-    # Read before anything can hold the check: what keeps a sleep from ending is told as well.
-    # As far back as the last sleep: a turn that none ended after is not forgotten because it is old.
-    days = max(2, int(watch['fallback']['histogram_days']), (at - last_sleep(state)).days + 1)
-    sources = list(read_sources(cfg, days))
-    told = {} if dry_run else tell(cfg, state, sources, at)
+    state = read_json(state_path(cfg), {})
+    if 'created_at' not in state:  # kept from the first check: until a sleep ends, a turn waits since then
+        state['created_at'] = at.isoformat()
+        if not dry_run:
+            write_json(state_path(cfg), state)
     wake_path, wake = active_wake(cfg)
-    if wake is not None and wake['state'] in ('done', 'interrupted', 'stopped'):
-        if dry_run:
-            return report('would end the sleep', wake=str(wake_path), outcome=wake['state'])
+    ended = wake is not None and wake['state'] in ('done', 'interrupted', 'stopped')
+    if ended and dry_run:
+        return report('would end the sleep', wake=str(wake_path), outcome=wake['state'])
+    if ended:  # before anything is told: what this sleep did is no longer waiting
         state.update(active=None, slept_period=wake['period'],
                      **({'last_sleep_completed_at': wake.get('ended_at') or at.isoformat()}
                         if wake['state'] == 'done' else {}))
@@ -526,6 +526,12 @@ def check(cfg, dry_run):
             # The work it carried is kept; the next authorized silence finishes it.
             state.pop('canary_woken')
         write_json(state_path(cfg), state)
+    # Read before anything can hold the check: what keeps a sleep from ending is told as well.
+    # As far back as the last sleep: a turn that none ended after is not forgotten because it is old.
+    days = max(2, int(watch['fallback']['histogram_days']), (at - last_sleep(state)).days + 1)
+    sources = list(read_sources(cfg, days))
+    told = {} if dry_run else tell(cfg, state, sources, at)
+    if ended:
         return report('sleep ended', wake=str(wake_path), outcome=wake['state'], **told)
     if stop_present(cfg):  # before a wake is spent or a pipeline started: STOP holds everything
         return report('hold: STOP is present; remove it after review', stop=str(stop_file(cfg)),
