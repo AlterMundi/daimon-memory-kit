@@ -208,10 +208,10 @@ def gateway_events(path, human, since):
     return events, bool(running)
 
 
-def read_sources(cfg, days):
-    """Each source in turn, as it is read: (its key, its name, (events, running), None), or with None and
+def read_sources(cfg, since):
+    """Each source in turn, from that moment, as it is read: (its key, its name, (events, running), None), or with None and
     the error when it cannot be. Whatever a source raises, it was not read; only a refused path goes up."""
-    watch, since = cfg['watch'], now() - dt.timedelta(days=days)
+    watch = cfg['watch']
     sources = [(entry, f'core:{Path(entry).parent.name}',
                 lambda entry=entry: core_events(entry, watch['human_id'], since.timestamp() * 1000))
                for entry in watch['entries']]
@@ -240,7 +240,7 @@ def joined(sources):
 
 def human_turns(cfg, days):
     """Every human turn since `days` ago across all sources, and whether one is running now."""
-    return joined(read_sources(cfg, days))
+    return joined(read_sources(cfg, now() - dt.timedelta(days=days)))
 
 
 def last_sleep(state):
@@ -250,13 +250,19 @@ def last_sleep(state):
 
 
 def first_waiting(state, events):
-    """When the first turn was written that no sleep ended after, or None. Before the first sleep that ends, it is the last
-    one there was at the watcher's first check, or the first one after it: nobody here knows who learned from the others."""
-    slept, there = last_sleep(state), iso_time(state['created_at'])
-    if slept:
-        return next((event['at'] for event in events if event['at'] > slept), None)
-    before = [event['at'] for event in events if event['at'] <= there]
-    return before[-1] if before else events[0]['at'] if events else None
+    """When the first turn was written that no sleep ended after, or None. Before the first sleep that ends, it is the oldest
+    one that the watcher sees: nobody here knows who learned from it."""
+    slept = last_sleep(state)
+    return next((event['at'] for event in events if not slept or event['at'] > slept), None)
+
+
+def reads_since(cfg, state, at):
+    """From when a check reads: the days it always looks at, and as far back as the last sleep or, before the first one that
+    ends, as the oldest turn it has seen (`waiting_since`). That moment is fixed, so no turn is lost because time passes."""
+    start = at - dt.timedelta(days=max(2, int(cfg['watch']['fallback']['histogram_days'])))
+    slept, seen = last_sleep(state), state.get('waiting_since')
+    # A second more: a store may keep that moment rounded.
+    return min(start, (slept or (iso_time(seen) if seen else start)) - dt.timedelta(seconds=1))
 
 
 def lookback(cfg):
@@ -269,11 +275,10 @@ def lookback(cfg):
 
 
 def no_sleep(cfg, state, sources, at):
-    """The notice of a person's turn that no sleep ended after, since too long; None when there is none. It has two clocks.
-    NO_SLEEP_TOLD_AFTER measures the watcher: it runs from that turn, and never from before the watcher's first check. The
-    edge measures the turn, by its real age: it is about to leave what the harvest can ask, which no sleep says then either.
-    Under STOP a being may want no sleep, and only the edge counts. Once told it stays until a sleep ends after that turn,
-    whatever is done with STOP, and also while a source cannot be read."""
+    """The notice of a person's turn that no sleep ended after, since too long; None when there is none. It is told at
+    NO_SLEEP_TOLD_AFTER, or before if by then the turn is about to leave what the harvest can ask, which no sleep says then
+    either. Under STOP a being may want no sleep, and only the second counts. Once told it stays until a sleep ends after that
+    turn, whatever is done with STOP, and also while a source cannot be read."""
     slept, told = last_sleep(state), state.get('no_sleep')
     if told and slept and iso_time(told['since']) <= slept:
         told = None  # it was of a turn that a sleep ended after: a later one waits as any other
@@ -285,13 +290,12 @@ def no_sleep(cfg, state, sources, at):
     if first is None:
         return None
     if not told:
-        waits, stop = at - max(first, iso_time(state['created_at'])), stop_present(cfg)
         try:
             reach, notice = lookback(cfg)
-            leaves = at - first >= reach - notice
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # how long it has is not known: three days
-            stop, leaves = False, False
-        if not leaves and (stop or waits < NO_SLEEP_TOLD_AFTER):
+            after = reach - notice if stop_present(cfg) else min(NO_SLEEP_TOLD_AFTER, reach - notice)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # how long it has is not known
+            after = NO_SLEEP_TOLD_AFTER
+        if at - first < after:
             return None
     return dict(state='no_sleep', request=str(uuid.uuid5(uuid.NAMESPACE_URL, f"sueno-watch:no-sleep:{cfg['watch']['state_dir']}")),
                 count=0, since=first.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'))
@@ -535,19 +539,20 @@ def check(cfg, dry_run):
         return report('would end the sleep', wake=str(wake_path), outcome=wake['state'])
     if ended:  # before anything is told: what this sleep did is no longer waiting
         state.update(active=None, slept_period=wake['period'],
-                     **({'last_sleep_completed_at': wake.get('ended_at') or at.isoformat()}
+                     **({'last_sleep_completed_at': wake.get('ended_at') or at.isoformat(), 'waiting_since': None}
                         if wake['state'] == 'done' else {}))
         if wake['state'] == 'interrupted' and state.get('canary_woken') == wake['id']:
             # The work it carried is kept; the next authorized silence finishes it.
             state.pop('canary_woken')
         write_json(state_path(cfg), state)
     # Read before anything can hold the check: what keeps a sleep from ending is told as well.
-    # As far back as the last sleep: a turn that none ended after is not forgotten because it is old.
-    # Before the first one, as far back as the watcher looked in its first check.
-    days = max(2, int(watch['fallback']['histogram_days']))
-    slept = last_sleep(state)
-    days = max(days, (at - slept).days + 1) if slept else days + (at - iso_time(state['created_at'])).days + 1
-    sources = list(read_sources(cfg, days))
+    start = reads_since(cfg, state, at)
+    sources, days = list(read_sources(cfg, start)), (at - start).days
+    if not dry_run and not last_sleep(state) and all(error is None for *_, error in sources):
+        first = first_waiting(state, joined(sources)[0])
+        if first and first.isoformat() != state.get('waiting_since'):
+            state['waiting_since'] = first.isoformat()
+            write_json(state_path(cfg), state)
     told = {} if dry_run else tell(cfg, state, sources, at)
     if ended:
         return report('sleep ended', wake=str(wake_path), outcome=wake['state'], **told)

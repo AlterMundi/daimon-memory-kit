@@ -266,7 +266,7 @@ def test_stop_holds_the_watcher_before_any_wake_is_spent(sueno):
     s.stop.write_text('{}')
     assert s.wake().startswith('hold: STOP')
     assert [str(path.relative_to(s.tmp / 'watch')) for path in (s.tmp / 'watch').rglob('*')] == ['watch.json'] and s.starts == []
-    assert json.loads((s.tmp / 'watch' / 'watch.json').read_text()).keys() == {'created_at'}  # since when it is there
+    assert json.loads((s.tmp / 'watch' / 'watch.json').read_text()).keys() == {'created_at', 'waiting_since'}  # what it saw, and when
 
 
 # SabioAstra's r3 cases (sabioastra-dmk-143-r3-145-144.md), as written.
@@ -1719,13 +1719,14 @@ def test_under_stop_it_is_told_only_when_the_turn_is_about_to_leave_the_lookback
     assert 'no_sleep' in s.told()
 
 
-def test_before_its_first_sleep_a_being_waits_since_the_watcher_is_there(watched):
+def test_before_its_first_sleep_the_oldest_turn_seen_counts(watched):
     """One that has just moved, and whose person never leaves silence enough."""
     s = watched
+    with closing(sqlite3.connect(s.gateway)) as con:
+        con.execute('DELETE FROM incoming_updates')
+        con.commit()
     human_turn(s.gateway, s.at)
-    assert s.check().startswith('awake')  # no sleep starts, and nothing else is written
-    s.at += HOUR
-    no_sleep_yet(s)
+    assert s.check().startswith('awake')  # no sleep starts
     keep_awake(s, 2.9)
     assert s.told() == {}
     keep_awake(s, 0.2)
@@ -1770,11 +1771,39 @@ def test_a_turn_from_before_the_first_check_does_not_leave_in_silence_under_stop
     assert 'no_sleep' in s.told()
 
 
-def test_an_old_turn_is_not_told_before_the_first_sleep_had_its_chance(watched):
+def test_an_old_turn_is_told_at_the_first_check_and_closes_with_the_first_sleep_that_ends(watched):
+    """As in each move: nobody here knows who learned from it."""
     s = watched
     set_lookback(s, 30)
-    s.at += 8 * DAY  # the only turn is of long before the watcher
-    assert s.check() == 'woke (silence)' and s.told() == {}
+    s.at += 8 * DAY
+    s.check()
+    assert 'no_sleep' in s.told()
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state='done', ended_at=s.at.isoformat())))
+    assert s.check() == 'sleep ended' and s.told() == {} and s.incidents() == ['resolved']
+
+
+@pytest.mark.parametrize('age', [dt.timedelta(minutes=5), 13 * DAY + 12 * HOUR, 14 * DAY - HOUR / 60])
+def test_a_turn_once_seen_is_never_lost_and_is_told_once_at_its_real_age(watched, monkeypatch, age):
+    """SabioAstra's R3 case, with a clock that does not stand still while a check reads."""
+    s = watched
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    set_lookback(s, 30)
+    with closing(sqlite3.connect(s.gateway)) as con:
+        con.execute('DELETE FROM incoming_updates')
+        con.commit()
+    human_turn(s.gateway, s.at)
+    first, clock = s.at, [s.at + age]
+
+    def now():
+        clock[0] += dt.timedelta(milliseconds=7)
+        return clock[0]
+    monkeypatch.setattr(sueno_watch, 'now', now)
+    while clock[0] - first < 40 * DAY:
+        s.wake()
+        assert s.incidents() == ([] if clock[0] - first < 23 * DAY else ['open']), clock[0] - first
+        clock[0] += dt.timedelta(hours=5, minutes=57)
 
 
 @pytest.mark.parametrize('unreadable', [False, True])

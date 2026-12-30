@@ -175,22 +175,19 @@ outbox cannot be written, the check's own output says so and the next one tries 
 One unreadable source holds all the Topics: the person may be writing in that one.
 
 The second: a person wrote and no sleep has ended after it. Every other notice of the harvest is worked out by a sleep,
-so none of them can say that sleeps stopped happening. It has two clocks, and is told at the first that arrives:
+so none of them can say that sleeps stopped happening. It is told when the oldest of those turns is three days old (one number
+of the kit), or before if by then it is about to leave what the harvest can ask: the lookback less its own notice, 23 days
+with the usual 30. Under STOP somebody may want no sleep, and only the second counts; if the harvest's profile cannot be
+read, only the three days.
 
-- **Three days measure the watcher.** They run from that turn, and never from before the watcher's first check. It is one
-  number of the kit.
-- **The edge measures the turn, by its real age.** It arrives when the turn is about to leave what the harvest can ask: the
-  lookback less its own notice, 23 days with the usual 30.
-
-Under STOP somebody may want no sleep, and only the edge counts; if the harvest's profile cannot be read, only the three days.
-Before the first sleep that ends, the turn is the last one there was at the first check, or the first one after it if there was
-none. So a being to whom nobody has written for more than 23 days is told as soon as the watcher starts, until
-its first sleep ends.
+Before the first sleep that ends, the oldest turn the watcher sees counts, by its real age: nobody there knows who learned
+from it. So a being that has just moved is usually told at once, and that closes with its first sleep that
+ends. If it does not close, the move is not finished for its memory.
 
 Only a sleep that did its whole work counts (`done`): one that is interrupted or stopped each night does not close it. Once
 told it stays until a sleep ends after that turn, whatever is done with STOP or cannot be read, and it is not passed on to
 a later turn. A being to whom nobody writes has no such turn, and is told nothing. The watcher reads the turns as far
-back as the last sleep, so an old turn that no sleep followed is told, and starts one.
+back as the last sleep, or as the oldest one it has seen, so an old turn that no sleep followed is told, and starts one.
 
 The watcher cannot say that its own timer stopped. Whoever watches the units of that machine has to look at
 `dmk-sueno-watch.timer` as at any other scheduled one.
