@@ -241,6 +241,42 @@ def test_a_link_to_one_of_mine_finds_it(two):
     assert two.here.rows() == ['mine', 'to that song'] and two.here.rows('SELECT count(*) FROM chapter_links') == [1]
 
 
+def test_a_link_to_an_older_version_of_mine_waits_until_the_other_body_has_the_new_one(two):
+    song = two.here.add('A song', 'mine')
+    two.cata.exchange()
+    two.cata.link(two.cata.add('An answer', 'to that song'), 1)
+    two.here.revise(song, 'mine, corrected')
+    two.here.exchange()
+    count = 'SELECT count(*) FROM chapter_links'
+    assert two.here.rows() == ['mine, corrected', 'to that song'] and two.here.rows(count) == [0]
+    assert two.here.rows('SELECT state FROM dmk_sync_edges') == ['waiting_for_endpoint']  # kept, with who said it
+    two.cata.exchange()
+    two.here.exchange()
+    assert two.here.rows() == ['mine, corrected', 'to that song'] and two.here.rows(count) == [1]
+
+
+def test_a_refusal_loses_no_link_of_its_page_and_one_of_only_links_is_not_whole(two, monkeypatch, capsys):
+    ids = [two.cata.add(f'Day {n}', f'what was lived on day {n}') for n in range(4)]
+    two.cata.link(ids[0], ids[1])
+    real, refused = we_exchange.call, ['day 3']
+
+    def refuse(we, script, *args):
+        if 'apply' in args:
+            packet = json.loads(Path(args[args.index('--packet') + 1]).read_text())
+            if any(word in json.dumps(packet['records']) for word in refused) or 'links' in refused and packet['links']:
+                raise ValueError('it ended with code 1 and no answer that can be read')
+        return real(we, script, *args)
+    monkeypatch.setattr(we_exchange, 'call', refuse)
+    assert '3 new records, 1 refused' in in_process(two, capsys)
+    assert two.here.rows('SELECT link_type FROM chapter_links') == ['supports']
+    refused[:] = ['links']
+    two.cata.link(ids[1], ids[2])
+    assert '1 new records, 1 refused by same_being_sync. Last whole exchange: never' in in_process(two, capsys)
+    refused.clear()
+    assert in_process(two, capsys) == '/we cata: 0 new records\n'
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [2]
+
+
 def test_a_record_that_is_refused_keeps_nothing_else_out_and_is_asked_for_again(two, monkeypatch, capsys):
     for n in range(4):
         two.cata.add(f'Day {n}', f'what was lived on day {n}')
@@ -371,11 +407,18 @@ def test_one_that_is_due_and_has_nowhere_to_be_told_says_so(two):
 @pytest.mark.parametrize('wrong', [
     dict(bodies={}), dict(bodies={'Cata/..': dict(memory=['x'])}), dict(bodies=dict(cata={})), dict(state_dir='~/we'),
     dict(binding='binding.json'), dict(backup_config=None), dict(bodies=dict(cata=dict(memory='ssh cata'))), dict(other=1),
-    dict(legacy='x'), dict(bodies=dict(cata=dict(events=[dict(command=['x'])])))])
+    dict(legacy='x'), dict(bodies=dict(cata=dict(events=[]))), dict(bodies={'codex@cata': dict(memory=['x'])}),
+    dict(bodies=dict(cata=dict(memory=['x'], events=[]))), dict(bodies=dict(cata=dict(events=[dict(command=['x'])])))])
 def test_a_wrong_configuration_is_refused(two, wrong, capsys):
     two.here.write('we.json', dict(json.loads(Path(two.here.config).read_text()), **wrong))
     assert we_exchange.main(['run', '--config', two.here.config]) == 1
     assert capsys.readouterr().err.startswith('we_exchange: ')
+
+
+def test_every_name_that_is_accepted_can_be_told():
+    from provider_status import SAFE_SOURCE
+    name = 'a' + '.-9' * 20 + 'zz'
+    assert we_exchange.NAME.fullmatch(name) and SAFE_SOURCE.fullmatch(name) and not we_exchange.NAME.fullmatch(name + 'z')
 
 
 def test_status_says_dates_and_no_text(two, capsys):

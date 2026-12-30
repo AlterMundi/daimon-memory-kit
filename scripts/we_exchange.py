@@ -46,7 +46,7 @@ BETWEEN_TRIES = 600      # a machine that has just started may not have its netw
 PAGE_SECONDS = 120
 WRITER_SECONDS = 600
 EVENTS_PER_PAGE = 128
-NAME = re.compile(r'[a-z0-9][a-z0-9.@-]{0,62}')
+NAME = re.compile(r'[a-z0-9][a-z0-9.-]{0,62}')  # one that the notice can say (provider_status.SAFE_SOURCE)
 
 
 # --- configuration and state
@@ -63,9 +63,11 @@ def load(path):
         raise ValueError('bodies must name the other bodies of this being')
     for name, body in we['bodies'].items():
         if not NAME.fullmatch(name):
-            raise ValueError('a body has a name of small letters, digits, `.`, `@` and `-`')
+            raise ValueError('a body has a name of small letters, digits, `.` and `-`')
         if not isinstance(body, dict) or not body or set(body) - {'events', 'memory'}:
             raise ValueError(f'bodies.{name}: events, memory or both')
+        if not isinstance(body.get('events', [{}]), list) or body.get('events') == []:
+            raise ValueError(f'bodies.{name}.events must name whose events it brings')  # or it would be whole with no exchange
         for lane in body.get('events', []):
             if set(lane) != {'command', 'key_file', 'target'} or not is_command(lane['command']):
                 raise ValueError(f'bodies.{name}.events: command, key_file and target in each')
@@ -207,7 +209,8 @@ def pull_memory(we, state, command, found):
 
 def apply(we, packet, records, checkpoint, found):
     """Write a page by same_being_sync. It is written whole or not at all, so one that is refused is halved until the
-    record that is refused is alone: it keeps nothing else out, and the next run asks for it again."""
+    record that is refused is alone, and the links go last by themselves: it keeps nothing else out, and the next run asks
+    for it again. A link to a record that is not here waits in the memory, as same_being_sync keeps it."""
     references = {ref['sha256'] for entry in records for ref in sync._references(entry['document'])}
     part = dict(packet, records=records, content=[c for c in packet['content'] if c['sha256'] in references])
     key = sync.digest(part)
@@ -221,14 +224,17 @@ def apply(we, packet, records, checkpoint, found):
         found['written'] += done['imported']
         return
     except ValueError:
-        if len(records) < 2:
+        if len(records) + bool(packet['links']) < 2:
             found['refused'] += 1
             return
     finally:
         path.unlink(missing_ok=True)
-    half = len(records) // 2
-    apply(we, dict(packet, links=[]), records[:half], checkpoint, found)
-    apply(we, packet, records[half:], checkpoint, found)
+    half, unlinked = (len(records) + 1) // 2, dict(packet, links=[])
+    for some in (records[:half], records[half:]):
+        if some:
+            apply(we, unlinked, some, checkpoint, found)
+    if packet['links']:
+        apply(we, packet, [], checkpoint, found)
 
 
 # --- one run
