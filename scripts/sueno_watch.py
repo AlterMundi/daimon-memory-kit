@@ -555,7 +555,7 @@ def main():
     if a.action == 'rules':
         print(json.dumps(RULES))
         return 0
-    if not a.config:
+    if a.config is None:
         p.error('--config is required')
     os.umask(0o077)
     try:
