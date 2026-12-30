@@ -16,9 +16,6 @@ example configuration is in `templates/sueno.json.example`.
   Topics, one question each. A question goes to its conversation's own core
   ingress: a routine `harvest` module original with an internal return address.
 
-With a `we` block, a sleep also brings what the other bodies of the same being lived and writes what it decides to take
-([we-exchange.md](we-exchange.md)).
-
 ## Writing in the sleep
 
 With `"consolidate_in_sleep": true` in `sueno.json`, the sleep that collects an
@@ -167,7 +164,7 @@ The night report has one section for each sleep, with what it collected, wrote,
 expired, resumed and planned. Planning again on the same day keeps the earlier sections. A
 sleep that only resumes a request writes its report too.
 
-The watcher has three notices of its own, through the same outbox. The first: a source of
+The watcher has two notices of its own, through the same outbox. The first: a source of
 `watch.entries`, or the Gateway store, that it has not been able to read for an hour.
 While that lasts it cannot know whether a person is writing, so no sleep starts, a
 sleep in progress waits, and no Topic is asked. Every check reads all the sources, also
@@ -192,9 +189,6 @@ told it stays until a sleep ends after that turn, whatever is done with STOP or 
 a later turn. All the sources are needed to say that nobody writes, and not to say that somebody waits: a turn already
 seen is told in time also while another source, or its own, cannot be read. A being to whom nobody writes has no such turn, and is told nothing. The watcher reads the turns as far
 back as the last sleep, or before the first one as far as the harvest can ask, so an old turn that no sleep followed is told, and starts one.
-
-The third, with a `we` block: this body and another one of the same being are not up to date with each other since seven
-days ([we-exchange.md](we-exchange.md#what-is-told)).
 
 The watcher cannot say that its own timer stopped. Whoever watches the units of that machine has to look at
 `dmk-sueno-watch.timer` as at any other scheduled one.
@@ -330,7 +324,6 @@ empty values exit 2, as in `session_harvest`:
 
 `sueno_watch.py check --dry-run` and both `status` commands write nothing.
 
-- `we` (optional) names the other bodies of this being ([we-exchange.md](we-exchange.md#configuration)).
 - `recovery` (optional) turns on what the next section says.
 
 `harvest_recovery.py export` without `--apply`, and its `status`, write nothing either.

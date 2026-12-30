@@ -1,0 +1,11 @@
+[Unit]
+Description=DMK: bring what the other bodies of this being lived (model-free)
+Documentation=https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/we-exchange.md
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=10
+# Three tries, ten minutes apart, of the bodies that did not answer; one that is cut goes on in the next run.
+TimeoutStartSec=2h
+ExecStart=/usr/bin/python3 -B -I %h/.local/share/daimon-memory-kit/runtime/current/scripts/we_exchange.py run --tries 3 --config %h/.config/daimon-memory-kit/we.json

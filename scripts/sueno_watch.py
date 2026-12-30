@@ -24,8 +24,7 @@ also while STOP or a sleep in progress holds it, and a source that stays unreada
 UNREAD_TOLD_AFTER is told through the capture worker's alerts (`tell`), until a
 check reads it. So is a person's turn that waits NO_SLEEP_TOLD_AFTER with no sleep ended
 after it: that sleeps stopped happening is what no sleep can tell. A silent being has no
-such turn, and tells nothing. With `we` in sueno.json, so is another body of this being with
-which it is not up to date (we_exchange.py).
+such turn, and tells nothing.
 
 Rules:
 - wake when silence reaches watch.silence_hours (default 2.5, allowed 2 to 3);
@@ -314,29 +313,6 @@ def no_sleep(cfg, state, at):
                 count=0, since=first.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'))
 
 
-def no_exchange(cfg, state, at):
-    """The notices of the other bodies of this being that it is not up to date with since too long (`we_exchange.overdue`).
-    While that cannot be worked out, what was told stays, and the same age tells that (`we`)."""
-    if cfg.get('we') is None:
-        state.pop('we_since', None)
-        return []
-    if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import we_exchange
-    before = state.get('we_since', {})
-    try:
-        state['we_since'], late = we_exchange.overdue(cfg, before, at)
-    except Exception:  # noqa: BLE001 - the night report says what is wrong with it
-        state['we_since'] = dict(before, we=before.get('we', at.isoformat()))
-        since = iso_time(state['we_since']['we'])
-        late = [('we', since)] if at - since >= we_exchange.TOLD_AFTER else []
-        late += [(told['source'], iso_time(told['since'])) for told in state.get('told_unread') or []
-                 if told['state'] == 'no_exchange' and told['source'] != 'we']
-    return [dict(state='no_exchange', count=0, source=name, request=str(uuid.uuid5(
-        uuid.NAMESPACE_URL, f"sueno-watch:no-exchange:{cfg['watch']['state_dir']}:{name}")),
-        since=since.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')) for name, since in late]
-
-
 def tell(cfg, state, sources, at):
     """Keep since when each source cannot be read, and make the alerts say exactly those that have been
     so for UNREAD_TOLD_AFTER, and `no_sleep`. The outbox is opened only when that changes. `told_unread` is what it
@@ -358,10 +334,8 @@ def tell(cfg, state, sources, at):
     state['no_sleep'] = no_sleep(cfg, state, at)
     if state['no_sleep']:
         notices.append(state['no_sleep'])
-    since = state.get('we_since')
-    notices += no_exchange(cfg, state, at)
     changed = state.get('told_unread', []) != notices
-    if not changed and unread == before and state.get('we_since') == since:
+    if not changed and unread == before:
         return {}
     state.update(unread=unread, **({'told_unread': None} if changed else {}))
     write_json(state_path(cfg), state)

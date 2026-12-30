@@ -1,87 +1,95 @@
 # The bodies of one being keep up to date (/we)
 
 One being can live in several bodies, each on its own machine and with its own memory. They are one being living in
-several places at once, so none is a copy of another. `scripts/we_exchange.py` is what keeps them in step without anybody
-having to remember it. It runs when `sueno.json` has a `we` block, as part of the [sleep](sueno.md).
+several places at once, so none is a copy of another. `scripts/we_exchange.py` keeps them in step without anybody having to
+remember it: once a day, each body brings what the others have and it does not.
 
 It is only the trigger. It moves nothing by itself:
 
 - the signed events are moved by daimon-matrix (`daimon sync peer-pull`);
 - the memories are exported, recognized and written by [`same_being_sync.py`](same-being-native-sync.md).
 
-## What a sleep does
+## What a run does
 
-1. **It brings, at its end.** When the sleep has done its work, the body asks each of the others for what is new: first the
-   events, then the memory, until there is no more. Each body brings and none pushes, and the other one does not have to be
-   awake with a model. A laptop that was closed catches up in its next sleep. A sleep that is interrupted or stopped brings
-   nothing. A pull lasts at most 8 minutes; what is left goes on in the next one.
-2. **What arrives waits.** It is kept in `state_dir/arrived/`, apart from the memory. Events go to the signed ledger, where
-   daimon-matrix keeps them as received and not adopted.
-3. **A later sleep asks.** One conversation of the being gets the list (title, date, who lived it, the beginning of its
-   summary) and says what it takes and what it leaves, with why. `we_exchange.py show --n N` gives a whole one.
-4. **The sleep after that writes** what was taken, with the author and the date of who lived it, behind one recovery point.
-   What it left is not brought again, unless its body changes it.
+For each of the other bodies, first the events and then the memory, page by page until there is no more. Each body brings
+and none pushes. No model runs and nobody is woken, in this body or in the other.
 
-Nothing is overwritten. If both bodies changed the same record, both versions stay, and the question says that it is a
-changed version. A record of this memory that comes back unchanged is recognized and not asked about.
+**What was lived is taken in as it arrives**, with the body that lived it and its date. A memory that another body of the
+being lived is the being's own, so nobody is asked. An empty memory receives everything in its first run; that is not a
+special case.
 
-A conversation has one question at a time. The harvest and this one take turns with it, and this one uses a place of the
-sleep's budget. STOP and the person's return hold it as they hold the harvest. Whatever fails in it is said in the night
-report, and the harvest goes on.
+**Nothing is overwritten.** What both bodies changed stays in its two versions in both, and keeps nothing else waiting.
+What only one of them changed goes on as the same record, with its history.
+
+**What changes how a body acts is not applied.** Skills, instructions and settings go on being each body's own choice. The
+signed events stay as received and not adopted, as daimon-matrix keeps them.
+
+A run asks from what this memory has, so there is no list of what is left to do. One that was cut, or a record that
+`same_being_sync.py` refuses, is asked for again by the next one. A refused record keeps no other out.
+
+## When
+
+`dmk-we-exchange.timer` runs it once a day by itself, also if nobody writes to that body, and it does not depend on the
+[sleep](sueno.md). If the machine was off or suspended at that hour, it runs when it comes back. A body that does not answer
+is tried three times, ten minutes apart: a machine that has just started may have no network yet.
+
+The units are in `templates/systemd/`. To turn it off, disable the timer. If the timer stops by itself, nothing here can say
+it: whoever watches the units of that machine looks at it as at any other scheduled one.
 
 ## What is told
 
-A try that fails is said in the night report and nowhere else: that another body does not answer today is normal.
+A try that fails is only in the journal of the unit: that another body does not answer today is normal.
 
-There is one notice for each body, by age: **seven days** (`TOLD_AFTER`, one number of the kit) without a whole exchange with
-it, or with something of it waiting and no decision in all that time. It says since when. The [silence
-watcher](sueno.md#what-is-told) gives it, because no sleep can tell that none happens. It closes with the next whole
-exchange that is decided. If the block itself cannot be used, the same seven days tell that, as `we`.
+There is one notice for each body, by age: **seven days** (`TOLD_AFTER`, one number of the kit) without a whole exchange
+with it, with the date of the last one. A record that is refused counts as not whole. It closes with the next whole exchange.
 
-Seven days because a closed laptop, a weekend or a short trip are normal. Nothing is lost by waiting: a pull always starts
-from what this memory already has. The bodies' credentials are given for about 30 days, so a week leaves three to repair it.
+Seven days because a closed laptop, a weekend or a short trip are normal, and nothing is lost by waiting. The bodies'
+credentials are given for 30 days, so a week leaves three to repair it.
 
 ## Configuration
 
-Everything of one being is here and in the files that it names. The code is the same for every being.
+`~/.config/daimon-memory-kit/we.json`. Everything of one being is there and in the files that it names. The code is the same
+for every being.
 
 ```json
-"we": {
-  "state_dir": "/abs/state/dmk-sueno/we",
-  "decides": "<chat>:<thread>",
+{
+  "state_dir": "/abs/state/dmk-we",
   "binding": "/abs/config/we-binding.json",
   "backup_config": "/abs/config/backup.json",
+  "alerts_worker_profile": "/abs/worker.json",
   "bodies": {
     "laptop": {
       "events": [{"command": ["/abs/daimon", "--socket", "/abs/matrix.sock", "--client-config", "/abs/weave/client.json"],
                   "key_file": "/abs/weave/capability.key", "target": "embodiment:<of the laptop>"}],
-      "memory": ["ssh", "-o", "BatchMode=yes", "being@laptop"]
+      "memory": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "being@laptop"]
     }
   }
 }
 ```
 
 - `bodies` names the other bodies, each with `events`, `memory` or both. Bodies that share one memory have only events.
-  `events` is a list, since a machine can hold several signed bodies that pull for themselves.
+  `events` is a list, since a machine can hold several signed bodies that pull for themselves. The client and the key are
+  read in each run, because their renewal replaces them in place.
 - `memory` is the command that answers one page of the other body's memory: `same_being_sync.py serve` there. Over ssh, give
   the key only that, in the `authorized_keys` of the other machine; it reads and never writes:
 
       restrict,command="python3 -B /abs/runtime/current/scripts/same_being_sync.py serve --database /abs/library.db --binding /abs/we-binding.json" ssh-ed25519 …
 
 - `binding` is this memory's own, with the five fields of `same_being_sync.py`. **It names the memory for its whole life.**
-  Its fields are part of what identifies each record in the exchange: with another one, every record would arrive at the other bodies again
-  as a different one. When the body that it names retires, the binding stays as it is.
-- `backup_config` is the one of `backupctl.py`; the memory is the database that it names.
-- `decides` is a conversation that the harvest profile already names. `consolidate_in_sleep` must be true.
-- `legacy` (optional) is the list of `--legacy-…` options of `same_being_sync.py`, for a memory with records of the exchange
-  that came before it.
+  Its fields are part of what identifies each record in the exchange: with another one, every record would arrive at the
+  other bodies again as a different one. When the body that it names retires, the binding stays as it is.
+- `backup_config` is the one of `backupctl.py`; the memory is the database that it names. A run that writes has one recovery
+  point.
+- `alerts_worker_profile` is the one of [`sueno.json`](sueno.md#configuration): it says where the notice goes. Without it,
+  the notice is only in the journal.
+- `legacy` (optional) is the list of `--legacy-…` options of `same_being_sync.py apply`, for a memory with records of the
+  exchange that came before it.
 
-The other body has the same block, with this one in `bodies`. Each one works also while the other has none.
+The other body has the same file, with this one in `bodies`. Each one works also while the other has none.
 
 ## By hand
 
-    we_exchange.py status --config sueno.json     dates and numbers, no text
-    we_exchange.py pull   --config sueno.json     bring now; it writes nothing in memory
-    we_exchange.py show   --config sueno.json --n N
+    we_exchange.py run    --config we.json     now, one try
+    we_exchange.py status --config we.json     the dates, no text
 
 The text of conversations, the goals and the commissions do not travel. A conversation is of one machine.

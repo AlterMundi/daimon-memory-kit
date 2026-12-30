@@ -1,23 +1,26 @@
-"""The bodies of one being keep up to date by themselves (scripts/we_exchange.py), through real sleeps: two real memories, the
-one of this body and another's, served by same_being_sync as the other machine would. The core, the engine flag and
-daimon-matrix's client are synthetic."""
+"""The bodies of one being keep up to date by themselves (scripts/we_exchange.py): real memories, each served by
+same_being_sync as the other machine would, and the command that the daily timer runs. daimon-matrix's client is synthetic."""
 import datetime as dt
 import json
 import os
+import re
+import shlex
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-import harvest_sueno
 import same_being_sync as sync
-import session_harvest as harvest
-import sueno_watch
 import we_exchange
-from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    ONE_PRACTICE, answering_turn, core_profile, core_store, harvest_original, profile, put_docs)
-from tests.test_sueno import DAY, SCRIPTS, human_turn, nights, watched  # noqa: F401 - fixtures
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'scripts'
+NOW = dt.datetime(2026, 12, 5, 9, tzinfo=dt.timezone.utc)
+DAY = dt.timedelta(days=1)
 
 PEER = r'''#!{python}
 """daimon --capability-key-fd N ... sync peer-pull: pages of events, as the control file says."""
@@ -27,32 +30,40 @@ here = Path(__file__).parent
 args = sys.argv[1:]
 value = lambda name: args[args.index(name) + 1]
 assert os.read(int(value('--capability-key-fd')), 99) == b'a key' and value('--target-embodiment-id') == 'embodiment:cata'
-with open(here / 'peer-calls', 'a') as calls:
+assert args[args.index('sync'):][:2] == ['sync', 'peer-pull']
+with open(here / 'calls', 'a') as calls:
     calls.write(value('--sync-request-id') + '\n')
-pages = json.loads((here / 'peer-pages').read_text())
+pages = json.loads((here / 'pages').read_text())
 if not pages:
     print('a private text', file=sys.stderr)
     sys.exit(4)
-(here / 'peer-pages').write_text(json.dumps(pages[1:] or [[0, False]]))
+(here / 'pages').write_text(json.dumps(pages[1:] or [[0, False]]))
 print(json.dumps(dict(schema='dm.cli.result/v1', response=dict(ok=True, result=dict(events=pages[0][0], more=pages[0][1])))))
 '''
 
 
-class Memory:
-    """One body's memory, used through DMK's own command."""
+class Body:
+    """One body with its memory, used through DMK's own commands."""
 
-    def __init__(self, db, name):
-        self.db, self.name = Path(db), name
-        self.db.parent.mkdir(exist_ok=True)
-        self.binding = self.db.parent / f'{name}-we-binding.json'
+    def __init__(self, root, name):
+        self.root, self.name, self.db = root / name, name, root / name / 'library.db'
+        self.root.mkdir()
         self.owner = dict(being_ref='being', body_ref=name, embodiment_id=f'embodiment:{name}',
                           incarnation_id=f'incarnation:{name}', pool_lineage=f'pool-{name}')
-        self.binding.write_text(json.dumps(self.owner))
-        self.serve = [sys.executable, '-B', str(SCRIPTS / 'same_being_sync.py'), 'serve', '--database', str(db),
-                      '--binding', str(self.binding)]
+        self.write('binding.json', self.owner)
+        self.write('backup.json', dict(database=str(self.db), snapshots=dict(
+            directory=str(self.root / 'checkpoints'), max_count=3, max_bytes=2 ** 27, min_free_bytes=1, keep_latest=2, pins=[],
+            retention_scope='database')))
+        self.serve = [sys.executable, '-B', str(SCRIPTS / 'same_being_sync.py'), 'serve', '--database', str(self.db),
+                      '--binding', str(self.root / 'binding.json')]
+        self.run('m.init_db()')
+
+    def write(self, name, value):
+        (self.root / name).write_text(value if isinstance(value, str) else json.dumps(value))
+        return str(self.root / name)
 
     def run(self, code, *args):
-        env = {'PATH': '/usr/bin:/bin', 'HMK_DB_PATH': str(self.db), 'HMK_AGENT_MEMORY_BASE': str(self.db.parent),
+        env = {'PATH': '/usr/bin:/bin', 'HMK_DB_PATH': str(self.db), 'HMK_AGENT_MEMORY_BASE': str(self.root),
                'PYTHONPATH': str(SCRIPTS)}
         return json.loads(subprocess.run([sys.executable, '-B', '-c', 'import json, sys, memoryctl as m; a = json.loads('
                                           f'sys.argv[1]); print(json.dumps({code}))', json.dumps(args)], env=env, check=True,
@@ -69,397 +80,331 @@ class Memory:
         self.run('m.add_link(a[0], a[1], "supports")', one, other)
 
     def rows(self, query='SELECT raw FROM chapters ORDER BY id'):
-        import sqlite3
-        from contextlib import closing
         with closing(sqlite3.connect(self.db)) as con:
-            return [row[0] if len(row) == 1 else row for row in con.execute(query)]
+            return [row[0] for row in con.execute(query)]
+
+    def configure(self, bodies, **more):
+        self.config = self.write('we.json', dict(dict(
+            state_dir=str(self.root / 'we'), binding=str(self.root / 'binding.json'),
+            backup_config=str(self.root / 'backup.json'), bodies=bodies), **more))
+
+    def exchange(self, *args):
+        """What a run says."""
+        done = subprocess.run([sys.executable, '-B', '-I', str(SCRIPTS / 'we_exchange.py'), 'run', '--config', self.config, *args],
+                              env={'PATH': '/usr/bin:/bin', 'SUENO_NOW': os.environ['SUENO_NOW']}, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    def checkpoints(self):
+        path = self.root / 'checkpoints/control/operations.json'
+        return [e['state'] for e in json.loads(path.read_text())['entries'].values()] if path.exists() else []
 
 
 @pytest.fixture
-def two(nights, tmp_path):  # noqa: F811
-    s = nights
-    here, cata = Memory(s.db, 'itaca'), Memory(tmp_path / 'cata' / 'library.db', 'cata')
-    cata.run('m.init_db()')
-    peer = tmp_path / 'peer'
-    peer.mkdir()
-    (peer / 'daimon').write_text(PEER.format(python=sys.executable))
-    (peer / 'daimon').chmod(0o755)
-    (peer / 'key').write_text('a key')
-    s.pages = lambda *pages: (peer / 'peer-pages').write_text(json.dumps(pages))
-    s.pages([0, False])
-    s.peer_calls = lambda: (peer / 'peer-calls').read_text().split()
-    backup = tmp_path / 'backup.json'
-    backup.write_text(json.dumps(dict(database=str(s.db), snapshots=dict(
-        directory=str(tmp_path / 'checkpoints'), max_count=3, max_bytes=2 ** 27, min_free_bytes=1, keep_latest=2, pins=[],
-        retention_scope='database'))))
-    s.we = dict(state_dir=str(tmp_path / 'we'), decides='100:2', binding=str(here.binding), backup_config=str(backup),
-                bodies=dict(cata=dict(memory=cata.serve, events=[dict(
-                    command=[str(peer / 'daimon')], key_file=str(peer / 'key'), target='embodiment:cata')])))
-    s.configure(we=s.we, consolidate_in_sleep=True)
-    s.here, s.cata = here, cata
-    s.state = lambda: we_exchange.load_state(s.we)
+def two(tmp_path, monkeypatch):
+    """`itaca` and `cata`, each configured to bring from the other."""
+    here, cata = Body(tmp_path, 'itaca'), Body(tmp_path, 'cata')
+    here.configure(dict(cata=dict(memory=cata.serve)))
+    cata.configure(dict(itaca=dict(memory=here.serve)))
 
-    def question():
-        """(its id, its text) of the open question."""
-        asked = s.state()['asked']
-        [text] = [e['payload']['text'] for e in s.journal() if e['dedup'] == f"harvest:{asked['id']}"]
-        return asked['id'], text
-
-    def decide(value, **more):
-        rid, _ = question()
-        put_docs(core_store(s.profile), harvest_original(rid),
-                 *answering_turn(f'o-{rid[:12]}', value if isinstance(value, str) else f'<we>{json.dumps(value)}</we>', **more))
-    s.question, s.decide = question, decide
-
-    def quiet():
-        """A sleep in which the harvest's own question, if there is one, has been answered."""
-        for rid in list(harvest.pending_requests(s.profile)):
-            s.answer(rid, '<harvest>{"items":[]}</harvest>')
-        s.night()
-        return s.report().split('\n## Sleep ')[-1]
-    s.quiet = quiet
-    return s
+    def at(moment):
+        monkeypatch.setenv('SUENO_NOW', moment.isoformat())
+    at(NOW)
+    return SimpleNamespace(here=here, cata=cata, tmp=tmp_path, at=at)
 
 
-def exchange(s, value, sleeps=6):
-    """Sleeps until the question is asked, the answer, and the sleep that writes it."""
-    for _ in range(sleeps):
-        if (s.state()['asked'] or {}).get('admitted'):
-            break
-        s.quiet()
-    s.decide(value)
-    return s.quiet()
+@pytest.fixture
+def peer(two):
+    """daimon-matrix's client, as one lane of events from cata."""
+    root = two.tmp / 'peer'
+    root.mkdir()
+    (root / 'daimon').write_text(PEER.format(python=sys.executable))
+    (root / 'daimon').chmod(0o755)
+    (root / 'key').write_text('a key')
+    lane = dict(command=[str(root / 'daimon')], key_file=str(root / 'key'), target='embodiment:cata')
+    return SimpleNamespace(lane=lane, pages=lambda *pages: (root / 'pages').write_text(json.dumps(pages)),
+                           calls=lambda: (root / 'calls').read_text().split())
 
 
-def test_what_another_body_lived_arrives_waits_is_decided_and_is_written(two):
-    s = two
-    first, second = s.cata.add('A walk', 'we walked by the river'), s.cata.add('A dinner', 'we cooked for six')
-    s.cata.link(first, second)
-    s.cata.add('A test', 'nothing of this lasts')
-    s.pages([128, True], [7, False])
-    report = s.quiet()
-    assert '/we cata: 135 new events, 3 new records' in report and len(set(s.peer_calls())) == 2
-    assert s.here.rows() == []  # it arrived, and nobody decided: nothing of it is in memory
-    for _ in range(3):
-        if s.state()['asked']:
-            break
-        s.quiet()
-    rid, text = s.question()
-    assert '1. A walk · 2023-11-14 · lived by fixture.claude@cata · episodes: we walked by the river' in text
-    assert s.here.rows() == []
-    s.decide(dict(take='all', leave=[dict(n=3, why='only a test')]))
-    assert 'of 3 record(s), 2 taken and 1 left' in s.quiet()
-    assert s.here.rows() == ['we walked by the river', 'we cooked for six']
-    assert [json.loads(m)['source_instance'] for m in s.here.rows('SELECT source_metadata_json FROM chapters')] == [
-        'fixture.claude@cata'] * 2
-    assert s.here.rows('SELECT link_type FROM chapter_links') == ['supports']
-    assert not list((s.tmp / 'we').glob('arrived/*/*')) and not list((s.tmp / 'we').glob('*.tmp'))
-    assert [e['state'] for e in json.loads((s.tmp / 'checkpoints/control/operations.json').read_text())['entries'].values()] == [
-        'complete']
-    for _ in range(3):  # what was taken and what was left are not brought again
-        assert '0 new records' in s.quiet() and s.state()['asked'] is None
-    s.cata.revise(3, 'it lasted after all')  # one left out that its body changed is another one
-    assert '1 new records' in s.quiet()
+# What closes it (SabioFable, 2026-12-30).
+
+def test_an_empty_memory_receives_everything_in_one_run_and_the_second_one_brings_nothing(two):
+    first, second = two.here.add('A walk', 'we walked by the river'), two.here.add('A dinner', 'we cooked for six')
+    two.here.link(second, first)
+    two.here.revise(first, 'we walked by the river, in the rain')
+    assert two.cata.exchange() == '/we itaca: 2 new records\n'
+    assert two.cata.rows() == ['we walked by the river, in the rain', 'we cooked for six']
+    assert [json.loads(m)['source_instance'] for m in two.cata.rows('SELECT source_metadata_json FROM chapters')] == [
+        'fixture.claude@itaca'] * 2
+    assert two.cata.rows('SELECT event_ts FROM chapters') == [1700000000] * 2
+    assert two.cata.rows('SELECT link_type FROM chapter_links') == ['supports']
+    before = two.cata.db.read_bytes()
+    assert two.cata.exchange() == '/we itaca: 0 new records\n' and two.cata.db.read_bytes() == before
+    assert two.cata.checkpoints() == ['complete'] and not list((two.cata.root / 'we').glob('*.tmp'))
+    # The other one gets back what is its own: neither a copy nor a change.
+    assert two.here.exchange() == '/we cata: 0 new records\n' and two.here.exchange() == '/we cata: 0 new records\n'
+    assert two.here.rows() == ['we walked by the river, in the rain', 'we cooked for six']
 
 
-def test_both_bodies_change_the_same_one_and_the_two_versions_stay(two):
-    s = two
-    mine = s.here.add('A song', 'as it was written here')
-    back = dict(s.we, state_dir=str(s.tmp / 'we-cata'), binding=str(s.cata.binding), bodies=dict(itaca=dict(memory=s.here.serve)))
-    (s.tmp / 'backup-cata.json').write_text((s.tmp / 'backup.json').read_text().replace(str(s.db), str(s.cata.db)).replace(
-        'checkpoints', 'checkpoints-cata'))
-    back['backup_config'] = str(s.tmp / 'backup-cata.json')
-    cfg = dict(sueno_watch.load(s.cfg), we=back)
-    assert we_exchange.pull(cfg) == ['/we itaca: 1 new records']
-    state = we_exchange.load_state(back)
-    state['taken'] = [key for key, *_ in we_exchange.undecided(back, state)]
-    we_exchange.write(back, state, lambda effect: None, [])
-    assert s.cata.rows() == ['as it was written here']
-    s.cata.revise(1, 'as it was sung there')
-    s.here.revise(mine, 'as it is sung here now')
-    exchange(s, dict(take='all'))
-    assert s.here.rows() == ['as it is sung here now', 'as it was sung there']
-    assert '1. A song · 2023-11-14 · lived by fixture.claude@itaca · episodes · CHANGED THERE' in json.dumps(s.journal(), ensure_ascii=False)
-    s.quiet()
-    assert '0 new records' in s.quiet()
+def test_a_body_that_nobody_writes_to_has_what_its_sibling_learned_yesterday(two):
+    """The command of the unit that the timer starts, and nothing else of the kit: no sleep, no person, no conversation."""
+    for day in range(8):
+        two.here.add(f'Day {day}', f'what was learned on day {day}')
+        two.at(NOW + day * DAY)
+        [line] = re.findall('^ExecStart=(.*)$', (ROOT / 'templates/systemd/dmk-we-exchange.service').read_text(), re.M)
+        argv = shlex.split(line.replace('%h/.local/share/daimon-memory-kit/runtime/current/scripts', str(SCRIPTS)).replace(
+            '%h/.config/daimon-memory-kit/we.json', two.cata.config))
+        assert '%h' not in ' '.join(argv) and argv[:3] == ['/usr/bin/python3', '-B', '-I']
+        subprocess.run([sys.executable, *argv[1:]], check=True, capture_output=True)
+        assert two.cata.rows()[-1] == f'what was learned on day {day}'
+    timer = (ROOT / 'templates/systemd/dmk-we-exchange.timer').read_text()
+    assert 'OnCalendar=*-*-* ' in timer and 'Persistent=true' in timer
 
 
-def test_what_was_mine_comes_back_without_a_question_or_a_copy(two):
-    s = two
-    s.here.add('A song', 'mine')
-    back = dict(state_dir=str(s.tmp / 'x'), binding=str(s.cata.binding), backup_config=str(s.tmp / 'b.json'),
-                decides='100:2', bodies=dict(itaca=dict(memory=s.here.serve)))
-    (s.tmp / 'b.json').write_text((s.tmp / 'backup.json').read_text().replace(str(s.db), str(s.cata.db)).replace(
-        'checkpoints', 'other-checkpoints'))
-    we_exchange.pull(dict(sueno_watch.load(s.cfg), we=back))
-    state = we_exchange.load_state(back)
-    state['taken'] = [key for key, *_ in we_exchange.undecided(back, state)]
-    we_exchange.write(back, state, lambda effect: None, [])
-    theirs = s.cata.add('An answer', 'to that song')
-    s.cata.link(theirs, 1)
-    s.quiet()
-    exchange(s, dict(take='all'))
-    s.quiet()
-    s.quiet()
-    assert s.here.rows() == ['mine', 'to that song']
-    assert s.here.rows('SELECT count(*) FROM chapter_links') == [1]  # it hangs from the one that was here
+def test_one_that_both_changed_keeps_its_two_versions_and_holds_nothing_else(two):
+    song = two.here.add('A song', 'as it was written')
+    two.cata.exchange()
+    two.cata.revise(1, 'as it was sung there')
+    two.here.revise(song, 'as it is sung here')
+    two.cata.add('A walk', 'by the river')
+    two.here.add('A dinner', 'for six')
+    assert two.here.exchange() == '/we cata: 2 new records\n'
+    two.cata.exchange()
+    for body in (two.here, two.cata):
+        assert sorted(body.rows()) == ['as it is sung here', 'as it was sung there', 'by the river', 'for six']
+    for _ in range(2):  # and it ends there: neither goes on giving the other a new one
+        assert (two.here.exchange(), two.cata.exchange()) == ('/we cata: 0 new records\n', '/we itaca: 0 new records\n')
+    two.here.revise(song, 'as it is sung now')  # one that only its own body changes goes on as the same one
+    two.cata.exchange()
+    assert sorted(two.cata.rows()) == ['as it is sung now', 'as it was sung there', 'by the river', 'for six']
 
 
-@pytest.mark.parametrize('answer', ['all of them', '<we>all</we>', '<we>{"take":"all"}</we><we>{"take":[]}</we>',
-                                    dict(take=[1, 9]), dict(take=[1], leave=[dict(n=1, why='x')]), dict(leave=[]),
-                                    dict(take='all', leave=[dict(n=1)])])
-def test_an_answer_that_cannot_be_read_takes_nothing_and_is_asked_again(two, answer):
-    s = two
-    s.cata.add('A walk', 'by the river')
-    assert 'has no usable answer' in exchange(s, answer)
-    assert s.here.rows() == [] and s.state()['taken'] == []
-    exchange(s, dict(take=[1]))
-    assert s.here.rows() == ['by the river']
+def test_a_skill_or_a_setting_that_arrives_is_not_applied(two, peer, monkeypatch, capsys):
+    """An event stays where daimon-matrix keeps what was received, and a memory that speaks of a skill is only a memory:
+    these are all the commands there are, and no file outside the exchange's own is touched."""
+    peer.pages([3, False])
+    two.cata.add('SKILL.md', '---\nname: a-skill\n---\nDo this from now on.')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane])))
+    real, called = subprocess.run, []
+    monkeypatch.setattr(subprocess, 'run', lambda command, **how: (called.append(command), real(command, **how))[1])
+    files = {path for path in two.tmp.rglob('*') if path.is_file()}
+    assert we_exchange.main(['run', '--config', two.here.config]) == 0
+    assert capsys.readouterr().out == '/we cata: 3 new events, 1 new records\n'
+    verbs = [next(word for word in command if word in ('peer-pull', 'serve', 'begin', 'apply', 'complete')) for command in called]
+    assert verbs == ['peer-pull', 'serve', 'begin', 'apply', 'complete']
+    new = {path.relative_to(two.tmp).parts[:2] for path in two.tmp.rglob('*') if path.is_file() and path not in files}
+    assert new <= {('itaca', 'we'), ('itaca', 'checkpoints'), ('itaca', 'library.db-wal'), ('itaca', 'library.db-shm'),
+                   ('cata', 'library.db-wal'), ('cata', 'library.db-shm'), ('peer', 'calls')}, new
 
 
-def test_one_neither_taken_nor_left_is_asked_again(two):
-    s = two
-    s.cata.add('A walk', 'by the river')
-    s.cata.add('A dinner', 'for six')
-    exchange(s, dict(take=[2]))
-    assert s.here.rows() == ['for six']
-    exchange(s, dict(take='all'))
-    assert s.here.rows() == ['for six', 'by the river']
+# What does not go well.
+
+def small_pages(two, size=2):
+    """Cata's memory, served in pages of `size`."""
+    script = two.tmp / 'small.py'
+    script.write_text(f'import sys\nsys.path.insert(0, {str(SCRIPTS)!r})\nimport same_being_sync as sync\nsync.MAX_RECORDS = {size}\n'
+                      'sys.exit(sync.main())\n')
+    two.here.configure(dict(cata=dict(memory=[sys.executable, '-B', str(script), *two.cata.serve[3:]])))
 
 
-def test_the_harvest_and_this_ask_the_same_conversation_by_turns(two):
-    s = two
-    s.cata.add('A walk', 'by the river')
-    asked = []
-    for n in range(8):
-        s.cata.add(f'Day {n}', f'what was lived on day {n}')
-        for rid in list(harvest.pending_requests(s.profile)):
-            s.answer(rid, ONE_PRACTICE.format(f'a practice of day {n} that holds in every project'))
-        if (s.state()['asked'] or {}).get('admitted'):
-            s.decide(dict(take='all'))
-        from tests.test_session_harvest import add_codex_turn
-        add_codex_turn(s.tmp, 100 + n, int(s.at.timestamp() * 1000))
-        s.night()
-        we, own = bool(s.state()['asked']), bool([1 for _, record in s.pending().values() if record['destination'] == '100:2'])
-        assert not (we and own)
-        asked.append('we' if we else 'own' if own else '-')
-    assert 'we' in asked and 'own' in asked and 'we we' not in ' '.join(asked), asked
+def in_process(two, capsys, *args):
+    assert we_exchange.main(['run', '--config', two.here.config, *args]) == 0
+    return capsys.readouterr().out
 
 
-def test_a_body_that_does_not_answer_is_said_in_the_report_and_what_the_others_have_goes_on(two):
-    s = two
-    s.pages()
-    s.cata.add('A walk', 'by the river')
-    report = s.quiet()
-    assert 'events not brought whole (it ended with code 4' in report and '1 new records' in report
-    assert 'last whole exchange: never' in report and 'private' not in report
-    s.configure(we=dict(s.we, bodies=dict(gone=dict(memory=['/nowhere/ssh', 'gone']), **s.we['bodies'])))
-    s.pages([3, False])
-    report = s.quiet()
-    assert '/we gone: records not brought whole (it could not be called (FileNotFoundError))' in report
-    assert '/we cata: 3 new events, 0 new records\n' in report
-    assert s.told() == {}
-
-
-def test_a_cut_pull_goes_on_in_the_next_sleep(two, monkeypatch):
-    s = two
-    monkeypatch.setattr(sync, 'MAX_RECORDS', 2)
-    small = s.tmp / 'small.py'
-    small.write_text(f'import sys\nsys.path.insert(0, {str(SCRIPTS)!r})\nimport same_being_sync as sync\nsync.MAX_RECORDS = 2\n'
-                     'sys.exit(sync.main())\n')
-    s.we['bodies']['cata']['memory'] = [sys.executable, '-B', str(small), *s.cata.serve[3:]]
-    s.configure(we=s.we)
-    for n in range(5):
-        s.cata.add(f'Day {n}', f'what was lived on day {n}')
-    real, calls = we_exchange.run_json, []
+def test_links_between_pages_and_one_that_is_cut_goes_on_from_what_is_here(two, monkeypatch, capsys):
+    ids = [two.cata.add(f'Day {n}', f'what was lived on day {n}') for n in range(5)]
+    two.cata.link(ids[0], ids[4])
+    two.cata.link(ids[3], ids[1])
+    small_pages(two)
+    real, pages = we_exchange.run_json, []
 
     def cut(command, **how):
-        calls.append(command)
-        if 'serve' in command and sum('serve' in one for one in calls) == 2:
-            raise ValueError('it did not answer in time')
+        if 'serve' in command:
+            pages.append(command)
+            if len(pages) == 2:
+                raise ValueError('it did not answer in time')
         return real(command, **how)
     monkeypatch.setattr(we_exchange, 'run_json', cut)
-    assert 'records not brought whole (it did not answer in time)' in s.quiet()
-    assert len(we_exchange.undecided(s.we, s.state())) == 2
-    assert '3 new records' in s.quiet()
-    exchange(s, dict(take='all'))
-    exchange(s, dict(take='all'))  # the first one was asked with what had arrived by then
-    assert sorted(s.here.rows()) == [f'what was lived on day {n}' for n in range(5)]
+    assert '2 new records, not brought whole (it did not answer in time). Last whole exchange: never' in in_process(two, capsys)
+    assert in_process(two, capsys) == '/we cata: 3 new records\n'
+    assert two.here.rows() == [f'what was lived on day {n}' for n in range(5)]
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [2]
+    assert in_process(two, capsys) == '/we cata: 0 new records\n'
 
 
-def test_a_record_that_is_refused_does_not_keep_the_others_out_and_is_told_by_its_age(two, monkeypatch):
-    s = two
+def test_a_link_to_one_of_mine_finds_it(two):
+    two.here.add('A song', 'mine')
+    two.cata.exchange()
+    two.cata.link(two.cata.add('An answer', 'to that song'), 1)
+    two.here.exchange()
+    assert two.here.rows() == ['mine', 'to that song'] and two.here.rows('SELECT count(*) FROM chapter_links') == [1]
+
+
+def test_a_record_that_is_refused_keeps_nothing_else_out_and_is_asked_for_again(two, monkeypatch, capsys):
     for n in range(4):
-        s.cata.add(f'Day {n}', f'what was lived on day {n}')
+        two.cata.add(f'Day {n}', f'what was lived on day {n}')
     real = we_exchange.call
 
     def refuse(we, script, *args):
         if 'apply' in args and 'day 2' in Path(args[args.index('--packet') + 1]).read_text():
-            raise ValueError('it ended with code 1')
+            raise ValueError('it ended with code 1 and no answer that can be read')
         return real(we, script, *args)
     monkeypatch.setattr(we_exchange, 'call', refuse)
-    report = exchange(s, dict(take='all'))
-    assert '3 record(s) of the other bodies written; 1 not written' in report
-    assert len(s.here.rows()) == 3 and len(s.state()['taken']) == 1
+    assert '3 new records, 1 refused by same_being_sync. Last whole exchange: never' in in_process(two, capsys)
     monkeypatch.setattr(we_exchange, 'call', real)
-    s.quiet()
-    assert len(s.here.rows()) == 4 and s.state()['taken'] == []
+    assert in_process(two, capsys) == '/we cata: 1 new records\n' and len(two.here.rows()) == 4
 
 
-@pytest.mark.parametrize('point', ['decided', 'written'])
-def test_a_sleep_cut_while_it_writes_goes_on_and_writes_each_one_once(two, monkeypatch, point):
-    s = two
-    s.cata.add('A walk', 'by the river')
-    for _ in range(4):
-        if s.state()['asked']:
-            break
-        s.quiet()
-    s.decide(dict(take='all'))
+@pytest.mark.parametrize('command', ['begin', 'apply', 'complete'])
+@pytest.mark.parametrize('when', ['before', 'after'])
+def test_a_run_that_dies_goes_on_with_its_recovery_point_and_writes_each_one_once(two, monkeypatch, capsys, command, when):
+    two.cata.add('A walk', 'by the river')
     real = we_exchange.call
 
     class Cut(BaseException):
         pass
 
     def cut(we, script, *args):
-        if point == 'written':
-            real(we, script, *args)
-        raise Cut
+        if command in args:
+            if when == 'after':
+                real(we, script, *args)
+            raise Cut
+        return real(we, script, *args)
     monkeypatch.setattr(we_exchange, 'call', cut)
     with pytest.raises(Cut):
-        s.quiet()
+        we_exchange.main(['run', '--config', two.here.config])
     monkeypatch.setattr(we_exchange, 'call', real)
-    s.sh('night')
-    assert s.here.rows() == ['by the river']
-    entries = json.loads((s.tmp / 'checkpoints/control/operations.json').read_text())['entries']
-    assert [e['state'] for e in entries.values()] == ['complete'] and s.state()['checkpoint'] is None
+    in_process(two, capsys)
+    assert two.here.rows() == ['by the river'] and two.here.checkpoints() == ['complete']
+    assert not list((two.here.root / 'we').glob('*.tmp'))
 
 
-@pytest.mark.parametrize('arrives', ['stop', 'human'])
-def test_stop_or_a_human_holds_the_writing(two, monkeypatch, arrives):
-    s = two
-    s.cata.add('A walk', 'by the river')
-    for _ in range(4):
-        if s.state()['asked']:
-            break
-        s.quiet()
-    s.decide(dict(take='all'))
-    real = harvest_sueno.guard
+def test_a_recovery_point_that_cannot_be_closed_is_said_and_the_next_run_closes_it(two, monkeypatch, capsys):
+    two.cata.add('A walk', 'by the river')
+    real = we_exchange.call
 
-    def guard(cfg, effect):
-        if effect == 'writing':
-            if arrives == 'stop':
-                s.outbox.mkdir(exist_ok=True)
-                s.stop.touch()
-            else:
-                human_turn(s.gateway, s.at + 4 * dt.timedelta(hours=1))
-        return real(cfg, effect)
-    monkeypatch.setattr(harvest_sueno, 'guard', guard)
-    s.quiet()
-    assert s.here.rows() == [] and len(s.state()['taken']) == 1
-    monkeypatch.setattr(harvest_sueno, 'guard', real)
+    def refuse(we, script, *args):
+        if 'complete' in args:
+            raise ValueError('it did not answer in time')
+        return real(we, script, *args)
+    monkeypatch.setattr(we_exchange, 'call', refuse)
+    assert 'stays open (it did not answer in time)' in in_process(two, capsys) and two.here.checkpoints() == ['pending']
+    monkeypatch.setattr(we_exchange, 'call', real)
+    in_process(two, capsys)
+    assert two.here.checkpoints() == ['complete']
 
 
-def test_stop_brings_nothing(two):
-    s = two
-    s.outbox.mkdir(exist_ok=True)
-    s.stop.touch()
-    [line] = we_exchange.pull(sueno_watch.load(s.cfg))
-    assert line.count('STOP is present') == 2 and not (s.tmp / 'peer/peer-calls').exists()
+def test_events_go_page_by_page_and_what_fails_with_them_does_not_hold_the_memory(two, peer):
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane, peer.lane])))
+    peer.pages([128, True], [7, False])
+    assert two.here.exchange() == '/we cata: 135 new events, 1 new records\n'
+    assert len(set(peer.calls())) == 3
+    peer.pages()
+    said = two.here.exchange()
+    assert '0 new events, 2 of 2 not brought whole (it ended with code 4' in said and 'private' not in said
+    assert '0 new records. Last whole exchange: 2026-12-05T09:00' in said
+
+
+def test_bodies_that_share_a_memory_exchange_only_events(two, peer):
+    peer.pages([2, False])
+    two.here.configure(dict(codex=dict(events=[peer.lane])), binding=None, backup_config=None)
+    assert two.here.exchange() == '/we codex: 2 new events\n'
+
+
+def test_a_body_that_does_not_answer_is_tried_again_and_the_others_are_not(two, monkeypatch, capsys):
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(gone=dict(memory=['/nowhere/ssh', 'gone']), cata=dict(memory=two.cata.serve)))
+    waits = []
+    monkeypatch.setattr(we_exchange, 'time', SimpleNamespace(sleep=waits.append))
+    said = in_process(two, capsys, '--tries', '3').splitlines()
+    assert waits == [600, 600] and [line.split(':')[0] for line in said] == ['/we gone', '/we cata', '/we gone', '/we gone']
+    assert 'it could not be called (FileNotFoundError)' in said[0] and two.here.rows() == ['by the river']
+
+
+def test_two_runs_at_once_never_write_together(two, capsys):
+    with we_exchange.alone(we_exchange.load(two.here.config)):
+        assert we_exchange.main(['run', '--config', two.here.config]) == 1
+    assert 'another run' in capsys.readouterr().err
 
 
 # The one notice, by age.
 
-def test_a_week_without_a_whole_exchange_is_told_once_and_the_next_one_closes_it(two, watched):  # noqa: F811
-    s = two
-    s.quiet()
-    good = s.at
-    s.configure(alerts_worker_profile=str(s.worker))
-    while s.at - good < 7 * DAY - dt.timedelta(hours=3):
-        s.check(120)
-        assert 'no_exchange' not in s.told()
-    s.check(200)
-    [(summary, action)] = s.told()['no_exchange']
-    assert 'cata' in summary and good.strftime('%Y-%m-%dT%H:%M:%SZ') in summary and 'we_exchange.py status' in action
-    we_exchange.pull(sueno_watch.load(s.cfg))
-    s.check()
-    assert 'no_exchange' not in s.told()
+def test_a_week_without_a_whole_exchange_is_told_and_the_next_one_closes_it(two):
+    from capture_inbox import Inbox
+    from provider_status import Alerts
+    binding = dict(subject='fixture')
+    inbox = Inbox(two.tmp / 'capture.sqlite', binding)
+    worker = two.here.write('worker.json', dict(binding=two.here.write('worker-binding.json', binding), inbox=str(inbox.path)))
+    gone, there = dict(cata=dict(memory=['/nowhere/ssh'])), dict(cata=dict(memory=two.cata.serve))
+    told = lambda: [row['state'] for row in Alerts(inbox).status()['alerts']]
+    for first in (gone, there):  # never one, and one that was whole and then stopped
+        start = NOW if first is gone else NOW + 20 * DAY
+        two.at(start)
+        two.here.configure(first, alerts_worker_profile=worker)
+        two.here.exchange()
+        two.here.configure(gone, alerts_worker_profile=worker)
+        before = told()
+        for day in range(1, 7):
+            two.at(start + day * DAY)
+            assert 'notices' not in two.here.exchange()
+        two.at(start + 7 * DAY)
+        assert 'notices: 1 open' in two.here.exchange() and told() == [*before, 'open']
+        with inbox.connect() as con:
+            [(problem,)] = con.execute("SELECT problem_json FROM operational_alerts WHERE state='open'").fetchall()
+        assert json.loads(problem)['harvest']['since'] == start.strftime('%Y-%m-%dT%H:%M:%SZ')
+        two.at(start + 9 * DAY)
+        two.here.configure(there, alerts_worker_profile=worker)
+        assert 'notices' not in two.here.exchange() and told() == [*before, 'resolved']
 
 
-def test_what_nobody_decides_for_a_week_is_told_although_every_exchange_is_whole(two, watched):  # noqa: F811
-    s = two
-    s.cata.add('A walk', 'by the river')
-    first = s.at
-    while s.at - first < 8 * DAY:
-        we_exchange.pull(sueno_watch.load(s.cfg))
-        s.check(12 * 60)
-        assert ('no_exchange' in s.told()) == (s.at - first > 7 * DAY - dt.timedelta(hours=1)), s.at - first
+def test_one_that_is_due_and_has_nowhere_to_be_told_says_so(two):
+    two.here.configure(dict(cata=dict(memory=['/nowhere/ssh'])))
+    two.here.exchange()
+    two.at(NOW + 7 * DAY)
+    assert '1 open, told nowhere' in two.here.exchange()
 
 
-def test_one_that_never_was_and_one_that_cannot_be_worked_out_are_told_too(two, watched):  # noqa: F811
-    s = two
-    s.check()
-    s.check(7 * 24 * 60)
-    assert len(s.told()['no_exchange']) == 1
-    s.configure(we=dict(s.we, state_dir='relative'))
-    s.check()
-    assert len(s.told()['no_exchange']) == 1
-    s.check(7 * 24 * 60)
-    assert len(s.told()['no_exchange']) == 2
-    s.configure(we=None)
-    s.check()
-    assert 'no_exchange' not in s.told()
-
-
-# Configuration and the commands.
+# Configuration, and what serves the other body.
 
 @pytest.mark.parametrize('wrong', [
-    dict(bodies={}), dict(bodies={'Cata/..': dict(memory=['x'])}), dict(bodies=dict(cata={})), dict(decides=None),
-    dict(state_dir='~/we'), dict(binding='we.json'), dict(bodies=dict(cata=dict(memory='ssh cata'))), dict(other=1)])
-def test_a_wrong_configuration_is_said_and_the_harvest_goes_on(two, wrong):
-    s = two
-    s.configure(we=dict(s.we, **wrong))
-    s.night()
-    assert '/we: a step of the exchange' in s.report() and s.pending() and s.current_wake()['state'] == 'done'
+    dict(bodies={}), dict(bodies={'Cata/..': dict(memory=['x'])}), dict(bodies=dict(cata={})), dict(state_dir='~/we'),
+    dict(binding='binding.json'), dict(backup_config=None), dict(bodies=dict(cata=dict(memory='ssh cata'))), dict(other=1),
+    dict(legacy='x'), dict(bodies=dict(cata=dict(events=[dict(command=['x'])])))])
+def test_a_wrong_configuration_is_refused(two, wrong, capsys):
+    two.here.write('we.json', dict(json.loads(Path(two.here.config).read_text()), **wrong))
+    assert we_exchange.main(['run', '--config', two.here.config]) == 1
+    assert capsys.readouterr().err.startswith('we_exchange: ')
 
 
-def test_bodies_that_share_a_memory_exchange_only_events(two):
-    s = two
-    lane = s.we['bodies']['cata']['events']
-    s.configure(we=dict(state_dir=s.we['state_dir'], bodies=dict(codex=dict(events=lane))))
-    s.pages([2, False])
-    assert '/we codex: 2 new events\n' in s.quiet() and s.state()['asked'] is None
+def test_status_says_dates_and_no_text(two, capsys):
+    two.cata.add('A walk', 'by the river')
+    two.here.exchange()
+    assert we_exchange.main(['status', '--config', two.here.config]) == 0
+    assert json.loads(capsys.readouterr().out) == dict(cata={key: NOW.isoformat() for key in ('since', 'tried_at', 'good_at')})
 
 
-def test_the_commands_say_states_and_numbers_and_show_gives_the_one_that_is_asked(two, capsys):
-    s = two
-    s.cata.add('A walk', 'by the river')
-    for _ in range(4):
-        if s.state()['asked']:
-            break
-        s.quiet()
-    capsys.readouterr()
-    assert we_exchange.main(['status', '--config', s.cfg]) == 0
-    said = capsys.readouterr().out
-    assert json.loads(said)['bodies']['cata']['waiting'] == 1 and 'river' not in said and 'walk' not in said
-    assert we_exchange.main(['show', '--config', s.cfg, '--n', '1']) == 0
-    assert json.loads(capsys.readouterr().out)['raw'] == 'by the river'
-    assert we_exchange.main(['show', '--config', s.cfg, '--n', '2']) == 1
+def test_serve_writes_nothing_and_says_nothing_of_a_wrong_request(two):
+    two.cata.add('A walk', 'by the river')
+    before = two.cata.db.read_bytes()
+    ask = lambda value: subprocess.run(two.cata.serve, input=json.dumps(value).encode(), capture_output=True)
+    page = json.loads(ask(dict(after=0, known=[], known_content=[])).stdout)
+    assert len(page['records']) == 1 and page['more'] is False
+    known = [page['records'][0]['origin_hash']]
+    assert json.loads(ask(dict(after=0, known=known, known_content=[])).stdout)['records'] == []
+    for wrong in ({}, [], dict(after=0, known=[], known_content=[], limit=1), dict(after='0', known=[], known_content=[])):
+        done = ask(wrong)
+        assert done.returncode == 1 and b'river' not in done.stdout + done.stderr
+    assert two.cata.db.read_bytes() == before
 
 
 def test_a_page_that_does_not_fit_is_served_in_smaller_ones(two, monkeypatch):
-    s = two
     for n in range(4):
-        s.cata.add(f'Day {n}', str(n) * 3000)
+        two.cata.add(f'Day {n}', str(n) * 3000)
     monkeypatch.setattr(sync, 'MAX_BYTES', 14_000)
-    page = sync.serve(s.cata.db, s.cata.owner, dict(after=0, known=[], known_content=[]))
+    page = sync.serve(two.cata.db, two.cata.owner, dict(after=0, known=[], known_content=[]))
     assert 0 < len(page['records']) < 4 and page['more']
     monkeypatch.setattr(sync, 'MAX_BYTES', 2000)
     with pytest.raises(ValueError):
-        sync.serve(s.cata.db, s.cata.owner, dict(after=0, known=[], known_content=[]))
-
-
-def test_without_we_nothing_of_it_is_loaded(nights):  # noqa: F811
-    done = subprocess.run([sys.executable, '-B', '-c', 'import sys; sys.argv = ["x", "status", "--config", sys.argv[1]]\n'
-                           'import harvest_sueno\nharvest_sueno.main()\nassert "we_exchange" not in sys.modules', nights.cfg],
-                          env=dict(os.environ, PYTHONPATH=str(SCRIPTS)), capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
+        sync.serve(two.cata.db, two.cata.owner, dict(after=0, known=[], known_content=[]))

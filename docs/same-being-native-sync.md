@@ -1,8 +1,8 @@
 # Selected same-being native-memory exchange
 
 What exports, recognizes and writes the memories that the bodies of one being exchange. It is a component: by itself it
-starts nothing. In regular use the [sleep](we-exchange.md) calls it: each body brings what is new from the others when its
-sleep ends, and takes it in when it has decided. That exchange wakes nobody. It can also be run by hand for a chosen
+starts nothing. In regular use [`we_exchange.py`](we-exchange.md) calls it once a day: each body brings what is new from the
+others and writes it, and nobody is woken. It can also be run by hand for a chosen
 selection, or through the Cluster same-being operator ([Matrix#376](https://github.com/AlterMundi/daimon-matrix/issues/376)),
 which adds a signed proposal and its receipt.
 

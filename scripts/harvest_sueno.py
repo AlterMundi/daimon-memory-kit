@@ -39,8 +39,7 @@ pending request, then its answer), and every step can run again without duplicat
 - one refused admission holds its own conversation and never the others. STOP is written only when the
   engine-flag command failed for every conversation it was called for.
 
-With a `we` block in sueno.json, a sleep also brings what the other bodies of this being lived (we_exchange.py).
-With a `recovery` block, a Topic is also asked about what it lived before (harvest_recovery.py).
+With a `recovery` block in sueno.json, a Topic is also asked about what it lived before (harvest_recovery.py).
 
 The question is a routine `harvest` module original with an internal return address, written by
 the owner into the engine-flag journal; the answer is read later from the core's record.
@@ -399,7 +398,7 @@ def askable_parts(cfg, profile, carried, wake, log):
 
 def waiting_line(topic, excluded, not_asked):
     why = 'it has a question with no answer yet' if topic['pending'] else topic['reason'] or (
-        'its earlier question expired tonight, or its core still holds one' if excluded else not_asked)
+        'its earlier question expired tonight, or its core still holds it' if excluded else not_asked)
     what = f"{len(topic['unasked'])} turn(s) never asked about" if topic['unasked'] else \
         'its last question got no answer'
     return f"not asked: {topic['title']}, {what}, waiting since {topic['since']:%Y-%m-%d}: {why}" + (
@@ -413,16 +412,6 @@ def tell_and_report(cfg, profile, harvest, wake, run):
     topics, never = account(cfg, profile, harvest, run, now)
     notices = harvest.tell(profile, cfg.get('alerts_worker_profile'))
     log = run.log + ['notices: ' + notices]
-    text = write_report(cfg, profile, harvest, wake, log)
-    harvest.duplicates_told(profile, text, now=sueno_watch.now())
-    harvest.learned_told(profile, text, now=sueno_watch.now())
-    harvest.history_told(profile, never, now)
-    if not notices.startswith(harvest.NOT_TOLD):  # what no alert could say has not been told
-        harvest.edges_told(profile, topics, now)
-
-
-def write_report(cfg, profile, harvest, wake, log):
-    """Add these lines to this sleep's section of the night report. Returns the whole report."""
     night = harvest.state_paths(profile)[3] / sueno_watch.now().strftime('%Y-%m-%d')
     night.mkdir(parents=True, exist_ok=True, mode=0o700)
     path, heading = night / 'report.md', f"\n## Sleep {wake['id']}\n\n"
@@ -434,7 +423,11 @@ def write_report(cfg, profile, harvest, wake, log):
         text += heading
     text += ''.join(f'- {line}\n' for line in log)
     path.write_text(text)
-    return text
+    harvest.duplicates_told(profile, text, now=sueno_watch.now())
+    harvest.learned_told(profile, text, now=sueno_watch.now())
+    harvest.history_told(profile, never, now)
+    if not notices.startswith(harvest.NOT_TOLD):  # what no alert could say has not been told
+        harvest.edges_told(profile, topics, now)
 
 
 def coverage(cfg, profile, harvest):
@@ -460,26 +453,7 @@ def night(cfg, profile, harvest):
     outcome = sleep(cfg, profile, harvest, run)
     if wake and run.log:
         tell_and_report(cfg, profile, harvest, wake, run)
-    if outcome == 'done':  # last, when the sleep is over and said: what it brings waits for a later one
-        brought = []
-        other_bodies(cfg, brought, None, lambda exchange: brought.extend(exchange.pull(cfg)))
-        if brought:
-            write_report(cfg, profile, harvest, wake, brought)
     return outcome
-
-
-def other_bodies(cfg, log, failed, do):
-    """One step of the exchange with the other bodies of this being, when sueno.json has `we`. What goes wrong with it is
-    said, and the harvest goes on without it, with `failed`."""
-    if cfg.get('we') is None:
-        return failed
-    try:
-        import we_exchange
-        return do(we_exchange)
-    except Exception as error:  # noqa: BLE001
-        why = str(error) if type(error) is ValueError else type(error).__name__
-        log.append(f'/we: a step of the exchange with the other bodies could not be done ({why})')
-        return failed
 
 
 def sleep(cfg, profile, harvest, run):
@@ -511,10 +485,6 @@ def sleep(cfg, profile, harvest, run):
         held = write(cfg, profile, harvest, run)
         if held:
             return report('held', reason=held)
-        held = other_bodies(cfg, log, None, lambda exchange: exchange.settle(
-            cfg, flag, lambda effect: guard(cfg, effect), profile, harvest, log))
-        if held:
-            return report('held', reason=held)
         # After the writing, which writes a held one whose duplicate is gone.
         log.extend(harvest.held_duplicates(profile, now=sueno_watch.now()))
     budget = min(cfg['max_requests_per_sleep'], profile['budget']['max_sessions_per_night'])
@@ -533,16 +503,6 @@ def sleep(cfg, profile, harvest, run):
         harvest.claim(profile, rid, wake['id'])  # resumed: recorded on the request before it is touched
         log.append(f'request {rid[:8]}: resumed')
     mine = harvest.wake_requests(profile, wake['id'])
-    about_we = None
-    if cfg['consolidate_in_sleep']:
-        # A conversation has one question at a time, of the harvest or of this. It is asked only with a place left, and takes it.
-        about_we, takes, held = other_bodies(cfg, log, (None, False, None), lambda exchange: exchange.ask(
-            cfg, flag, lambda effect: guard(cfg, effect), profile, harvest, wake,
-            not_yet | {record.get('destination') for _, record in harvest.pending_requests(profile).values()}, log)
-            if len(mine) < budget else (exchange.asked_in(cfg), False, None))
-        if held:
-            return report('held', reason=held)
-        budget -= takes
     if len(mine) < budget:
         held = guard(cfg, 'plan')
         if held:
@@ -551,7 +511,7 @@ def sleep(cfg, profile, harvest, run):
         # again, one whose request it expired leaves its place to another, and one whose expired
         # question is still in its core waits.
         scoped = json.loads(json.dumps(profile))
-        run.excluded = not_yet | harvest.expired_in(profile, wake['id']) | ({about_we} if about_we else set())
+        run.excluded = not_yet | harvest.expired_in(profile, wake['id'])
         carried = {record.get('destination') for record in mine.values()} | run.excluded
         parts, give_way = askable_parts(cfg, profile, carried, wake, log)
         # What a Topic lived before takes one place of a sleep that has several, and then the ones that nobody needs. One

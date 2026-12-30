@@ -156,12 +156,11 @@ def harvest_notice(harvest):
                 'Look whether there is a STOP in the outbox, whether the pipeline fails or is interrupted each time, and '
                 'whether there is ever enough silence (watch.fallback starts one without it). It closes when a sleep ends.')
     if state == 'no_exchange':
-        return (f'This body and {harvest["source"]}, another body of the same being, are not up to date with each other since '
-                f'{since}.',
-                'we_exchange.py status says when each body was last brought whole and how much waits for a decision; the night '
-                'report says why the last tries failed. That body may be off, unreachable or without its credential, or the '
-                'conversation that decides did not answer. Nothing is lost: it closes with the next whole exchange that is '
-                'decided.')
+        return (f'Since {since} this body has had no whole exchange with {harvest["source"]}, another body of the same being: '
+                'what one lives does not reach the other.',
+                'journalctl --user -u dmk-we-exchange.service says why the last tries failed. That body may be off, unreachable '
+                'or without its credential, or same_being_sync refuses one of its records. Nothing is lost: it closes with the '
+                'next whole exchange.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):

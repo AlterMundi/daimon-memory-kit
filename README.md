@@ -76,7 +76,7 @@ DMK can maintain attributed retrieval views. Native DMK records remain distinct.
 | `periodic_backups.py` | Shared periodic baselines; ordinary writes avoid per-operation full copies |
 | `publish_collective.py` | Explicitly reviewed downstream publication |
 | `session_harvest.py` | Sleep-window learning harvest from the being's own conversations ([docs](docs/session-harvest.md)) |
-| `we_exchange.py` | The bodies of one being bring what is new from each other when their sleep ends ([docs](docs/we-exchange.md)) |
+| `we_exchange.py` | The bodies of one being bring what is new from each other once a day ([docs](docs/we-exchange.md)) |
 
 The Obsidian exporter and generated vault templates have been retired. Existing
 local notes are preserved; the independently authored LLM Wiki is separate.
