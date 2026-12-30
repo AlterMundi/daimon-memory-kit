@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+- The conversations that moved to the new core with nobody writing to them (`asleep` in `sueno.json`) are named by
+  themselves: in `harvest_recovery.py export` and `status`, with how many parts of each are read, and in the report of a
+  night, no longer among the Topics that have no path. No sleep asks one until something comes to it, and then only from
+  its first turn in the core. What it lived before is read by hand, as of any conversation of the old store.
+
 ## [3.26.1] — 2026-12-29
 
 - An answer that its provider stopped does not count as read, also when Claude Code went on by itself and ended with an empty

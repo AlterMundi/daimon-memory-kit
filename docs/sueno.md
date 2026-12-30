@@ -394,6 +394,21 @@ Without the `recovery` block in `sueno.json` nothing of this runs:
    part that is left out stays where it is until then.
    `harvest_recovery.py leave-out <name> --why <why> --config <sueno.json>` leaves one part out, and no other. Neither runs while a sleep does.
 
+### What moved asleep
+
+`asleep` in `sueno.json` (`{"<chat>:<thread>": epoch seconds}`) names the conversations that moved to the new core with
+nobody writing to them, and when. The mover writes a key once, and it stays: one is asleep while the harvest's profile
+does not name it, and it woke when the profile does.
+
+No sleep asks one that is asleep, and the report of a night does not count it with the Topics that have no path. Being
+asleep excuses a silence, never a turn: one with a human turn since it moved, and that the profile does not name, is listed
+as one with no path, because its enrolment failed. What it
+lived in the old store is read by hand in parts, as of any other conversation of an authorized chat (being asleep does not
+exclude it; `not_harvested` does). `export` and `status` list them in `asleep`: how many parts each one has, how many are
+read, and what it waits for. Once it wakes, a sleep asks it from its first turn in the core, never about what came before: that is
+still read by hand, also when it is exported only then, and never in one part with what it lived in the core. With an `asleep`
+of another form, `export`, `again` and `leave-out` write nothing, and a night goes on and says it in its report.
+
 ### What is excluded, and the one permission
 
 What `not_harvested` in `sueno.json` names (`{"<chat>:<thread>": "why"}`) is not recovered, and neither is a chat
