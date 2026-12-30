@@ -18,9 +18,11 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import sys
 
 SCHEMA = "dmk.same-being-native/v1"
 MAX_BYTES = 16 * 1024 * 1024
+TOO_LARGE = "exceeds_packet_budget"
 MAX_RECORDS = 128
 BINDING_FIELDS = {
     "being_ref",
@@ -169,6 +171,15 @@ def _references(doc):
     return [*doc["history"], *(v["record_ref"] for v in doc["legacy_sources"])]
 
 
+def _represented(saved, row):
+    """Which of its bound origins a record is now, or None if it was changed here since."""
+    exact = [item for item in saved if item["applied_hash"] == digest(row)]
+    # One same version can have been reached by two histories; any other coincidence is not decided here.
+    if len({_version(json.loads(item["document"])["record"]) for item in exact}) > 1:
+        raise ValueError("ambiguous native origin representation; preserve variants")
+    return max(exact, key=lambda item: item["origin_hash"]) if exact else None
+
+
 def _document(con, chapter_id, owner, contents, legacy=None):
     row = record(con, chapter_id)
     if (
@@ -184,13 +195,9 @@ def _document(con, chapter_id, owner, contents, legacy=None):
             "JOIN dmk_sync_origins o ON o.origin_hash=b.origin_hash WHERE b.target_uid=?",
             (row["record_uid"],),
         ).fetchall()
-        exact = [item for item in saved if item["applied_hash"] == digest(row)]
-        if len(exact) > 1:
-            raise ValueError(
-                "ambiguous native origin representation; preserve variants"
-            )
+        exact = _represented(saved, row)
         if exact:
-            doc = json.loads(exact[0]["document"])
+            doc = json.loads(exact["document"])
             for ref in _references(doc):
                 contents[ref["sha256"]] = _content(con, ref)
             return doc
@@ -266,6 +273,10 @@ def _document(con, chapter_id, owner, contents, legacy=None):
         if row.get("record_uid")
         else "unsigned-legacy-pool-lineage",
     )
+
+
+class PacketTooLarge(ValueError):
+    """The selected page does not fit in one packet; a smaller one may."""
 
 
 def export(
@@ -354,7 +365,7 @@ def export(
         more=len(candidates) > limit,
     )
     if len(wire(packet)) > MAX_BYTES:
-        raise ValueError(
+        raise PacketTooLarge(
             "native packet exceeds budget; select a smaller page, preserve originals"
         )
     return packet
@@ -568,6 +579,63 @@ def _bound_record(con, origin):
     return row["id"]
 
 
+REVISED = (
+    "revision",
+    "raw",
+    "spr",
+    "title",
+    "tags_json",
+    "importance",
+    "engram_type",
+    "event_ts",
+    "actor",
+    "location_json",
+    "source_metadata_json",
+)
+
+
+def _version(value):
+    """What tells one version of a record from another: its number and all that a revision may change. A live record and
+    an archived one name their source apart."""
+    if "snapshot_json" in value:
+        old = json.loads(value["snapshot_json"])
+        source = (old["source_kind"], old["source_path"])
+        value = dict(old, revision=value["revision"])
+    else:
+        source = (value["book_source_kind"], value["book_source_path"])
+    return (*(value.get(k) for k in REVISED), *source)
+
+
+def already_lived(con, doc):
+    """Whether this version of a record is one that this memory went through, and not the one it has now.
+
+    Proven by that exact version in the record's own history, if it is of this pool, or in that of a version it received.
+    The same UID, text or number alone proves nothing: after a restore, what comes back may be newer than what is here,
+    or a branch of it.
+    """
+    source, lived = doc["record"], []
+    if table(con, "dmk_sync_origins"):
+        for saved in con.execute(
+            "SELECT document FROM dmk_sync_origins WHERE logical_key=?",
+            (doc["logical_key"],),
+        ).fetchall():
+            lived += _history_rows(con, json.loads(saved["document"]))
+    row = con.execute(
+        "SELECT id FROM chapters WHERE record_uid=?", (source.get("record_uid"),)
+    ).fetchone()
+    if row:
+        here = record(con, row["id"])
+        if all(here.get(k) == v for k, v in source.items()):
+            return False
+        lived.append(here)
+        if table(con, "chapter_revisions"):
+            lived += con.execute(
+                "SELECT revision,snapshot_json FROM chapter_revisions WHERE record_uid=?",
+                (source["record_uid"],),
+            ).fetchall()
+    return _version(source) in map(_version, map(dict, lived))
+
+
 def _continues(con, doc, previous):
     current, old = doc["record"], previous["record"]
     if (
@@ -577,22 +645,7 @@ def _continues(con, doc, previous):
         or current.get("revision", 0) <= old.get("revision", 0)
     ):
         return False
-    fields = (
-        "raw",
-        "spr",
-        "title",
-        "tags_json",
-        "importance",
-        "engram_type",
-        "event_ts",
-        "actor",
-        "location_json",
-        "source_metadata_json",
-    )
-    return any(
-        all(json.loads(v["snapshot_json"]).get(k) == old.get(k) for k in fields)
-        for v in _history_rows(con, doc)
-    )
+    return _version(old) in map(_version, _history_rows(con, doc))
 
 
 def _import(memory, con, entry, owner, legacy=None):
@@ -614,7 +667,7 @@ def _import(memory, con, entry, owner, legacy=None):
         or memory.normalize_text(source["spr"]) != source["spr"]
     )
     text_options = {"preserve_text": True} if preserve_text else {}
-    legacy_target = None
+    legacy_target = restored = None
     for alias in doc["legacy_sources"]:
         original = _content(con, alias["record_ref"])
         if {k: v for k, v in original.items() if k not in VOLATILE} == source and alias[
@@ -642,23 +695,31 @@ def _import(memory, con, entry, owner, legacy=None):
         )
         if own:
             actual = record(con, own["id"])
-            if protected(con, own["id"]) or any(
-                actual.get(k) != v for k, v in source.items()
+            changed = any(actual.get(k) != v for k, v in source.items())
+            if protected(con, own["id"]) or (
+                changed and (not source.get("record_uid") or already_lived(con, doc))
             ):
                 raise ValueError(
                     "original native record changed; retain its local correction"
                 )
-            con.execute(
-                "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
-                (origin, doc["logical_key"], wire(doc).decode()),
-            )
-            con.execute(
-                "INSERT INTO dmk_sync_bindings VALUES(?,?,?,1)",
-                (origin, actual["record_uid"], digest(actual)),
-            )
-            return own["id"], False
-    title = "Sync " + origin[:16] + " " + str(source["title"] or source["book_title"])
-    if con.execute(
+            if not changed:
+                con.execute(
+                    "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
+                    (origin, doc["logical_key"], wire(doc).decode()),
+                )
+                con.execute(
+                    "INSERT INTO dmk_sync_bindings VALUES(?,?,?,1)",
+                    (origin, actual["record_uid"], digest(actual)),
+                )
+                return own["id"], False
+            # This pool was restored, or its own version went another way since: one that follows from what is here
+            # goes on in the same record, and any other stays beside it.
+            if _continues(con, doc, dict(doc, record=actual)):
+                restored = own["id"]
+    title = str(source["title"] or source["book_title"])
+    if restored is None:
+        title = "Sync " + origin[:16] + " " + title
+    if restored is None and con.execute(
         "SELECT 1 FROM books b JOIN shelves s ON s.id=b.shelf_id WHERE s.name=? AND b.slug=?",
         (source["shelf_name"], memory.slugify(title)),
     ).fetchone():
@@ -685,8 +746,14 @@ def _import(memory, con, entry, owner, legacy=None):
         raise ValueError("ambiguous receiving correction; preserve variants")
     if legacy_target is not None and protected(con, legacy_target):
         raise ValueError("signed receiving row is not native memory")
-    if continuing or legacy_target is not None:
-        target = continuing[0] if continuing else legacy_target
+    if restored is not None or continuing or legacy_target is not None:
+        target = (
+            restored
+            if restored is not None
+            else continuing[0]
+            if continuing
+            else legacy_target
+        )
         before = record(con, target)
         memory.update_chapter(
             target,
@@ -694,7 +761,9 @@ def _import(memory, con, entry, owner, legacy=None):
             title=title,
             tags=json.loads(source["tags_json"]),
             importance=source["importance"],
-            source_path=PREFIX + origin,
+            source_path=source["book_source_path"]
+            if restored is not None
+            else PREFIX + origin,
             source_kind=source["book_source_kind"],
             engram_type=source.get("engram_type"),
             event_ts=source.get("event_ts"),
@@ -708,6 +777,11 @@ def _import(memory, con, entry, owner, legacy=None):
             _con=con,
             **text_options,
         )
+        if restored is not None:  # it is that version, not a new one made here
+            con.execute(
+                "UPDATE chapters SET revision=? WHERE id=?",
+                (source["revision"], target),
+            )
     else:
         target = memory.add_text(
             source["shelf_name"],
@@ -961,10 +1035,7 @@ def source_history(con, chapter_id):
     ).fetchall()
     if not rows or all(r["original_native"] for r in rows):
         return []
-    current = digest(record(con, chapter_id))
-    exact = [r for r in rows if r["applied_hash"] == current]
-    if len(exact) > 1:
-        raise ValueError("ambiguous native origin history")
+    exact = _represented(rows, record(con, chapter_id))
     # Local later edits retain source originals too; they cannot choose a
     # source version by timestamp. All retained origins remain attributed.
     legacy_versions = {}
@@ -999,7 +1070,7 @@ def source_history(con, chapter_id):
                 )
             )
         return versions
-    row = exact[0]
+    row = exact
     doc = json.loads(row["document"])
     attribution = dict(
         origin_hash=row["origin_hash"],
@@ -1083,6 +1154,43 @@ def inventory(database_path, owner):
     return result
 
 
+def serve(database_path, owner, request, *, legacy=None):
+    """One page for another body of this being: `export`, with what that body already has given by the body itself.
+
+    A page that does not fit in a packet is asked for again with half the records. One record that does not fit alone is
+    named as omitted, and the pages go on after it: it is offered again to the next one who asks from the start.
+    """
+    if not isinstance(request, dict) or set(request) != {"after", "known", "known_content"}:
+        raise ValueError("a page request has after, known and known_content")
+    limit = MAX_RECORDS
+    while True:
+        try:
+            return export(database_path, owner, limit=limit, legacy=legacy, **request)
+        except PacketTooLarge:
+            if limit == 1:
+                return _without_one(database_path, owner, request["after"])
+            limit //= 2
+
+
+def _without_one(database_path, owner, after):
+    path = database(database_path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as con:
+        ids = con.execute(
+            "SELECT id FROM chapters WHERE id>? ORDER BY id LIMIT 2", (after,)
+        ).fetchall()
+    return dict(
+        schema=SCHEMA,
+        being_ref=owner["being_ref"],
+        exporter=owner,
+        content=[],
+        records=[],
+        links=[],
+        omissions=[dict(chapter_id=ids[0][0], reason=TOO_LARGE)],
+        cursor=ids[0][0],
+        more=len(ids) > 1,
+    )
+
+
 def write_private(path, value):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as stream:
@@ -1108,6 +1216,9 @@ def main():
     catalog.add_argument("--database", type=Path, required=True)
     catalog.add_argument("--binding", type=Path, required=True)
     catalog.add_argument("--output", type=Path, required=True)
+    serving = commands.add_parser("serve")
+    serving.add_argument("--database", type=Path, required=True)
+    serving.add_argument("--binding", type=Path, required=True)
     for name in ("apply", "status"):
         command = commands.add_parser(name)
         command.add_argument("--binding", type=Path, required=True)
@@ -1117,7 +1228,7 @@ def main():
         if name == "apply":
             command.add_argument("--backup-config", type=Path, required=True)
             command.add_argument("--checkpoint-operation", required=True)
-    for command in (exporting, commands.choices["apply"]):
+    for command in (exporting, serving, commands.choices["apply"]):
         command.add_argument("--legacy-provenance", type=Path)
         command.add_argument("--legacy-provenance-sha256")
         command.add_argument("--legacy-receiving-lineage")
@@ -1151,6 +1262,13 @@ def main():
             args, "legacy_receiving_lineage", None
         ):
             raise ValueError("legacy provenance selection needs its local file")
+        if args.command == "serve":
+            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise ValueError("bounded page request required")
+            packet = serve(args.database, owner, json.loads(raw), legacy=legacy)
+            sys.stdout.buffer.write(wire(packet) + b"\n")
+            return 0
         if args.command == "export":
             known = json.loads(args.known.read_text()) if args.known else []
             packet = export(

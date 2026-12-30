@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+- The bodies of one being keep up to date by themselves (`we_exchange.py`, `dmk-we-exchange.timer`,
+  [docs](docs/we-exchange.md)). Once a day each body brings what is new from the others and writes it, with the body that
+  lived it and its date: the signed events with daimon-matrix's `sync peer-pull`, then the memory with `same_being_sync.py`,
+  until there is no more. What both changed stays in its two versions. It uses no model and does not depend on the sleep.
+  Skills, instructions and settings are not applied. Nothing runs until `we.json` is written and the timer enabled.
+- The alerts tell when a body has had no whole exchange with another for seven days. A try that fails is only in the journal.
+- `same_being_sync.py serve` answers one page of a memory over a pipe, read-only.
+- A memory that was restored gets back, in the same record, the later versions it had given to another body; if it was changed
+  again since, both versions stay. Before, `same_being_sync.py apply` refused them.
+
 ## [3.29.0] — 2026-12-30
 
 - The silence watcher tells, through the alerts, when a person wrote and no sleep has ended after it for three days, or before

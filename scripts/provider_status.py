@@ -105,7 +105,9 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
                     'edge': ('selection', 'dispatch_unresolved'),
                     'damaged': ('consolidation', 'response_incomplete'),
                     'unread': ('selection', 'service_unavailable'),
-                    'no_sleep': ('selection', 'service_unavailable')}
+                    'no_sleep': ('selection', 'service_unavailable'),
+                    'no_exchange': ('selection', 'service_unavailable'),
+                    'open_checkpoint': ('selection', 'service_unavailable')}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -133,7 +135,8 @@ def harvest_notice(harvest):
                 or not SAFE_SINCE.fullmatch(since or '') or type(count) is not int or count < 0
                 or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)
                 or state == 'unread' and not (SAFE_SOURCE.fullmatch(harvest['source'])
-                                              and SAFE_TYPE.fullmatch(harvest['error']))):
+                                              and SAFE_TYPE.fullmatch(harvest['error']))
+                or state == 'no_exchange' and not SAFE_SOURCE.fullmatch(harvest['source'])):
             return None
     except (KeyError, TypeError):
         return None
@@ -153,6 +156,16 @@ def harvest_notice(harvest):
                 'sueno_watch.py status says how the watcher is, and the wakes in its state directory how each sleep ended. '
                 'Look whether there is a STOP in the outbox, whether the pipeline fails or is interrupted each time, and '
                 'whether there is ever enough silence (watch.fallback starts one without it). It closes when a sleep ends.')
+    if state == 'no_exchange':
+        return (f'Since {since} this body has had no whole exchange with {harvest["source"]}, another body of the same being: '
+                'what one lives does not reach the other.',
+                'journalctl --user -u dmk-we-exchange.service says why the last tries failed. That body may be off, unreachable '
+                'or without its credential, or one of its records is refused or too large. Nothing is lost: it closes with the '
+                'next whole exchange.')
+    if state == 'open_checkpoint':
+        return (f'The recovery point of what other bodies of this being gave is open since {since}: it could not be closed.',
+                'What arrived is written; what fails is the backup of this memory. journalctl --user -u dmk-we-exchange.service '
+                f'says how it ended (operation we-{request}). It closes with the next run that can close it.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):
