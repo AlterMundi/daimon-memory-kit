@@ -1587,6 +1587,11 @@ def open_notices(profile):
 
     def asked(record):  # the oldest records kept no planning time
         return record.get('planned_at') or record['through_at']
+    def for_who_reads_by_hand(record):  # no failure: nobody was to ask it any more
+        try:
+            return not record.get('admitted_at') and before_it_moved(profile, record)
+        except ValueError:  # its moment cannot be read, and that is told by itself
+            return False
     found, damaged = [], []
     answers = [answer for _, answer in saved_answers(profile, damaged)]
     named = {spec.get('conversation') for _, spec, _ in named_entries(profile)}
@@ -1609,6 +1614,8 @@ def open_notices(profile):
                     held.get('stopped') or held.get('refused')) else 'held'
                 if cause == 'refused' and not (held or {}).get('stopped'):
                     cause = 'not_admitted'
+                if cause != 'refused' and for_who_reads_by_hand(pending):
+                    cause = 'read_by_hand'
                 found.append(notice('waiting', pending['request_id'], asked(pending),
                                     len((unanswered or {}).get('wakes', [])), cause))
     for answer in (a for a in answers if not read_in_sleep(a)):
@@ -1621,7 +1628,7 @@ def open_notices(profile):
         for old in olds if conversation in named else []:
             if old.get('blocks') or lost and old is latest:
                 unanswered = old.get('unanswered', {})
-                cause = old.get('blocks') or unanswered['cause']
+                cause = old.get('blocks') or ('read_by_hand' if for_who_reads_by_hand(old) else unanswered['cause'])
                 found.append(notice('expired', old['request_id'], asked(old), len(unanswered.get('wakes', [])),
                                     'not_admitted' if cause == 'refused' else cause))
     for answer in answers:

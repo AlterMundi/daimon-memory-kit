@@ -1444,10 +1444,13 @@ def test_what_an_earlier_planner_left_never_asks_about_before_it_moved(night, ke
         state['sessions']['core:corecodex:100:2~1'] = dict(through_turn=70, through_at=(NOW - 8 * DAY).isoformat())
         harvest.checkpoint(cursors, state)
     asleep_and_enrolled(s, 3, 8, 7, 6, 5, 1, 0.5)
-    nights = 0
+    nights = said = 0
     while kept == 'question' and asks(s).get('100:2', old)['request_id'] == old['request_id']:
         s.night()
         assert old['request_id'] not in str(s.journal()), 'it is refused, and expires as any other'
+        for summary, action in (one for told in s.told().values() for one in told if old['request_id'][:8] in one[0]):
+            assert 'before it moved asleep' in summary and 'refused' not in summary and 'Nothing failed' in action
+            said += 1
         nights += 1
         assert nights < 6
     if kept == 'cursor':
@@ -1455,6 +1458,7 @@ def test_what_an_earlier_planner_left_never_asks_about_before_it_moved(night, ke
     asked = asks(s)['100:2']
     assert harvest.parse_time(asked['since']) >= NOW - 3 * DAY and asked['admitted_at'] and asked['through_turn'] == 75
     if kept == 'question':
+        assert said >= 2, 'while it waits, and once it expired'
         assert asked['request_id'] != old['request_id'] and old['request_id'][:8] not in str(s.told())
         [dropped] = harvest.load_cursors(cursors)['sessions']['core:corecodex:100:2~1']['expired_requests']
         assert (dropped['request_id'], dropped['since']) == (old['request_id'], old['since']), 'kept as it was'
