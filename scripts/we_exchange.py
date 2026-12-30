@@ -48,7 +48,8 @@ BETWEEN_TRIES = 600      # a machine that has just started may not have its netw
 PAGE_SECONDS = 120
 WRITER_SECONDS = 600
 EVENTS_PER_PAGE = 128
-RESTART_STEP, RESTART_STEPS = 10, 12  # seconds, and how many: a body that applies its being's new list of bodies restarts
+RESTART_STEP, RESTART_SECONDS = 10, 120  # a body that applies its being's new list of bodies restarts: how often it is
+# asked meanwhile, and how long in all, with what the asking takes
 NAME = re.compile(r'[a-z0-9][a-z0-9.-]{0,62}')  # one that the notice can say (provider_status.SAFE_SOURCE)
 
 
@@ -122,11 +123,19 @@ def database(we):
 # --- commands
 
 class Refused(ValueError):
-    """daimon-matrix answered, and it was no. `code` is one of its fixed ones."""
+    """daimon-matrix answered, and it was no. `code` is one of its fixed ones; `body`, the signed body here that asked."""
+    body = None
 
     def __init__(self, code):
         super().__init__(f'refused: {code}')
         self.code = code
+
+
+class EnrolledAgain(ValueError):
+    """The client was replaced by another body's while it asked: nobody can say which of the two was refused."""
+
+    def __init__(self):
+        super().__init__('the body here was enrolled again while it asked')
 
 
 def run_json(command, *, timeout, **how):
@@ -160,7 +169,7 @@ def call(we, script, *args):
 
 def said(error):
     """What went wrong, with nothing that a memory or a private path could be in."""
-    return str(error) if type(error) in (ValueError, Refused) else type(error).__name__
+    return str(error) if type(error) in (ValueError, Refused, EnrolledAgain) else type(error).__name__
 
 
 # --- the events
@@ -183,18 +192,18 @@ def retired(state, lane):
     return own_body(lane) in state['retired']
 
 
-def left_a_note(lane):
-    """Whether that body learned of its retirement in another way (a message, a pull by hand): it does not start again, and
+def left_a_note(lane, mine):
+    """Whether `mine` learned of its retirement in another way (a message, a pull by hand): it does not start again, and
     its service left that written once."""
     try:
         note = json.loads(Path(lane['retired_file']).read_text())
-        return note['event'] == 'embodiment_retired' and note['embodiment_id'] == own_body(lane) is not None
+        return note['event'] == 'embodiment_retired' and note['embodiment_id'] == mine is not None
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-def lane_key(lane):
-    return f"{own_body(lane)} {lane['target']}"
+def lane_key(mine, lane):
+    return f"{mine} {lane['target']}"
 
 
 def left(state, body):
@@ -202,13 +211,21 @@ def left(state, body):
     return bool(body.get('events')) and all(retired(state, lane) for lane in body['events'])
 
 
-def page_of_events(lane):
-    """A new request ID for each page: it starts from what that ledger has by then."""
-    with open(lane['key_file'], 'rb') as key:
-        answer = run_json([*lane['command'], '--json', '--timeout', '60', '--capability-key-fd', str(key.fileno()),
-                           'sync', 'peer-pull', '--sync-request-id', str(uuid.uuid4()), '--target-embodiment-id',
-                           lane['target'], '--limit', str(EVENTS_PER_PAGE)],
-                          timeout=PAGE_SECONDS, pass_fds=(key.fileno(),))
+def page_of_events(lane, seconds=PAGE_SECONDS):
+    """A new request ID for each page: it starts from what that ledger has by then. A refusal is of the body that asked, and
+    the client can be replaced in place at any moment."""
+    mine = own_body(lane)
+    try:
+        with open(lane['key_file'], 'rb') as key:
+            answer = run_json([*lane['command'], '--json', '--timeout', '60', '--capability-key-fd', str(key.fileno()),
+                               'sync', 'peer-pull', '--sync-request-id', str(uuid.uuid4()), '--target-embodiment-id',
+                               lane['target'], '--limit', str(EVENTS_PER_PAGE)],
+                              timeout=seconds, pass_fds=(key.fileno(),))
+    except Refused as refusal:
+        if own_body(lane) != mine:
+            raise EnrolledAgain from None
+        refusal.body = mine
+        raise
     result = (answer.get('response') or {}).get('result') or {}
     if type(result.get('more')) is not bool or type(result.get('events')) is not int:
         raise ValueError('its answer is not a page of events')
@@ -217,11 +234,16 @@ def page_of_events(lane):
 
 def page_after_restart(lane):
     """The body here received a newer signed list of its being's bodies, and restarts by itself to apply it. Meanwhile it
-    does not answer, and that is no failure. It is asked until it answers, with a limit; a second refusal is final."""
-    for _ in range(RESTART_STEPS):
-        time.sleep(RESTART_STEP)
+    does not answer, and that is no failure. It is asked until it answers, for RESTART_SECONDS in all; a second
+    refusal is final."""
+    end = time.monotonic() + RESTART_SECONDS
+    while (left := end - time.monotonic()) > 0:
+        time.sleep(min(RESTART_STEP, left))
+        left = end - time.monotonic()
+        if left <= 0:
+            break
         try:
-            return page_of_events(lane)
+            return page_of_events(lane, min(PAGE_SECONDS, left))
         except Refused:
             raise
         except ValueError:
@@ -232,7 +254,7 @@ def page_after_restart(lane):
 def pull_events(lane):
     """The signed events of one body, page by page, into the ledger of the one whose client this is. They are added and
     adopt nothing (daimon-matrix)."""
-    count, restarted = 0, False
+    count, restarted, again = 0, False, False
     while True:
         try:
             result = page_of_events(lane)
@@ -240,6 +262,11 @@ def pull_events(lane):
             if restarted or refusal.code != 'authority_update_pending':
                 raise
             result, restarted = page_after_restart(lane), True
+        except EnrolledAgain:
+            if again:
+                raise
+            again = True
+            continue
         count += result['events']
         if not result['more']:
             return count
@@ -330,17 +357,20 @@ def exchange(we, names):
                         continue
                     try:
                         count += pull_events(lane)
-                        state['refused'].pop(lane_key(lane), None)
+                        if state['refused'].pop(lane_key(own_body(lane), lane), None):
+                            changed(we, state, lines)
                     except Exception as error:  # noqa: BLE001 - said, and the rest goes on
                         code = getattr(error, 'code', None)
-                        if own_body(lane) and (code == 'embodiment_retired' or left_a_note(lane)):  # proved by its own service
-                            state['retired'][own_body(lane)] = now().isoformat()
-                            write_json(state_file(we), state)
+                        mine = error.body if code else own_body(lane)
+                        if mine and (code == 'embodiment_retired' or left_a_note(lane, mine)):  # proved by its own service
+                            state['retired'][mine] = now().isoformat()
+                            changed(we, state, lines)
                             brought.append('a body here was retired by its being and asks no more')
                             continue
                         failed.append(said(error))
-                        if code in NOT_APPLIED and (state['refused'].get(lane_key(lane)) or {}).get('code') != code:
-                            state['refused'][lane_key(lane)] = dict(code=code, since=now().isoformat())
+                        if mine and code in NOT_APPLIED and (state['refused'].get(lane_key(mine, lane)) or {}).get('code') != code:
+                            state['refused'][lane_key(mine, lane)] = dict(code=code, since=now().isoformat())
+                            changed(we, state, lines)
                 brought.append(f'{count} new events' + (
                     f", {len(failed)} of {len(body['events'])} not brought whole ({'; '.join(sorted(set(failed)))})" if failed else ''))
                 whole = not failed
@@ -375,24 +405,48 @@ def exchange(we, names):
     return lines, not_whole
 
 
-def tell(we):
-    """Make the alerts say exactly which bodies have had no whole exchange for TOLD_AFTER, a recovery point that has been
-    open for as long, which bodies here were retired, and which changes of the being's list were not applied. The last two are told at once, and once for each body here
-    however many others it pulls from."""
-    state, notices, here = load_state(we), [], {}
+def changed(we, state, lines):
+    """What the signed list of bodies did to one here is kept and told in that moment: what comes after it can take long, or
+    end it. If it cannot be told now, the end of the run tells what is still so."""
+    write_json(state_file(we), state)
+    try:
+        tell_bodies(we, state)
+    except Exception as error:  # noqa: BLE001 - said, and the exchange goes on
+        lines.append(f'a notice could not be given yet ({said(error)})')
 
-    def notice(kind, since, source, of, **more):
-        return dict(dict(state=kind, count=0, source=source, since=iso_time(since).astimezone(dt.timezone.utc).strftime(
-            '%Y-%m-%dT%H:%M:%SZ'), request=str(uuid.uuid5(uuid.NAMESPACE_URL, f'we-exchange:{of}'))), **more)
 
+def notice(kind, since, source, of, **more):
+    return dict(dict(state=kind, count=0, source=source, since=iso_time(since).astimezone(dt.timezone.utc).strftime(
+        '%Y-%m-%dT%H:%M:%SZ'), request=str(uuid.uuid5(uuid.NAMESPACE_URL, f'we-exchange:{of}'))), **more)
+
+
+def tell_as(we, part, notices):
+    """Make the open notices of this part exactly these. Returns how many."""
+    if we.get('alerts_worker_profile'):
+        from provider_status import tell_worker
+        tell_worker(we['alerts_worker_profile'], f"we-exchange:{Path(we['state_dir']).resolve()}{part}", notices)
+    return len(notices)
+
+
+def tell_bodies(we, state):
+    """Which bodies here were retired, and which changes of the being's list were not applied: at once, and once for each
+    body here however many others it pulls from."""
+    here = {}
     for lane in (lane for body in we['bodies'].values() for lane in body.get('events', [])):
-        mine, refused = own_body(lane), state['refused'].get(lane_key(lane))
+        mine = own_body(lane)
+        refused = state['refused'].get(lane_key(mine, lane))
         if mine in state['retired']:
             here[mine] = notice('retired', state['retired'][mine], mine, mine)
         elif refused:
             here.setdefault((mine, refused['code']), notice('not_applied', refused['since'], mine, f"{mine}:{refused['code']}",
                                                             error=refused['code']))
-    notices += here.values()
+    return tell_as(we, ':bodies', list(here.values()))
+
+
+def tell(we):
+    """Make the alerts say exactly what is so at the end of a run: besides tell_bodies, the bodies that have had no whole
+    exchange for TOLD_AFTER, and a recovery point that has been open for as long. These wait for the last try."""
+    state, notices = load_state(we), []
     for name, body in we['bodies'].items():
         if left(state, body):  # its retirement is what is told
             continue
@@ -403,11 +457,11 @@ def tell(we):
     if state['checkpoint'] and now() - iso_time(state['checkpoint']['at']) >= TOLD_AFTER:
         notices.append(notice('open_checkpoint', state['checkpoint']['at'], None, None,
                               request=state['checkpoint']['operation'].removeprefix('we-')))
-    if not we.get('alerts_worker_profile'):
-        return f'{len(notices)} open, told nowhere: the configuration names no alerts_worker_profile' if notices else ''
-    from provider_status import tell_worker
-    tell_worker(we['alerts_worker_profile'], f"we-exchange:{Path(we['state_dir']).resolve()}", notices)
-    return f'{len(notices)} open' if notices else ''
+    count = tell_bodies(we, state) + tell_as(we, '', notices)
+    if not count:
+        return ''
+    return f'{count} open' + ('' if we.get('alerts_worker_profile') else
+                              ', told nowhere: the configuration names no alerts_worker_profile')
 
 
 def main(argv=None):

@@ -442,9 +442,81 @@ def test_bodies_that_share_a_memory_exchange_only_events(two, peer):
 
 @pytest.fixture
 def waits(monkeypatch):
-    waits = []
-    monkeypatch.setattr(we_exchange, 'time', SimpleNamespace(sleep=waits.append))
+    """What it slept, on a clock that only the sleeps (and a test) move."""
+    waits = type('Waits', (list,), dict(spent=0))()
+    monkeypatch.setattr(we_exchange, 'time', SimpleNamespace(
+        sleep=waits.append, monotonic=lambda: sum(waits) + waits.spent))
     return waits
+
+
+def test_the_wait_for_a_restart_counts_what_the_asking_takes(two, peer, waits, monkeypatch, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane])))
+    peer.pages('authority_update_pending')
+    real, limits = subprocess.run, []
+
+    def hangs(command, **how):
+        if not limits:
+            limits.append(how['timeout'])
+            return real(command, **how)
+        limits.append(how['timeout'])
+        waits.spent += min(45, how['timeout'])
+        raise subprocess.TimeoutExpired(command, how['timeout'])
+    monkeypatch.setattr(subprocess, 'run', hangs)
+    assert 'did not come back' in in_process(two, capsys)
+    assert sum(waits) + waits.spent == 120 and limits == [120, 110, 55]
+
+
+@pytest.mark.parametrize('code', ['embodiment_retired', 'authority_chain_rejected'])
+def test_a_refusal_that_arrives_while_the_body_is_enrolled_again_is_not_of_the_new_one(two, peer, worker, monkeypatch, capsys, code):
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane])), alerts_worker_profile=worker)
+    peer.pages(code, [3, False])
+    real = subprocess.run
+
+    def replaced(command, **how):
+        done = real(command, **how)
+        if 'peer-pull' in command:
+            peer.enrol('embodiment:here-again')
+        return done
+    monkeypatch.setattr(subprocess, 'run', replaced)
+    assert in_process(two, capsys) == '/we cata: 3 new events, 1 new records\n'
+    state = json.loads((two.here.root / 'we/we.json').read_text())
+    assert state['retired'] == state['refused'] == {} and told(two) == []
+
+
+def test_what_the_list_of_bodies_did_is_told_before_the_next_try(two, peer, worker, monkeypatch, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane]), gone=dict(memory=['/nowhere/ssh'])), alerts_worker_profile=worker)
+    seen = []
+    monkeypatch.setattr(we_exchange, 'time', SimpleNamespace(sleep=lambda _: seen.append([row[:3:2] for row in told(two)])))
+    two.at(NOW - 8 * DAY)
+    in_process(two, capsys)      # since when `gone` is waited for: its week is told after the last try, not before
+    two.at(NOW)
+    peer.pages('authority_chain_rejected', [1, False])
+    in_process(two, capsys, '--tries', '2')
+    assert seen == [[('selection', 'open')]]
+    assert sorted(row[2] for row in told(two)) == ['open', 'resolved']  # its week, and the refusal that a later try closed
+    peer.pages('embodiment_retired')
+    in_process(two, capsys, '--tries', '2')
+    assert ('embodiment_retired', 'open') in seen[1]
+
+
+def test_a_notice_that_cannot_be_given_does_not_stop_the_exchange(two, peer, worker, monkeypatch, capsys):
+    import provider_status
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane, peer.another('embodiment:other')])),
+                       alerts_worker_profile=worker)
+    peer.pages('embodiment_retired', [2, False])
+    real, calls = provider_status.tell_worker, []
+
+    def busy(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError('locked')
+        real(*args)
+    monkeypatch.setattr(provider_status, 'tell_worker', busy)
+    said = in_process(two, capsys)
+    assert 'a notice could not be given yet (OperationalError)' in said and '2 new events, 1 new records' in said
+    assert [row[0] for row in told(two)] == ['embodiment_retired']
 
 
 def test_a_body_that_was_behind_restarts_and_goes_on_in_the_same_exchange(two, peer, waits, capsys):

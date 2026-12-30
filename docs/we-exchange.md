@@ -62,8 +62,8 @@ Which bodies a being has is a signed list, and daimon-matrix is who verifies and
 one because its list is old, the service of this body receives the signed changes in that same answer. The exchange only
 does what follows from its code:
 
-- `authority_update_pending`: this body restarts by itself to apply them. The exchange waits up to two minutes and asks
-  once more.
+- `authority_update_pending`: this body restarts by itself to apply them. The exchange asks again every ten seconds, for
+  two minutes in all with what the asking takes. A second refusal is final until the next try.
 - `embodiment_retired`: the being retired this body. It asks nothing more, neither events nor memory, and there is no
   notice of seven days for it. If the machine has other signed bodies in `events`, they go on. A body that is enrolled again
   is another signed body, and asks by itself. The body may have learned it in another way, by a message or a pull by hand;
@@ -72,9 +72,13 @@ does what follows from its code:
   applied. Nothing changed, and the next run asks again.
 - any other refusal is only in the journal, with its code.
 
-A retirement is told at once, once for each retired body, as a critical incident with phase `embodiment_retired`, so it also
-reaches the person. It closes when that body is taken out of `we.json`. A change that was not applied is told at once too, to
-the being, once for each body and code, and closes when that body pulls again without that refusal.
+A refusal is of the signed body that asked. If its client was replaced meanwhile by another enrolment, nothing is marked and
+the new one asks.
+
+A retirement is told at once, before the other bodies and the next tries, once for each retired body, as a critical incident
+with phase `embodiment_retired`, so it also reaches the person. It closes when that body is taken out of `we.json`. A change that was not applied is told at once too, to
+the being, once for each body and code, also if a later try goes well. It closes when that body pulls again without that
+refusal.
 
 ## Configuration
 
