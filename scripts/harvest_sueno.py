@@ -432,9 +432,13 @@ def tell_and_report(cfg, profile, harvest, wake, run):
 def coverage(cfg, profile, harvest):
     """The night report's line: every Topic the harvest names, and what has arrived from it, against
     every Topic with human turns today (the whole profile, not a wake's scoped copy)."""
+    try:
+        asleep = sueno_watch.moved_asleep(cfg)
+    except ValueError as error:  # it stops no night, and hides nothing: they are listed with those that have no path
+        return coverage(dict(cfg, asleep={}), profile, harvest) + f' ({error})'
     return sueno_watch.topic_coverage(watch_cfg(cfg), {
         spec['conversation']: name for _, spec, name in harvest.named_entries(profile)
-        if spec.get('conversation')}, harvest.accepted_dates(profile))
+        if spec.get('conversation')}, harvest.accepted_dates(profile), asleep=asleep)
 
 
 def night(cfg, profile, harvest):

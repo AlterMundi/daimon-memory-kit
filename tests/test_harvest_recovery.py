@@ -18,7 +18,7 @@ import harvest_sueno
 import session_harvest as harvest
 import sueno_watch
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    FIXTURE_BEING, NOW, ONE_PRACTICE, OTHER_BEING, core_delivery, core_profile, core_store,
+    FIXTURE_BEING, NOW, ONE_PRACTICE, OTHER_BEING, clear_turns, core_delivery, core_profile, core_store,
     flag_path, harvest_original, lived, profile, put_docs, set_owner)
 from tests.test_sueno import HUMAN, nights  # noqa: F401 - fixture
 from tests.test_sueno_writes import DAY, alone, last_sleep  # noqa: F401 - fixture
@@ -1256,3 +1256,64 @@ def test_an_exclusion_on_return_from_the_owner_flag_sends_nothing(night, admissi
         if '100:1' in [r[1]['destination'] for r in s.pending().values() if r[1].get('recovered') and r[1].get('admitted_at')]:
             break
     assert any(r.get('recovered') and r.get('admitted_at') for _, r in s.pending().values())
+
+
+# Moved to the new core with nobody writing to them.
+
+def lanes(s, capsys, action='status'):
+    capsys.readouterr()
+    assert recovery.main([action, '--config', s.cfg]) == 0
+    return {one['conversation']: one for one in json.loads(capsys.readouterr().out)['asleep']}
+
+
+def test_one_that_moved_asleep_is_named_apart_never_asked_and_read_by_hand(night, capsys):
+    s = night
+    s.asleep(8, 9)
+    s.old.topic(10, 'Of few words')
+    s.old.message(10, 'one', NOW - 6 * DAY)
+    moved = {f'100:{thread}': int((NOW - 2 * DAY).timestamp()) + thread for thread in (8, 9, 10, 11)}
+    s.configure(asleep=dict(moved, **{'100:1': int(NOW.timestamp()), '300:4': 5}), not_harvested={'100:9': 'its person said so'})
+    before = lanes(s, capsys)
+    assert list(before) == ['300:4', '100:8', '100:9', '100:10', '100:11'], 'the profile names 100:1: it woke'
+    s.export()
+    now = lanes(s, capsys)
+    assert (now['100:8']['title'], now['100:8']['parts'], now['100:8']['read'], now['100:8']['waits_for']) == ('Asleep 8', 1, 0, None)
+    assert now['100:8']['moved_at'] == dt.datetime.fromtimestamp(moved['100:8'], dt.timezone.utc).isoformat()
+    assert [now[key]['waits_for'] for key in ('100:9', '100:10', '100:11', '300:4')] == [
+        'its person said so', 'it has only 1 message(s)', 'nothing of it was exported', 'recovery `chats` does not name its chat']
+    assert not any('100:8' in str(r.get('destination')) for _, r in s.pending().values())
+    assert s.read(now['100:8']['name']) == 0 and any('in 8, 0' in text for text in s.asked)
+    assert lanes(s, capsys)['100:8']['read'] == 1
+
+
+def test_one_that_wakes_is_asked_from_its_first_turn_in_the_core_and_nothing_twice(night, capsys):
+    """Its key stays in `asleep`. What it lived before stays the part of the one that reads by hand."""
+    s = night
+    s.old.topic(2, 'Its old name')
+    for n in range(3):
+        s.old.message(2, f'then {n}', NOW - (12 - n) * DAY)
+    value = json.loads(s.profile_path.read_text())
+    woke = [e for source in harvest.inventory_sources(value) for e in source['entries'] if e['conversation'] == '100:2']
+    for source in harvest.inventory_sources(value):
+        source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:2']
+    whole, asleep_at = s.profile_path.read_text(), NOW - 3 * DAY
+    s.profile_path.write_text(json.dumps(value))
+    s.configure(asleep={'100:2': int(asleep_at.timestamp())})
+    [part] = [p for p in s.export()['parts'] if p['conversation'] == '100:2']
+    assert woke and part['reader'] == 'hand' and list(lanes(s, capsys)) == ['100:2']
+    clear_turns(s.tmp, 'corecodex')
+    lived(s.tmp, 'corecodex', 1, 0.5)
+    s.profile_path.write_text(whole)  # something came to it: enrolled, and nothing else
+    assert lanes(s, capsys) == {} and [p for p in s.export()['parts'] if p['conversation'] == '100:2'] == [part]
+    [asked] = [r for r in harvest.plan(harvest.load_profile(str(s.profile_path)), now=NOW)['requests'] if r['destination'] == '100:2']
+    turns = [at for one in harvest.read_sessions(s.profile)[0] if one['conversation'] == '100:2' for _, at in one['turns']]
+    assert harvest.parse_time(asked['since']) == min(map(harvest.parse_time, turns)) > asleep_at
+
+
+@pytest.mark.parametrize('wrong', [['100:8'], {'100:8': '2026-01-01'}, {'100:8': True}, {'100:8': 0}])
+def test_an_asleep_of_another_form_is_said_and_stops_no_night(night, capsys, wrong):
+    s = night
+    s.configure(asleep=wrong)
+    assert recovery.main(['status', '--config', s.cfg]) == 2 and 'asleep is {' in capsys.readouterr().err
+    s.night()
+    assert 'Coverage: ' in s.report() and 'asleep is {' in s.report() and s.pending()

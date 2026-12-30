@@ -281,12 +281,21 @@ def topic_key(chat, thread):
     return (str(chat), str(thread or 0))
 
 
-def topic_coverage(cfg, covered, arrived, hours=24):
+def moved_asleep(cfg):
+    """{"<chat>:<thread>": when} of `asleep` in sueno.json: the conversations that moved to the new core with nobody writing
+    to them. The key stays once one wakes: which ones are asleep still is what the harvest's profile does not name."""
+    said = cfg.get('asleep') or {}
+    if not isinstance(said, dict) or not all(type(at) in (int, float) and at > 0 for at in said.values()):
+        raise ValueError('asleep is {"<chat>:<thread>": epoch seconds}')
+    return {key: dt.datetime.fromtimestamp(at, dt.timezone.utc) for key, at in said.items()}
+
+
+def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):
     """One line for the night report: of the Topics with a human turn in the last `hours` (and not
     after now), from how many something has arrived, and which. `covered` maps each conversation the
     harvest names ("<chat>:<thread>") to its name, and `arrived` each one with an accepted answer to
     the latest one's date: being named is not being learned from, so the named Topics that never
-    answered are listed apart. Derived from the stores the watcher already
+    answered are listed apart. So are those of `asleep`, which no sleep asks until something comes to them. Derived from the stores the watcher already
     reads (the watched core entries and the Gateway store), each opened read-only and closed at once
     (an open reader delays the store's checkpoint). It is a statement, never a gate: anything that
     goes wrong while building it makes it say unknown, and the night goes on."""
@@ -307,6 +316,7 @@ def topic_coverage(cfg, covered, arrived, hours=24):
             return topic_key(event.get('chat'), event['conversation'])
         names = {topic_key(*(conversation.partition(':')[::2])): name for conversation, name in covered.items()}
         active = {key(event) for event in events}
+        resting = {topic_key(*(conversation.partition(':')[::2])) for conversation in asleep}
         for event in events:  # a core's own Topic is named by its entry when the Gateway has no title
             if event['source'].startswith('core:') and not titles.get(key(event)):
                 titles[key(event)] = event['source'][5:].removeprefix('daimon-')
@@ -314,13 +324,16 @@ def topic_coverage(cfg, covered, arrived, hours=24):
         have = sorted(f'{names[t]} {dates[t]}' for t in active if t in names and t in dates)
         silent = sorted(names[t] for t in active if t in names and t not in dates)
         lack = sorted(titles.get(t) or ('General' if t[1] == '0' else f'thread {t[1]}')
-                      for t in active if t not in names)
+                      for t in active if t not in names and t not in resting)
+        quiet = sorted(titles.get(t) or f'thread {t[1]}' for t in active & resting - names.keys())
         line = (f'Coverage: {len(have)} of {len(active)} Topics with human turns in the last {hours:g} h have '
                 'an accepted harvest answer')
         if have:
             line += f" (latest: {', '.join(have)})"
         if silent:
             line += f"; named by the harvest, nothing arrived yet: {', '.join(silent)}"
+        if quiet:
+            line += f"; moved asleep, not asked: {', '.join(quiet)}"
         if lack:
             line += f"; no path: {', '.join(lack)}"
         return line + f". Read: {', '.join(read)}."

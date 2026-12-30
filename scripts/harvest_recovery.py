@@ -889,6 +889,22 @@ def waits_for(cfg, profile, part):
         if condition(cfg, part) == 'damaged' else None)
 
 
+def asleep_now(cfg, profile, state, answers):
+    """The conversations that moved to the new core asleep and that nothing came to since: no sleep asks them, and what they
+    lived is read by hand, as of any conversation of the old store. `waits_for`: why none of it is taken, or None."""
+    named = {spec['conversation'] for _, spec, _ in harvest.named_entries(profile)}
+    state = state or dict(parts=[], left_out=[])
+    left, out = {one['conversation']: one for one in state['left_out']}, []
+    for key, at in sorted(sueno_watch.moved_asleep(cfg).items(), key=lambda one: one[1]):
+        if key in named:
+            continue
+        parts = [p for p in state['parts'] if p['conversation'] == key]
+        why = permission.excluded(cfg, key) or (None if parts else left[key]['why'] if key in left else 'nothing of it was exported')
+        out.append(dict(conversation=key, name=short_name(key), title=next((one['title'] for one in [*parts, *filter(None, [left.get(key)])]), None),
+                        moved_at=at.isoformat(), parts=len(parts), read=sum(p['id'] in answers for p in parts), waits_for=why))
+    return out
+
+
 # ---- by hand ------------------------------------------------------------
 
 def named_parts(state, what, chosen):
@@ -979,6 +995,9 @@ def main(argv=None):
             made = again(cfg, profile, a.what) if a.action == 'again' else \
                 leave_out(cfg, profile, a.what, a.why.strip()) if a.action == 'leave-out' else 0
             state = load(profile)
+        if a.action != 'read':
+            answers = read_parts(profile) if state else {}
+            asleep = asleep_now(cfg, profile, state, answers)
     except (ValueError, OSError, sqlite3.Error) as error:
         print(f'harvest_recovery: {error}', file=sys.stderr)
         return 2
@@ -986,9 +1005,8 @@ def main(argv=None):
         print('\n'.join(said_of_it))
         return 0 if saved else 1
     if state is None:
-        print(json.dumps(dict(state='nothing exported')))
+        print(json.dumps(dict(state='nothing exported', asleep=asleep), ensure_ascii=False))
         return 0
-    answers = read_parts(profile)
     rows = defaultdict(lambda: dict(parts=0, read=0, left_out=0, messages=0, answers=0, chars=0))
     for part in state['parts']:
         row = rows[part['conversation']]
@@ -998,6 +1016,7 @@ def main(argv=None):
     written = bool(a.apply and made or a.what)
     print(json.dumps(dict(
         made=made, written=written, conversations=rows, left_out=[dict(one, name=short_name(one['conversation'])) for one in state['left_out']],
+        asleep=asleep,
         parts_left_out=[dict(part=name_of(p), title=p['title'], n=p['n'], why=p['why']) for p in state['parts'] if p.get('why')],
         parts_left=[] if a.action == 'export' and not a.apply else [
             dict(part=name_of(p), title=p['title'], n=p['n'], of=p['of'], reader=p['reader'], chars=p['chars'],
