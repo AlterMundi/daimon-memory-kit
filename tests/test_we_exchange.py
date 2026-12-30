@@ -37,6 +37,12 @@ pages = json.loads((here / 'pages').read_text())
 if not pages:
     print('a private text', file=sys.stderr)
     sys.exit(4)
+if isinstance(pages[0], str):
+    (here / 'pages').write_text(json.dumps(pages[1:]))
+    if pages[0] == 'down':
+        sys.exit(4)
+    print(json.dumps(dict(schema='dm.cli.result/v1', response=dict(ok=False, error=dict(code=pages[0], retryable=False)))))
+    sys.exit(3)
 (here / 'pages').write_text(json.dumps(pages[1:] or [[0, False]]))
 print(json.dumps(dict(schema='dm.cli.result/v1', response=dict(ok=True, result=dict(events=pages[0][0], more=pages[0][1])))))
 '''
@@ -426,6 +432,68 @@ def test_bodies_that_share_a_memory_exchange_only_events(two, peer):
     peer.pages([2, False])
     two.here.configure(dict(codex=dict(events=[peer.lane])), binding=None, backup_config=None)
     assert two.here.exchange() == '/we codex: 2 new events\n'
+
+
+# What the being's signed list of bodies changes (SabioFable, 2026-12-30). daimon-matrix verifies and applies it.
+
+@pytest.fixture
+def waits(monkeypatch):
+    waits = []
+    monkeypatch.setattr(we_exchange, 'time', SimpleNamespace(sleep=waits.append))
+    return waits
+
+
+def test_a_body_that_was_behind_restarts_and_goes_on_in_the_same_exchange(two, peer, waits, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane])))
+    peer.pages([128, True], 'authority_update_pending', 'down', 'down', [7, False])
+    assert in_process(two, capsys) == '/we cata: 135 new events\n'
+    assert waits == [10, 10, 10] and len(set(peer.calls())) == 5
+
+
+@pytest.mark.parametrize('pages, why, slept', [
+    (['authority_update_pending', 'authority_update_pending', [7, False]], 'refused: authority_update_pending', 1),
+    (['authority_update_pending'] + ['down'] * 12 + [[7, False]], 'did not come back', 12),
+    (['authority_chain_rejected'], 'refused: authority_chain_rejected', 0),
+    (['authority_update_needs_endpoint'], 'refused: authority_update_needs_endpoint', 0),
+    (['authority_update_not_retained'], 'refused: authority_update_not_retained', 0),
+    (['peer_transport_rejected'], 'refused: peer_transport_rejected', 0)])
+def test_a_refusal_that_changes_nothing_is_said_and_asked_again_the_next_day(two, peer, waits, capsys, pages, why, slept):
+    two.here.configure(dict(cata=dict(events=[peer.lane])))
+    peer.pages(*pages)
+    said = in_process(two, capsys)
+    assert '1 of 1 not brought whole' in said and why in said and len(waits) == slept
+    peer.pages([7, False])
+    assert in_process(two, capsys) == '/we cata: 7 new events\n'
+
+
+def test_a_retired_body_asks_nothing_more_and_is_not_told_as_silent(two, peer, capsys):
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane])))
+    peer.pages('embodiment_retired')
+    said = in_process(two, capsys, '--tries', '3')
+    assert 'retired by its being' in said and 'not brought whole' not in said and two.here.rows() == []
+    two.at(NOW + 30 * DAY)
+    assert in_process(two, capsys) == '/we cata: nothing is asked, the body here that did was retired by its being\n'
+    assert len(peer.calls()) == 1
+    assert 'a key' not in Path(two.here.root / 'we/we.json').read_text()
+    Path(peer.lane['key_file']).write_text('a key 2')  # enrolled again
+    (two.tmp / 'peer/daimon').write_text(PEER.format(python=sys.executable).replace("b'a key'", "b'a key 2'"))
+    peer.pages([3, False])
+    assert '3 new events, 1 new records' in in_process(two, capsys)
+
+
+def test_one_retired_body_of_several_does_not_stop_the_others(two, peer, capsys):
+    other = two.tmp / 'other'
+    other.write_text('a key ')
+    script = two.tmp / 'peer/daimon'
+    script.write_text(script.read_text().replace("== b'a key'", "in (b'a key', b'a key ')"))
+    two.here.configure(dict(cata=dict(events=[peer.lane, dict(peer.lane, key_file=str(other))])))
+    peer.pages('embodiment_retired', [2, False])
+    assert in_process(two, capsys) == '/we cata: a body here was retired by its being and asks no more, 2 new events\n'
+    peer.pages([1, False])
+    assert in_process(two, capsys) == '/we cata: 1 new events\n' and len(peer.calls()) == 3
+    state = json.loads((two.here.root / 'we/we.json').read_text())
+    assert 'good_at' in state['bodies']['cata'] and len(state['retired']) == 1
 
 
 def test_a_body_that_does_not_answer_is_tried_again_and_the_others_are_not(two, monkeypatch, capsys):

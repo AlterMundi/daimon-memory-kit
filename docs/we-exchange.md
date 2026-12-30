@@ -56,6 +56,19 @@ what fails is the backup of this memory.
 Seven days because a closed laptop, a weekend or a short trip are normal, and nothing is lost by waiting. The bodies'
 credentials are given for 30 days, so a week leaves three to repair it.
 
+## When the being's list of bodies changes
+
+Which bodies a being has is a signed list, and daimon-matrix is who verifies and applies it. When another body refuses this
+one because its list is old, the service of this body receives the signed changes in that same answer. The exchange only
+does what follows from its code:
+
+- `authority_update_pending`: this body restarts by itself to apply them. The exchange waits up to two minutes and asks
+  once more.
+- `embodiment_retired`: the being retired this body. It asks nothing more, neither events nor memory, and there is no
+  notice of seven days for it. If the machine has other signed bodies in `events`, they go on. A body that is enrolled again
+  has another key, and is asked for again by itself.
+- any other refusal changes nothing. It is in the journal with its code, and the next run asks again.
+
 ## Configuration
 
 `~/.config/daimon-memory-kit/we.json`. Everything of one being is there and in the files that it names. The code is the same

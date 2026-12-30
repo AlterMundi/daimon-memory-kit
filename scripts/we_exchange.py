@@ -46,6 +46,7 @@ BETWEEN_TRIES = 600      # a machine that has just started may not have its netw
 PAGE_SECONDS = 120
 WRITER_SECONDS = 600
 EVENTS_PER_PAGE = 128
+RESTART_STEP, RESTART_STEPS = 10, 12  # seconds, and how many: a body that applies its being's new list of bodies restarts
 NAME = re.compile(r'[a-z0-9][a-z0-9.-]{0,62}')  # one that the notice can say (provider_status.SAFE_SOURCE)
 
 
@@ -92,8 +93,8 @@ def state_file(we):
 
 def load_state(we):
     """bodies: since when each is configured, and when it was last tried and last brought whole. checkpoint: the recovery
-    point that is still open, and since when."""
-    return dict(dict(bodies={}, checkpoint=None), **read_json(state_file(we), {}))
+    point that was open when a run was cut. retired: the keys, as digests, of the bodies here that their being retired."""
+    return dict(dict(bodies={}, checkpoint=None, retired=[]), **read_json(state_file(we), {}))
 
 
 @contextlib.contextmanager
@@ -114,6 +115,14 @@ def database(we):
 
 # --- commands
 
+class Refused(ValueError):
+    """daimon-matrix answered, and it was no. `code` is one of its fixed ones."""
+
+    def __init__(self, code):
+        super().__init__(f'refused: {code}')
+        self.code = code
+
+
 def run_json(command, *, timeout, **how):
     """The JSON a command answers. Whatever it wrote besides is never repeated: it may be a memory."""
     try:
@@ -126,6 +135,9 @@ def run_json(command, *, timeout, **how):
         answer = json.loads(done.stdout)
     except ValueError:
         answer = None
+    error = (answer.get('response') or {}).get('error') if isinstance(answer, dict) else None
+    if isinstance(error, dict) and re.fullmatch(r'[a-z_]{1,64}', str(error.get('code'))):
+        raise Refused(error['code'])
     if done.returncode or not isinstance(answer, dict):
         raise ValueError(f'it ended with code {done.returncode} and no answer that can be read')
     return answer
@@ -142,24 +154,66 @@ def call(we, script, *args):
 
 def said(error):
     """What went wrong, with nothing that a memory or a private path could be in."""
-    return str(error) if type(error) is ValueError else type(error).__name__
+    return str(error) if type(error) in (ValueError, Refused) else type(error).__name__
 
 
 # --- the events
 
+def key_digest(lane):
+    """Which signed body here a lane pulls for. A body that is enrolled again has another key."""
+    return hashlib.sha256(Path(lane['key_file']).read_bytes()).hexdigest()
+
+
+def retired(state, lane):
+    try:
+        return key_digest(lane) in state['retired']
+    except OSError:
+        return False
+
+
+def left(state, body):
+    """Whether every signed body here that pulls from this one was retired: then nothing more is asked of it."""
+    return bool(body.get('events')) and all(retired(state, lane) for lane in body['events'])
+
+
+def page_of_events(lane):
+    """A new request ID for each page: it starts from what that ledger has by then."""
+    with open(lane['key_file'], 'rb') as key:
+        answer = run_json([*lane['command'], '--json', '--timeout', '60', '--capability-key-fd', str(key.fileno()),
+                           'sync', 'peer-pull', '--sync-request-id', str(uuid.uuid4()), '--target-embodiment-id',
+                           lane['target'], '--limit', str(EVENTS_PER_PAGE)],
+                          timeout=PAGE_SECONDS, pass_fds=(key.fileno(),))
+    result = (answer.get('response') or {}).get('result') or {}
+    if type(result.get('more')) is not bool or type(result.get('events')) is not int:
+        raise ValueError('its answer is not a page of events')
+    return result
+
+
+def page_after_restart(lane):
+    """The body here received a newer signed list of its being's bodies, and restarts by itself to apply it. Meanwhile it
+    does not answer, and that is no failure. It is asked until it answers, with a limit; a second refusal is final."""
+    for _ in range(RESTART_STEPS):
+        time.sleep(RESTART_STEP)
+        try:
+            return page_of_events(lane)
+        except Refused:
+            raise
+        except ValueError:
+            pass
+    raise ValueError('this body did not come back after it received the new list of bodies')
+
+
 def pull_events(lane):
     """The signed events of one body, page by page, into the ledger of the one whose client this is. They are added and
-    adopt nothing (daimon-matrix). A new request ID for each page starts from what that ledger has by then."""
-    count = 0
+    adopt nothing (daimon-matrix)."""
+    count, restarted = 0, False
     while True:
-        with open(lane['key_file'], 'rb') as key:
-            answer = run_json([*lane['command'], '--json', '--timeout', '60', '--capability-key-fd', str(key.fileno()),
-                               'sync', 'peer-pull', '--sync-request-id', str(uuid.uuid4()), '--target-embodiment-id',
-                               lane['target'], '--limit', str(EVENTS_PER_PAGE)],
-                              timeout=PAGE_SECONDS, pass_fds=(key.fileno(),))
-        result = (answer.get('response') or {}).get('result') or {}
-        if type(result.get('more')) is not bool or type(result.get('events')) is not int:
-            raise ValueError('its answer is not a page of events')
+        try:
+            result = page_of_events(lane)
+        except Refused as refusal:
+            if restarted or refusal.code != 'authority_update_pending':
+                raise
+            result, restarted = page_after_restart(lane), True
         count += result['events']
         if not result['more']:
             return count
@@ -240,16 +294,31 @@ def exchange(we, names):
         state = load_state(we)
         for name in names:
             body, whole, brought = we['bodies'][name], True, []
+            if left(state, body):
+                lines.append(f'{name}: nothing is asked, the body here that did was retired by its being')
+                continue
             if body.get('events'):
                 count, failed = 0, []
                 for lane in body['events']:
+                    if retired(state, lane):
+                        continue
                     try:
                         count += pull_events(lane)
+                    except Refused as refusal:
+                        if refusal.code == 'embodiment_retired':  # proved by its own service; it will not start again
+                            state['retired'].append(key_digest(lane))
+                            write_json(state_file(we), state)
+                            brought.append('a body here was retired by its being and asks no more')
+                        else:
+                            failed.append(said(refusal))
                     except Exception as error:  # noqa: BLE001 - said, and the rest goes on
                         failed.append(said(error))
                 brought.append(f'{count} new events' + (
                     f", {len(failed)} of {len(body['events'])} not brought whole ({'; '.join(sorted(set(failed)))})" if failed else ''))
                 whole = not failed
+            if left(state, body):  # just now: what it is not part of any more brings no memory either
+                lines.append(f"{name}: {', '.join(brought)}")
+                continue
             if 'memory' in body:
                 found, cut = dict(written=0, refused=0, too_large=0), ''
                 try:
@@ -282,7 +351,9 @@ def tell(we):
     """Make the alerts say exactly which bodies have had no whole exchange for TOLD_AFTER, and a recovery point that has been
     open for as long."""
     state, notices = load_state(we), []
-    for name in we['bodies']:
+    for name, body in we['bodies'].items():
+        if left(state, body):  # its retirement is what is told, by who applied it
+            continue
         record = state['bodies'].get(name) or {}
         since = record.get('good_at') or record.get('since')
         if since and now() - iso_time(since) >= TOLD_AFTER:
