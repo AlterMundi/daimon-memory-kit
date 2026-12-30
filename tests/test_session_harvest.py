@@ -385,7 +385,7 @@ def add_codex_turn(tmp_path, ordinal, at_ms, *, entry='corecodex', conversation=
     with closing(sqlite3.connect(tmp_path / 'state' / f'daimon-{entry}' / 'core' / 'core.sqlite')) as con:
         turn = f't-e{ordinal:010d}'
         con.execute("INSERT INTO docs VALUES ('turn', ?, ?)", (turn, json.dumps(dict(
-            id=turn, session=session, conversation=conversation, kind=dict(kind='originals'),
+            id=turn, session=session, conversation=conversation, kind=dict(kind='originals'), started_at=at_ms,
             state=dict(state='finished', result=dict(result='completed', parts=[]), at=at_ms)))))
         con.commit()
 

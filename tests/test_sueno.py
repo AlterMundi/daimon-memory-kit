@@ -778,14 +778,26 @@ def test_a_core_topic_without_a_gateway_title_is_named_by_its_entry(sueno, monke
     assert 'nothing arrived yet: one; no path: alpha.' in line
 
 
+def test_who_writes_in_sueno_json_can_ask_whether_a_turn_is_what_wakes(capsys, monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['sueno_watch.py', 'rules'])
+    assert sueno_watch.main() == 0 and json.loads(capsys.readouterr().out)['asleep'] == 'woke-by-turn/v1'
+
+
 def test_one_that_moved_asleep_is_not_one_without_a_path_until_it_wakes(sueno):
     s = sueno
     turn_in(s.gateway, NOW - 4 * HOUR, 7, 'Garden', chat=100)
     cfg, asleep = sueno_watch.load(s.cfg), {'100:7': NOW - 3 * HOUR, '100:8': NOW}
     line = sueno_watch.topic_coverage(cfg, {'100:1': 'one'}, {}, asleep=asleep)
     assert 'moved asleep, not asked: Garden.' in line and 'no path' not in line
-    line = sueno_watch.topic_coverage(cfg, {'100:1': 'one', '100:7': 'garden'}, {}, asleep=asleep)
+    both = {'100:1': 'one', '100:7': 'garden'}
+    for woke in ({}, {'100:7': False}):  # that the harvest names it is no turn
+        line = sueno_watch.topic_coverage(cfg, both, {}, asleep=asleep, woke=woke)
+        assert 'nothing arrived yet: one; moved asleep, not asked: Garden.' in line
+    line = sueno_watch.topic_coverage(cfg, both, {}, asleep=asleep, woke={'100:7': True})
     assert 'nothing arrived yet: garden, one.' in line and 'asleep' not in line
+    assert 'no path: Garden.' in sueno_watch.topic_coverage(cfg, {'100:1': 'one'}, {}, asleep=asleep, woke={'100:7': True})
+    line = sueno_watch.topic_coverage(cfg, both, {}, asleep=asleep, woke={'100:7': 'OSError: gone'})
+    assert 'nobody can tell whether they woke: Garden.' in line and 'asleep' not in line and 'no path' not in line
 
 
 def test_one_that_somebody_wrote_to_since_it_moved_and_that_nobody_enrolled_has_no_path(sueno):

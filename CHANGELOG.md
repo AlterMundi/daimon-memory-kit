@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+- One that moved asleep (`asleep` in `sueno.json`) wakes only by a turn that its core has since then, whatever it came from.
+  Until now the harvest's profile naming it was enough, and it could be asked with nobody having written to it. The sleep,
+  its report and the recovery follow the same rule, read each time from the core. One whose core cannot be read is not
+  asked, and is listed by itself (`asleep_unknown`). What it lived before it moved is always read by hand.
+- `sueno_watch.py rules` says which rule the installed release follows: `"asleep": "woke-by-turn/v1"`.
+- `harvest_recovery.py status` names both readers of a conversation that has parts for each.
+
 ## [3.27.0] — 2026-12-30
 
 - The conversations that moved to the new core with nobody writing to them (`asleep` in `sueno.json`) are named by

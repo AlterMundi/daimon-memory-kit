@@ -9,6 +9,7 @@ conversation itself. Documented in docs/sueno.md.
 
   sueno_watch.py check  --config sueno.json [--dry-run]   decide once; wake if the condition holds
   sueno_watch.py status --config sueno.json               last human turn, silence, state
+  sueno_watch.py rules                                    how this release reads sueno.json, for who has to know before it writes there
 
 Where a human turn is read from (only originals authored by watch.human_id count;
 session originals, timer wakes, harvest calls and daimon traffic never do):
@@ -45,6 +46,7 @@ The wake is attributed to this watcher (author: session/sueno-watch), never to a
 human: no wake is presented as a human's request.
 """
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -60,6 +62,7 @@ ART = dt.timezone(dt.timedelta(hours=-3))  # the fallback's local hours (no dayl
 UTC = dt.timezone.utc
 
 
+RULES = {'asleep': 'woke-by-turn/v1'}  # one that is in `asleep` woke only by a turn in its core since then (`turn_since`)
 UNREAD_TOLD_AFTER = dt.timedelta(hours=1)  # a lock or a restart is over long before
 
 
@@ -281,25 +284,67 @@ def topic_key(chat, thread):
     return (str(chat), str(thread or 0))
 
 
-def moved_asleep(cfg):
-    """{"<chat>:<thread>": when} of `asleep` in sueno.json: the conversations that moved to the new core with nobody writing
-    to them. The key stays once one wakes: which ones are asleep still is what the harvest's profile does not name."""
-    said = cfg.get('asleep', {})
+def moved_at(said):
+    """The moment that `asleep` keeps of one conversation. ValueError: it is none."""
     try:
-        if not isinstance(said, dict) or not all(
-                re.fullmatch(r'-?\d+:\d+', key) and type(at) in (int, float) and at > 0 for key, at in said.items()):
+        if type(said) not in (int, float) or not said > 0:
             raise ValueError
-        return {key: dt.datetime.fromtimestamp(at, dt.timezone.utc) for key, at in said.items()}
+        return dt.datetime.fromtimestamp(said, UTC)
     except (ValueError, OverflowError, OSError):  # a date that no calendar has, too
         raise ValueError('asleep is {"<chat>:<thread>": epoch seconds}') from None
 
 
-def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):
+def moved_asleep(cfg):
+    """{"<chat>:<thread>": when} of `asleep` in sueno.json: the conversations that moved to the new core with nobody writing
+    to them. The key stays once one wakes: `turn_since` says it each time, and nothing else does."""
+    said = cfg.get('asleep', {})
+    if not isinstance(said, dict) or not all(re.fullmatch(r'-?\d+:\d+', key) for key in said):
+        raise ValueError('asleep is {"<chat>:<thread>": epoch seconds}')
+    return {key: moved_at(at) for key, at in said.items()}
+
+
+def turn_since(entry_path, conversation, moment):
+    """Whether one that moved asleep woke: its core has a turn of it that began since, whoever or whatever it came from, and
+    however it ended. One that was never committed (`preparing`, `withdrawn`) reached nobody. It is read each time and kept
+    nowhere; that the harvest's profile names it says nothing. Whatever it raises, nobody knows whether it woke."""
+    path = Path(absolute_path(entry_path, 'entry'))
+    entry = json.loads((path if path.name == 'entry.json' else path / 'entry.json').read_text())
+    if entry['conversation']['id'] != conversation:
+        raise ValueError('the entry is of another conversation')
+    with closing(open_ro(Path(absolute_path(entry.get('dir'), 'entry.json dir')) / 'core.sqlite')) as con:
+        began = [at for at, in con.execute(
+            "SELECT json_extract(body, '$.started_at') FROM docs WHERE kind='turn' AND json_extract(body, '$.conversation')=? "
+            "AND COALESCE(json_extract(body, '$.state.state'), '') NOT IN ('preparing', 'withdrawn')", (conversation,))]
+    if not all(type(at) in (int, float) for at in began):
+        raise ValueError('a turn does not say when it began')
+    return any(at >= moment.timestamp() * 1000 for at in began)
+
+
+def who_woke(cfg, entries):
+    """{conversation: True, False, or why nobody can tell} of each one in `asleep` whose core is known: `entries`
+    ({conversation: its entry}, of the harvest's profile), or the watcher's own."""
+    asleep, known = moved_asleep(cfg), dict(entries)
+    for path in cfg['watch']['entries'] if asleep.keys() - known.keys() else []:
+        try:
+            known.setdefault(json.loads(Path(path).read_text())['conversation']['id'], path)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # it names nobody: the watch says by itself what it cannot read
+    said = {}
+    for key in asleep.keys() & known.keys():
+        try:
+            said[key] = turn_since(known[key], key, asleep[key])
+        except Exception as error:  # noqa: BLE001 - it is neither asleep nor awake, and the others go on
+            said[key] = f'{type(error).__name__}: {error}'
+    return said
+
+
+def topic_coverage(cfg, covered, arrived, hours=24, asleep=(), woke=()):
     """One line for the night report: of the Topics with a human turn in the last `hours` (and not
     after now), from how many something has arrived, and which. `covered` maps each conversation the
     harvest names ("<chat>:<thread>") to its name, and `arrived` each one with an accepted answer to
     the latest one's date: being named is not being learned from, so the named Topics that never
-    answered are listed apart. So are those of `asleep`, which no sleep asks until something comes to them, if nobody wrote there since they moved. Derived from the stores the watcher already
+    answered are listed apart. So are those of `asleep` that no turn came to since they moved, whether the harvest names them
+    or not, and those of which nobody can tell (`woke`, of `who_woke`). Derived from the stores the watcher already
     reads (the watched core entries and the Gateway store), each opened read-only and closed at once
     (an open reader delays the store's checkpoint). It is a statement, never a gate: anything that
     goes wrong while building it makes it say unknown, and the night goes on."""
@@ -320,10 +365,13 @@ def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):
             return topic_key(event.get('chat'), event['conversation'])
         names = {topic_key(*(conversation.partition(':')[::2])): name for conversation, name in covered.items()}
         active = {key(event) for event in events}
-        # Being asleep excuses a silence, never a turn: one with a human turn since it moved woke, and if the profile does not
-        # name it, it has no path.
+        # Being asleep excuses a silence, never a turn: one that woke and that the profile does not name has no path. Of one
+        # whose core nobody names, only what its person wrote since it moved can say it.
         moved = {topic_key(*(conversation.partition(':')[::2])): at for conversation, at in dict(asleep).items()}
-        resting = moved.keys() - {key(event) for event in events if key(event) in moved and event['at'] >= moved[key(event)]}
+        wrote = {key(event) for event in events if key(event) in moved and event['at'] >= moved[key(event)]}
+        said = {**{t: t in wrote for t in moved}, **{topic_key(*(c.partition(':')[::2])): was for c, was in dict(woke).items()}}
+        resting, unsure = ({t for t, was in said.items() if test(was)} for test in (lambda was: was is False, lambda was: isinstance(was, str)))
+        names = {t: name for t, name in names.items() if t not in resting | unsure}
         for event in events:  # a core's own Topic is named by its entry when the Gateway has no title
             if event['source'].startswith('core:') and not titles.get(key(event)):
                 titles[key(event)] = event['source'][5:].removeprefix('daimon-')
@@ -331,8 +379,15 @@ def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):
         have = sorted(f'{names[t]} {dates[t]}' for t in active if t in names and t in dates)
         silent = sorted(names[t] for t in active if t in names and t not in dates)
         lack = sorted(titles.get(t) or ('General' if t[1] == '0' else f'thread {t[1]}')
-                      for t in active if t not in names and t not in resting)
-        quiet = sorted(titles.get(t) or f'thread {t[1]}' for t in active & resting - names.keys())
+                      for t in active if t not in names and t not in resting | unsure)
+        # One that a commission or a result woke has no human turn to be counted by.
+        for path in cfg['watch']['entries'] if any(was is True for was in dict(woke).values()) else []:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # only a name
+                t = topic_key(*(json.loads(Path(path).read_text())['conversation']['id'].partition(':')[::2]))
+                titles[t] = titles.get(t) or Path(path).parent.name.removeprefix('daimon-')
+        out = {topic_key(*(c.partition(':')[::2])) for c in cfg.get('not_harvested') or {}}
+        alone = sorted(titles.get(t) or f'thread {t[1]}' for t, was in said.items() if was is True and t not in names.keys() | active | out)
+        quiet, unknown = (sorted(titles.get(t) or f'thread {t[1]}' for t in active & these) for these in (resting, unsure))
         line = (f'Coverage: {len(have)} of {len(active)} Topics with human turns in the last {hours:g} h have '
                 'an accepted harvest answer')
         if have:
@@ -341,8 +396,12 @@ def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):
             line += f"; named by the harvest, nothing arrived yet: {', '.join(silent)}"
         if quiet:
             line += f"; moved asleep, not asked: {', '.join(quiet)}"
+        if unknown:
+            line += f"; not asked, nobody can tell whether they woke: {', '.join(unknown)}"
         if lack:
             line += f"; no path: {', '.join(lack)}"
+        if alone:
+            line += f"; woke with no human turn in those hours, and nobody enrolled them: {', '.join(alone)}"
         return line + f". Read: {', '.join(read)}."
     except Exception as error:  # noqa: BLE001 - a report line never stops the night
         return f'Coverage: unknown, a source could not be read ({type(error).__name__}).'
@@ -499,10 +558,15 @@ def report(state, **fields):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('action', choices=('check', 'status'))
-    p.add_argument('--config', required=True)
+    p.add_argument('action', choices=('check', 'status', 'rules'))
+    p.add_argument('--config')
     p.add_argument('--dry-run', action='store_true', help='never start the pipeline unit')
     a = p.parse_args()
+    if a.action == 'rules':
+        print(json.dumps(RULES))
+        return 0
+    if a.config is None:
+        p.error('--config is required')
     os.umask(0o077)
     try:
         cfg = load(a.config)

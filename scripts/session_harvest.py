@@ -469,9 +469,43 @@ def decide(spec, being):
     return None
 
 
+ASLEEP = 'it moved asleep, and no turn came to it since'
+
+
+def moved_asleep(profile, conversation):
+    """When a conversation moved to its core asleep, or None: `asleep` of sueno.json, which a sleep puts in the profile as it
+    is. ValueError: it cannot be read, and may be of this one."""
+    import sueno_watch  # shipped beside this script
+    said = profile.get('asleep', {})
+    if not isinstance(said, dict):
+        raise ValueError('asleep is {"<chat>:<thread>": epoch seconds}')
+    return sueno_watch.moved_at(said[conversation]) if conversation in said else None
+
+
+def before_it_moved(profile, record):
+    """Whether a question asks about what one that moved asleep lived before that, which is read by hand. A recovered part
+    says by itself who reads it."""
+    moment = moved_asleep(profile, record.get('destination'))
+    return moment is not None and not record.get('recovered') and parse_time(record.get('since') or record['through_at']) < moment
+
+
+def held_now(profile, spec):
+    """Why a named pair is not asked now, or None: its own declarations (`decide`), and, for one that moved asleep, that
+    nothing woke it. That the profile names it is no turn."""
+    import sueno_watch
+    why = decide(spec, profile['being'])
+    if why:
+        return why
+    try:
+        moment = moved_asleep(profile, spec['conversation'])
+        return None if moment is None or sueno_watch.turn_since(str(entry_file(spec)), spec['conversation'], moment) else ASLEEP
+    except Exception as error:  # noqa: BLE001 - it holds that pair only
+        return f'nobody can tell whether it woke ({type(error).__name__}: {error})'
+
+
 def eligibility(profile):
     """{entry name: decision}: one independent decision per named pair."""
-    return {name: decide(spec, profile['being']) for _, spec, name in named_entries(profile)}
+    return {name: held_now(profile, spec) for _, spec, name in named_entries(profile)}
 
 
 def entry_title(spec):
@@ -496,11 +530,12 @@ def require(value, kind, what):
     return value
 
 
-def core_entry_sessions(cfg, spec, name, notes):
+def core_entry_sessions(cfg, spec, name, notes, since=None):
     """The sessions that can answer for an eligible pair, read after the decision.
 
     Only the pair's conversation is read. An open session answers; an archived one does not;
     none open is "no session to answer yet", a state after the decision, never part of it.
+    `since`: when it moved asleep. What its core has from before is not asked: it is of what is recovered.
     """
     pair = spec['conversation']
     entry = checked_entry(json.loads(entry_file(spec).read_text()))
@@ -518,6 +553,8 @@ def core_entry_sessions(cfg, spec, name, notes):
             "SELECT id FROM docs WHERE kind='original' AND json_extract(body, '$.author.kind')='module' "
             "AND json_extract(body, '$.author.name')=? AND json_extract(body, '$.conversation')=?",
             (HARVEST_MODULE, pair))}
+    if since is not None:
+        docs['turn'] = [t for t in docs.get('turn', []) if t['started_at'] >= since.timestamp() * 1000]
     turns, running = {}, set()
     for turn in docs.get('turn', []):
         state = require(turn.get('state') or {}, dict, 'core turn state')
@@ -1018,7 +1055,7 @@ def read_sessions(profile):
                              reason=f'held: {decisions[name]}'))
         else:
             try:
-                sessions += core_entry_sessions(source, spec, name, notes)
+                sessions += core_entry_sessions(source, spec, name, notes, moved_asleep(profile, spec['conversation']))
             except Exception as error:  # noqa: BLE001 - one entry's sessions never stop the night
                 notes.append(f'{name}: unreadable ({type(error).__name__}: {error}); skipped')
     return sessions, held, notes
@@ -1094,6 +1131,9 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
             continue
         first = 'through_turn' not in cursor
         since = cursor.get('through_at') or first_since(session, cursors, lookback)
+        moment = moved_asleep(profile, session['conversation'])
+        if moment is not None and parse_time(since) < moment:  # what an earlier planner asked moves no limit
+            since = moment.isoformat()
         through_turn, through_at = delta[-1]
         # What an ended session of it lived and nobody asked: only this one is left to answer.
         past = sorted(at for s in sessions if first and s['conversation'] == session['conversation'] and s is not session
@@ -1547,6 +1587,11 @@ def open_notices(profile):
 
     def asked(record):  # the oldest records kept no planning time
         return record.get('planned_at') or record['through_at']
+    def for_who_reads_by_hand(record):  # no failure: nobody was to ask it any more
+        try:
+            return not record.get('admitted_at') and before_it_moved(profile, record)
+        except ValueError:  # its moment cannot be read, and that is told by itself
+            return False
     found, damaged = [], []
     answers = [answer for _, answer in saved_answers(profile, damaged)]
     named = {spec.get('conversation') for _, spec, _ in named_entries(profile)}
@@ -1569,6 +1614,8 @@ def open_notices(profile):
                     held.get('stopped') or held.get('refused')) else 'held'
                 if cause == 'refused' and not (held or {}).get('stopped'):
                     cause = 'not_admitted'
+                if cause != 'refused' and for_who_reads_by_hand(pending):
+                    cause = 'read_by_hand'
                 found.append(notice('waiting', pending['request_id'], asked(pending),
                                     len((unanswered or {}).get('wakes', [])), cause))
     for answer in (a for a in answers if not read_in_sleep(a)):
@@ -1581,7 +1628,7 @@ def open_notices(profile):
         for old in olds if conversation in named else []:
             if old.get('blocks') or lost and old is latest:
                 unanswered = old.get('unanswered', {})
-                cause = old.get('blocks') or unanswered['cause']
+                cause = old.get('blocks') or ('read_by_hand' if for_who_reads_by_hand(old) else unanswered['cause'])
                 found.append(notice('expired', old['request_id'], asked(old), len(unanswered.get('wakes', [])),
                                     'not_admitted' if cause == 'refused' else cause))
     for answer in answers:
@@ -1695,7 +1742,7 @@ def ineligibility(profile, key, destination, view=None):
         return f'the profile no longer names a single core entry {name!r}'
     if specs[0]['conversation'] != destination:
         return f"entry {name} is named for {specs[0]['conversation']} now, not {destination}"
-    return view[name] if view and name in view else decide(specs[0], profile['being'])
+    return view[name] if view and name in view else held_now(profile, specs[0])
 
 
 def hold_pending(profile, key, request, reason, now=None, *, refused_in=None, stopped=False):
@@ -1729,6 +1776,8 @@ def ingress_item(profile, request, *, now=None):
     others = [k for k, _ in outstanding(state['sessions'], [])[0].get(pending.get('destination'), []) if k != key]
     if not reason and others:  # the plan's one-question-per-conversation rule, at admission too
         reason = f"another pending request (session {others[0]}) is outstanding for {pending['destination']}"
+    if not reason and before_it_moved(profile, pending):
+        reason = 'it asks about what was lived before it moved asleep, and that is read by hand'
     if reason:
         hold_pending(profile, key, request, reason, now)
         raise IneligibleRequest(f'request {request} is held, not admitted: {reason}')

@@ -112,6 +112,7 @@ HARVEST_CAUSES = {
     'unreadable': 'its record could not be read',
     'in_core': 'its core still holds the question',
     'not_admitted': 'its admission was refused',
+    'read_by_hand': 'an earlier release left it, about what its conversation lived before it moved asleep, and that is read by hand',
     'refused': 'its admission was refused or the engine-flag command failed, which writes STOP: no sleep runs until a being reviews it',
 }
 SAFE_REQUEST = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -160,6 +161,10 @@ def harvest_notice(harvest):
                 f'It is left as it is and the other answers go on: answers/{request}.json in the harvest state. '
                 'Restore it from a copy, or move it away: if its request is still open, the next sleep collects '
                 'the answer from the core again.')
+    if cause == 'read_by_hand':
+        return (f'Harvest request {request[:8]} (asked {since}) is not sent: {HARVEST_CAUSES[cause]}.',
+                'Nothing failed and there is nothing to do. It expires by itself, and then its conversation is asked about what '
+                'it lives since it moved.')
     look = f'session_harvest.py collect --request-id {request}'
     if state == 'waiting':
         return (f'Harvest request {request[:8]} (asked {since}) waits: {HARVEST_CAUSES[cause]}. '
@@ -385,6 +390,8 @@ def safe_projection(inbox, *, after=0, limit=100):
         notice=harvest_notice(problem['harvest']) if 'harvest' in problem and row['state']=='open' else None
         if notice:
             items[-1].update(summary=notice[0],action=notice[1])
+            if problem['harvest'].get('cause')=='read_by_hand':
+                items[-1].update(severity='info')
         if phase=='backup':
             items[-1]['summary']=('Periodic memory backup needs recovery; committed memory writes have separate receipts.'
                 if row['state']=='open' else 'Periodic memory backup protection restored.')
