@@ -187,7 +187,7 @@ ends. If it does not close, the move is not finished for its memory.
 Only a sleep that did its whole work counts (`done`): one that is interrupted or stopped each night does not close it. Once
 told it stays until a sleep ends after that turn, whatever is done with STOP or cannot be read, and it is not passed on to
 a later turn. A being to whom nobody writes has no such turn, and is told nothing. The watcher reads the turns as far
-back as the last sleep, or as the oldest one it has seen, so an old turn that no sleep followed is told, and starts one.
+back as the last sleep, or before the first one as far as the harvest can ask, so an old turn that no sleep followed is told, and starts one.
 
 The watcher cannot say that its own timer stopped. Whoever watches the units of that machine has to look at
 `dmk-sueno-watch.timer` as at any other scheduled one.

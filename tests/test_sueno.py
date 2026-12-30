@@ -1783,7 +1783,7 @@ def test_an_old_turn_is_told_at_the_first_check_and_closes_with_the_first_sleep_
     assert s.check() == 'sleep ended' and s.told() == {} and s.incidents() == ['resolved']
 
 
-@pytest.mark.parametrize('age', [dt.timedelta(minutes=5), 13 * DAY + 12 * HOUR, 14 * DAY - HOUR / 60])
+@pytest.mark.parametrize('age', [dt.timedelta(minutes=5), 14 * DAY + HOUR / 60, 14 * DAY + 12 * HOUR + HOUR / 30, 22 * DAY])
 def test_a_turn_once_seen_is_never_lost_and_is_told_once_at_its_real_age(watched, monkeypatch, age):
     """SabioAstra's R3 case, with a clock that does not stand still while a check reads."""
     s = watched

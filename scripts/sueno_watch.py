@@ -257,12 +257,23 @@ def first_waiting(state, events):
 
 
 def reads_since(cfg, state, at):
-    """From when a check reads: the days it always looks at, and as far back as the last sleep or, before the first one that
-    ends, as the oldest turn it has seen (`waiting_since`). That moment is fixed, so no turn is lost because time passes."""
-    start = at - dt.timedelta(days=max(2, int(cfg['watch']['fallback']['histogram_days'])))
+    """From when a check reads: the days it always looks at, and as far back as the last sleep. Before the first one that
+    ends, as far as the harvest can ask and as the oldest turn already seen (`waiting_since`): that moment is fixed, so no
+    turn is lost because time passes."""
+    starts = [at - dt.timedelta(days=max(2, int(cfg['watch']['fallback']['histogram_days'])))]
     slept, seen = last_sleep(state), state.get('waiting_since')
-    # A second more: a store may keep that moment rounded.
-    return min(start, (slept or (iso_time(seen) if seen else start)) - dt.timedelta(seconds=1))
+    if slept:
+        starts.append(slept)
+    else:
+        with contextlib.suppress(*NO_PROFILE):
+            starts.append(at - lookback(cfg)[0])
+        if seen:
+            starts.append(iso_time(seen))
+    return min(starts) - dt.timedelta(seconds=1)  # a store may keep that moment rounded
+
+
+# What reading the harvest's profile may raise; nobody knows then how long a turn can still be asked about.
+NO_PROFILE = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def lookback(cfg):
@@ -293,7 +304,7 @@ def no_sleep(cfg, state, sources, at):
         try:
             reach, notice = lookback(cfg)
             after = reach - notice if stop_present(cfg) else min(NO_SLEEP_TOLD_AFTER, reach - notice)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # how long it has is not known
+        except NO_PROFILE:
             after = NO_SLEEP_TOLD_AFTER
         if at - first < after:
             return None
