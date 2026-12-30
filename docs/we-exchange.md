@@ -24,7 +24,8 @@ another body stays beside the first, as its version.
 
 **A memory that was restored gets back what it had given.** A version that follows from the one it has goes on in the same
 record. If the record was changed again after the restore, both versions stay. Only a version that this memory went through,
-by its own history, is left out.
+by an exact version in a history that it has, is left out. Two corrections made apart that are equal in everything, number
+and source included, count as one.
 
 **What changes how a body acts is not applied.** Skills, instructions and settings go on being each body's own choice. The
 signed events stay as received and not adopted, as daimon-matrix keeps them.
