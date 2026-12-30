@@ -16,8 +16,10 @@ events stay as received.
 There is no list of what is left to do. Each run asks from what this memory has, so one that was cut, or a record that was
 refused, is simply asked for again by the next one.
 
-Told by age: TOLD_AFTER without a whole exchange with a body, or with the recovery point of these writes still open. A try that fails is only in the output: that another
-body does not answer today is normal. Documented in docs/we-exchange.md.
+Told by age: TOLD_AFTER without a whole exchange with a body, or with the recovery point of these writes still open.
+A try that fails is only in the output: that another body does not answer today is normal. Told at once: a body here that
+its being retired, and a change of the being's signed list of bodies that could not be applied. Documented in
+docs/we-exchange.md.
 """
 import argparse
 import contextlib
@@ -70,9 +72,12 @@ def load(path):
         if not isinstance(body.get('events', [{}]), list) or body.get('events') == []:
             raise ValueError(f'bodies.{name}.events must name whose events it brings')  # or it would be whole with no exchange
         for lane in body.get('events', []):
-            if set(lane) != {'command', 'key_file', 'target'} or not is_command(lane['command']):
-                raise ValueError(f'bodies.{name}.events: command, key_file and target in each')
-            absolute_path(lane['key_file'], f'config bodies.{name} key_file')
+            if (not {'command', 'key_file', 'target'} <= set(lane) <= {'command', 'key_file', 'target', 'retired_file'}
+                    or not is_command(lane['command']) or '--client-config' not in lane['command'][:-1]):
+                raise ValueError(f'bodies.{name}.events: command (with its --client-config), key_file and target in each')
+            for key in ('key_file', 'retired_file'):
+                if key in lane:
+                    absolute_path(lane[key], f'config bodies.{name} {key}')
         if 'memory' in body and not is_command(body['memory']):
             raise ValueError(f'bodies.{name}.memory must be the command that serves its memory, as a list')
     if not isinstance(we.get('legacy', []), list):
@@ -93,8 +98,9 @@ def state_file(we):
 
 def load_state(we):
     """bodies: since when each is configured, and when it was last tried and last brought whole. checkpoint: the recovery
-    point that was open when a run was cut. retired: the keys, as digests, of the bodies here that their being retired."""
-    return dict(dict(bodies={}, checkpoint=None, retired=[]), **read_json(state_file(we), {}))
+    point that was open when a run was cut. retired: the signed bodies here that their being retired, and since when.
+    refused: by lane, the changes of the being's list of bodies that could not be applied."""
+    return dict(dict(bodies={}, checkpoint=None, retired={}, refused={}), **read_json(state_file(we), {}))
 
 
 @contextlib.contextmanager
@@ -159,16 +165,36 @@ def said(error):
 
 # --- the events
 
-def key_digest(lane):
-    """Which signed body here a lane pulls for. A body that is enrolled again has another key."""
-    return hashlib.sha256(Path(lane['key_file']).read_bytes()).hexdigest()
+# The being's signed list of bodies had a change that was not applied: a chain that does not link or has a bad signature, one
+# that names a body without its address, one that could not be kept on the disk. Nothing changed, and it needs somebody.
+NOT_APPLIED = ('authority_chain_rejected', 'authority_update_needs_endpoint', 'authority_update_not_retained')
+
+
+def own_body(lane):
+    """The signed body here that a lane pulls for. One that is enrolled again is another."""
+    try:
+        client = json.loads(Path(lane['command'][lane['command'].index('--client-config') + 1]).read_text())
+        return str(client['expected_server']['embodiment_id'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def retired(state, lane):
+    return own_body(lane) in state['retired']
+
+
+def left_a_note(lane):
+    """Whether that body learned of its retirement in another way (a message, a pull by hand): it does not start again, and
+    its service left that written once."""
     try:
-        return key_digest(lane) in state['retired']
-    except OSError:
+        note = json.loads(Path(lane['retired_file']).read_text())
+        return note['event'] == 'embodiment_retired' and note['embodiment_id'] == own_body(lane) is not None
+    except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def lane_key(lane):
+    return f"{own_body(lane)} {lane['target']}"
 
 
 def left(state, body):
@@ -304,15 +330,17 @@ def exchange(we, names):
                         continue
                     try:
                         count += pull_events(lane)
-                    except Refused as refusal:
-                        if refusal.code == 'embodiment_retired':  # proved by its own service; it will not start again
-                            state['retired'].append(key_digest(lane))
+                        state['refused'].pop(lane_key(lane), None)
+                    except Exception as error:  # noqa: BLE001 - said, and the rest goes on
+                        code = getattr(error, 'code', None)
+                        if own_body(lane) and (code == 'embodiment_retired' or left_a_note(lane)):  # proved by its own service
+                            state['retired'][own_body(lane)] = now().isoformat()
                             write_json(state_file(we), state)
                             brought.append('a body here was retired by its being and asks no more')
-                        else:
-                            failed.append(said(refusal))
-                    except Exception as error:  # noqa: BLE001 - said, and the rest goes on
+                            continue
                         failed.append(said(error))
+                        if code in NOT_APPLIED and (state['refused'].get(lane_key(lane)) or {}).get('code') != code:
+                            state['refused'][lane_key(lane)] = dict(code=code, since=now().isoformat())
                 brought.append(f'{count} new events' + (
                     f", {len(failed)} of {len(body['events'])} not brought whole ({'; '.join(sorted(set(failed)))})" if failed else ''))
                 whole = not failed
@@ -348,21 +376,33 @@ def exchange(we, names):
 
 
 def tell(we):
-    """Make the alerts say exactly which bodies have had no whole exchange for TOLD_AFTER, and a recovery point that has been
-    open for as long."""
-    state, notices = load_state(we), []
+    """Make the alerts say exactly which bodies have had no whole exchange for TOLD_AFTER, a recovery point that has been
+    open for as long, which bodies here were retired, and which changes of the being's list were not applied. The last two are told at once, and once for each body here
+    however many others it pulls from."""
+    state, notices, here = load_state(we), [], {}
+
+    def notice(kind, since, source, of, **more):
+        return dict(dict(state=kind, count=0, source=source, since=iso_time(since).astimezone(dt.timezone.utc).strftime(
+            '%Y-%m-%dT%H:%M:%SZ'), request=str(uuid.uuid5(uuid.NAMESPACE_URL, f'we-exchange:{of}'))), **more)
+
+    for lane in (lane for body in we['bodies'].values() for lane in body.get('events', [])):
+        mine, refused = own_body(lane), state['refused'].get(lane_key(lane))
+        if mine in state['retired']:
+            here[mine] = notice('retired', state['retired'][mine], mine, mine)
+        elif refused:
+            here.setdefault((mine, refused['code']), notice('not_applied', refused['since'], mine, f"{mine}:{refused['code']}",
+                                                            error=refused['code']))
+    notices += here.values()
     for name, body in we['bodies'].items():
-        if left(state, body):  # its retirement is what is told, by who applied it
+        if left(state, body):  # its retirement is what is told
             continue
         record = state['bodies'].get(name) or {}
         since = record.get('good_at') or record.get('since')
         if since and now() - iso_time(since) >= TOLD_AFTER:
-            notices.append(dict(state='no_exchange', count=0, source=name, request=str(uuid.uuid5(
-                uuid.NAMESPACE_URL, f"we-exchange:{we['state_dir']}:{name}")),
-                since=iso_time(since).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
+            notices.append(notice('no_exchange', since, name, f"{we['state_dir']}:{name}"))
     if state['checkpoint'] and now() - iso_time(state['checkpoint']['at']) >= TOLD_AFTER:
-        notices.append(dict(state='open_checkpoint', count=0, request=state['checkpoint']['operation'].removeprefix('we-'),
-                            since=iso_time(state['checkpoint']['at']).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
+        notices.append(notice('open_checkpoint', state['checkpoint']['at'], None, None,
+                              request=state['checkpoint']['operation'].removeprefix('we-')))
     if not we.get('alerts_worker_profile'):
         return f'{len(notices)} open, told nowhere: the configuration names no alerts_worker_profile' if notices else ''
     from provider_status import tell_worker

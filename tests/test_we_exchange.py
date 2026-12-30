@@ -29,7 +29,7 @@ from pathlib import Path
 here = Path(__file__).parent
 args = sys.argv[1:]
 value = lambda name: args[args.index(name) + 1]
-assert os.read(int(value('--capability-key-fd')), 99) == b'a key' and value('--target-embodiment-id') == 'embodiment:cata'
+assert os.read(int(value('--capability-key-fd')), 99) == b'a key' and value('--target-embodiment-id') in ('embodiment:cata', 'embodiment:codex')
 assert args[args.index('sync'):][:2] == ['sync', 'peer-pull']
 with open(here / 'calls', 'a') as calls:
     calls.write(value('--sync-request-id') + '\n')
@@ -127,8 +127,12 @@ def peer(two):
     (root / 'daimon').write_text(PEER.format(python=sys.executable))
     (root / 'daimon').chmod(0o755)
     (root / 'key').write_text('a key')
-    lane = dict(command=[str(root / 'daimon')], key_file=str(root / 'key'), target='embodiment:cata')
-    return SimpleNamespace(lane=lane, pages=lambda *pages: (root / 'pages').write_text(json.dumps(pages)),
+
+    def enrol(body, at='client.json'):
+        (root / at).write_text(json.dumps(dict(expected_server=dict(embodiment_id=body))))
+        return dict(command=[str(root / 'daimon'), '--client-config', str(root / at)], key_file=str(root / 'key'), target='embodiment:cata')
+    return SimpleNamespace(lane=enrol('embodiment:here'), enrol=enrol, another=lambda body: enrol(body, 'other.json'),
+                           pages=lambda *pages: (root / 'pages').write_text(json.dumps(pages)),
                            calls=lambda: (root / 'calls').read_text().split())
 
 
@@ -473,27 +477,78 @@ def test_a_retired_body_asks_nothing_more_and_is_not_told_as_silent(two, peer, c
     said = in_process(two, capsys, '--tries', '3')
     assert 'retired by its being' in said and 'not brought whole' not in said and two.here.rows() == []
     two.at(NOW + 30 * DAY)
-    assert in_process(two, capsys) == '/we cata: nothing is asked, the body here that did was retired by its being\n'
-    assert len(peer.calls()) == 1
-    assert 'a key' not in Path(two.here.root / 'we/we.json').read_text()
-    Path(peer.lane['key_file']).write_text('a key 2')  # enrolled again
-    (two.tmp / 'peer/daimon').write_text(PEER.format(python=sys.executable).replace("b'a key'", "b'a key 2'"))
+    said = in_process(two, capsys)
+    assert said.startswith('/we cata: nothing is asked, the body here that did was retired by its being\n')
+    assert '1 open' in said and len(peer.calls()) == 1  # its retirement, and not also the seven days
+    peer.enrol('embodiment:here-again')
     peer.pages([3, False])
-    assert '3 new events, 1 new records' in in_process(two, capsys)
+    assert in_process(two, capsys) == '/we cata: 3 new events, 1 new records\n'
 
 
 def test_one_retired_body_of_several_does_not_stop_the_others(two, peer, capsys):
-    other = two.tmp / 'other'
-    other.write_text('a key ')
-    script = two.tmp / 'peer/daimon'
-    script.write_text(script.read_text().replace("== b'a key'", "in (b'a key', b'a key ')"))
-    two.here.configure(dict(cata=dict(events=[peer.lane, dict(peer.lane, key_file=str(other))])))
+    two.here.configure(dict(cata=dict(events=[peer.lane, peer.another('embodiment:other')])))
     peer.pages('embodiment_retired', [2, False])
-    assert in_process(two, capsys) == '/we cata: a body here was retired by its being and asks no more, 2 new events\n'
+    assert in_process(two, capsys).startswith(
+        '/we cata: a body here was retired by its being and asks no more, 2 new events\n')
     peer.pages([1, False])
-    assert in_process(two, capsys) == '/we cata: 1 new events\n' and len(peer.calls()) == 3
+    assert in_process(two, capsys).startswith('/we cata: 1 new events\n') and len(peer.calls()) == 3
     state = json.loads((two.here.root / 'we/we.json').read_text())
-    assert 'good_at' in state['bodies']['cata'] and len(state['retired']) == 1
+    assert 'good_at' in state['bodies']['cata'] and list(state['retired']) == ['embodiment:here']
+
+
+@pytest.mark.parametrize('note, known', [
+    (dict(event='embodiment_retired', embodiment_id='embodiment:here'), True),
+    (dict(event='embodiment_retired', embodiment_id='embodiment:other'), False), ('not json', False), (None, False)])
+def test_a_body_that_learned_of_its_retirement_elsewhere_is_known_by_the_note_it_left(two, peer, capsys, note, known):
+    if note:
+        two.here.write('note.json', note)
+    two.here.configure(dict(cata=dict(events=[dict(peer.lane, retired_file=str(two.here.root / 'note.json'))])))
+    peer.pages()  # its service is not there
+    assert ('retired by its being' in in_process(two, capsys)) is known
+
+
+def told(two):
+    from capture_inbox import Inbox
+    from provider_status import safe_projection
+    return [(i['phase'], i['severity'], i['processing_state'], i['incident_id'], i['summary'])
+            for i in safe_projection(Inbox(two.tmp / 'capture.sqlite', dict(subject='fixture')))['items']]
+
+
+@pytest.fixture
+def worker(two):
+    from capture_inbox import Inbox
+    binding = dict(subject='fixture')
+    inbox = Inbox(two.tmp / 'capture.sqlite', binding)
+    return two.here.write('worker.json', dict(binding=two.here.write('worker-binding.json', binding), inbox=str(inbox.path)))
+
+
+def test_a_retirement_is_told_once_to_the_person_and_closes_when_it_leaves_the_configuration(two, peer, worker, capsys):
+    bodies = dict(cata=dict(events=[peer.lane]), codex=dict(events=[dict(peer.lane)]))
+    two.here.configure(bodies, alerts_worker_profile=worker)
+    peer.pages('embodiment_retired')
+    in_process(two, capsys)
+    two.at(NOW + 9 * DAY)
+    in_process(two, capsys)
+    [(phase, severity, state, incident, summary)] = told(two)
+    assert (phase, severity, state) == ('embodiment_retired', 'critical', 'open') and 'embodiment:here' in summary
+    peer.pages([0, False])
+    two.here.configure(dict(cata=dict(events=[peer.another('embodiment:other')])), alerts_worker_profile=worker)
+    in_process(two, capsys)
+    assert [(row[2], row[3]) for row in told(two)] == [('resolved', incident)]
+
+
+def test_a_change_that_was_not_applied_is_told_at_once_and_closes_when_that_body_pulls_again(two, peer, worker, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane]), codex=dict(events=[dict(peer.lane, target='embodiment:codex')])),
+                       alerts_worker_profile=worker)
+    for pages, states in (((['authority_chain_rejected'] * 2), ['open']),              # both others: one notice
+                          (['authority_chain_rejected', [1, False]], ['open']),         # one of them still refuses
+                          ([[0, False], [0, False]], ['resolved']),
+                          (['peer_transport_rejected', [0, False]], ['resolved'])):     # as always: only in the journal
+        peer.pages(*pages)
+        in_process(two, capsys)
+        rows = told(two)
+        assert [row[2] for row in rows] == states
+    assert rows[0][:2] == ('selection', 'info') and len({row[3] for row in rows}) == 1
 
 
 def test_a_body_that_does_not_answer_is_tried_again_and_the_others_are_not(two, monkeypatch, capsys):
@@ -555,7 +610,8 @@ def test_one_that_is_due_and_has_nowhere_to_be_told_says_so(two):
     dict(bodies={}), dict(bodies={'Cata/..': dict(memory=['x'])}), dict(bodies=dict(cata={})), dict(state_dir='~/we'),
     dict(binding='binding.json'), dict(backup_config=None), dict(bodies=dict(cata=dict(memory='ssh cata'))), dict(other=1),
     dict(legacy='x'), dict(bodies=dict(cata=dict(events=[]))), dict(bodies={'codex@cata': dict(memory=['x'])}),
-    dict(bodies=dict(cata=dict(memory=['x'], events=[]))), dict(bodies=dict(cata=dict(events=[dict(command=['x'])])))])
+    dict(bodies=dict(cata=dict(memory=['x'], events=[]))), dict(bodies=dict(cata=dict(events=[dict(command=['x'])]))),
+    dict(bodies=dict(cata=dict(events=[dict(command=['x'], key_file='/k', target='t')])))])
 def test_a_wrong_configuration_is_refused(two, wrong, capsys):
     two.here.write('we.json', dict(json.loads(Path(two.here.config).read_text()), **wrong))
     assert we_exchange.main(['run', '--config', two.here.config]) == 1
