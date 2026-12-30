@@ -21,8 +21,10 @@ session originals, timer wakes, harvest calls and daimon traffic never do):
 Any source that cannot be read holds the decision: an unread source could hide
 a human turn, so the watcher never wakes on a partial view. Every check reads them all,
 also while STOP or a sleep in progress holds it, and a source that stays unreadable for
-UNREAD_TOLD_AFTER is told through the capture worker's alerts (`tell_unread`), until a
-check reads it.
+UNREAD_TOLD_AFTER is told through the capture worker's alerts (`tell`), until a
+check reads it. So is a person's turn that waits NO_SLEEP_TOLD_AFTER with no sleep ended
+after it: that sleeps stopped happening is what no sleep can tell. A silent being has no
+such turn, and tells nothing.
 
 Rules:
 - wake when silence reaches watch.silence_hours (default 2.5, allowed 2 to 3);
@@ -64,6 +66,7 @@ UTC = dt.timezone.utc
 
 RULES = {'asleep': 'woke-by-turn/v1'}  # one that is in `asleep` woke only by a turn in its core since then (`turn_since`)
 UNREAD_TOLD_AFTER = dt.timedelta(hours=1)  # a lock or a restart is over long before
+NO_SLEEP_TOLD_AFTER = dt.timedelta(days=3)  # one number of the kit, the same for every being
 
 
 class Unreadable(Exception):
@@ -240,10 +243,48 @@ def human_turns(cfg, days):
     return joined(read_sources(cfg, days))
 
 
-def tell_unread(cfg, state, sources, at):
+def last_sleep(state):
+    """When the last sleep that did its whole work ended (an interrupted or a stopped one is none), or since when this
+    watcher is there."""
+    return iso_time(state.get('last_sleep_completed_at') or state['created_at'])
+
+
+def lookback(cfg):
+    """(how long the harvest can still ask about a turn, how long before its end it is told): the harvest's own."""
+    if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import session_harvest
+    profile = json.loads(Path(absolute_path(cfg.get('profile'), 'config profile')).read_text())
+    return dt.timedelta(days=session_harvest.lookback_days(profile)), session_harvest.edge_notice(profile)
+
+
+def no_sleep(cfg, state, sources, at):
+    """The notice of a person's turn that no sleep ended after, since too long; None when there is none. Under STOP a being
+    may want no sleep, and it is told only when that turn is about to leave what the harvest can ask, which no sleep
+    says then either. While a source cannot be read nobody knows, and what was said stays."""
+    try:
+        events, _, _ = joined(sources)
+    except Unreadable:
+        return state.get('no_sleep')
+    slept = last_sleep(state)
+    first = next((event['at'] for event in events if event['at'] > slept), None)
+    after = NO_SLEEP_TOLD_AFTER
+    if first is None or at - first < after:
+        return None
+    if stop_present(cfg):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):  # its limit is not known: 3 days
+            reach, notice = lookback(cfg)
+            after = reach - notice
+    if at - first < after:
+        return None
+    return dict(state='no_sleep', request=str(uuid.uuid5(uuid.NAMESPACE_URL, f"sueno-watch:no-sleep:{cfg['watch']['state_dir']}")),
+                count=0, since=first.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'))
+
+
+def tell(cfg, state, sources, at):
     """Keep since when each source cannot be read, and make the alerts say exactly those that have been
-    so for UNREAD_TOLD_AFTER. The outbox is opened only when that changes. `told_unread` is what it was
-    last known to say: None from before it is written until it is confirmed, so a check that was cut, or
+    so for UNREAD_TOLD_AFTER, and `no_sleep`. The outbox is opened only when that changes. `told_unread` is what it
+    was last known to say: None from before it is written until it is confirmed, so a check that was cut, or
     an outbox that failed, is tried again by the next one. Returns the check's fields about it."""
     before, unread, notices = state.get('unread', {}), {}, []
     for place, (key, name, _, error) in enumerate(sources, 1):
@@ -258,6 +299,9 @@ def tell_unread(cfg, state, sources, at):
                 since=iso_time(since).astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
                 source=name if safe else f'watch.entries:{place}',
                 error=getattr(error, 'sqlite_errorname', None) or type(error).__name__))
+    state['no_sleep'] = no_sleep(cfg, state, sources, at)
+    if state['no_sleep']:
+        notices.append(state['no_sleep'])
     changed = state.get('told_unread', []) != notices
     if not changed and unread == before:
         return {}
@@ -467,9 +511,10 @@ def check(cfg, dry_run):
     state = read_json(state_path(cfg), {'created_at': at.isoformat()})
     state.setdefault('created_at', at.isoformat())
     # Read before anything can hold the check: what keeps a sleep from ending is told as well.
-    days = max(2, int(watch['fallback']['histogram_days']))
+    # As far back as the last sleep: a turn that none ended after is not forgotten because it is old.
+    days = max(2, int(watch['fallback']['histogram_days']), (at - last_sleep(state)).days + 1)
     sources = list(read_sources(cfg, days))
-    told = {} if dry_run else tell_unread(cfg, state, sources, at)
+    told = {} if dry_run else tell(cfg, state, sources, at)
     wake_path, wake = active_wake(cfg)
     if wake is not None and wake['state'] in ('done', 'interrupted', 'stopped'):
         if dry_run:
@@ -505,8 +550,7 @@ def check(cfg, dry_run):
         return wake_up(cfg, state, dry_run, 'silence', period, base)
     fb = watch['fallback']
     if fb['enabled']:
-        since = iso_time(state.get('last_sleep_completed_at') or state['created_at'])
-        waited = (at - since).total_seconds() / 3600
+        waited = (at - last_sleep(state)).total_seconds() / 3600
         if waited >= fb['latest_hours'] and not running:
             return wake_up(cfg, state, dry_run, 'fallback-latest', period,
                            dict(base, hours_since_last_sleep=round(waited, 2)))

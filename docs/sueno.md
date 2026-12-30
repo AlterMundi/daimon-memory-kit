@@ -164,7 +164,7 @@ The night report has one section for each sleep, with what it collected, wrote,
 expired, resumed and planned. Planning again on the same day keeps the earlier sections. A
 sleep that only resumes a request writes its report too.
 
-The watcher has one notice of its own, through the same outbox: a source of
+The watcher has two notices of its own, through the same outbox. The first: a source of
 `watch.entries`, or the Gateway store, that it has not been able to read for an hour.
 While that lasts it cannot know whether a person is writing, so no sleep starts, a
 sleep in progress waits, and no Topic is asked. Every check reads all the sources, also
@@ -173,6 +173,18 @@ since when, and the kind of error. A shorter lock tells nothing. It closes at th
 check that reads the source, or when the entry is no longer in `watch.entries`. If the
 outbox cannot be written, the check's own output says so and the next one tries again.
 One unreadable source holds all the Topics: the person may be writing in that one.
+
+The second: a person wrote and no sleep has ended after it for three days. Every other notice of the harvest is
+worked out by a sleep, so none of them can say that sleeps stopped happening. The three days are one number of the kit.
+Only a sleep that did its whole work counts (`done`): one that is interrupted or stopped each night does not
+close it. A being to whom nobody writes has no such turn, and is told nothing. Under STOP somebody may want no
+sleep, so it waits until the oldest of those turns is about to leave what the harvest can ask (the lookback less its own
+notice, 23 days with the usual 30); if the harvest's profile cannot be read, it is told at three days. While a source cannot
+be read, what was said stays. The watcher reads the turns as far back as the last sleep, so an old turn that no sleep
+followed is told, and starts one.
+
+The watcher cannot say that its own timer stopped. Whoever watches the units of that machine has to look at
+`dmk-sueno-watch.timer` as at any other scheduled one.
 
 ## One record per request, and every step can run again
 

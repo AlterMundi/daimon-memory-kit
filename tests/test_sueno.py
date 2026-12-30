@@ -1633,6 +1633,104 @@ def test_what_could_not_be_told_is_said_and_tried_again(watched, monkeypatch, ca
     assert s.check() == 'woke (silence)' and s.incidents() == ['resolved']
 
 
+# That sleeps stopped happening is what no sleep can tell.
+
+DAY = 24 * HOUR
+
+
+def no_sleep_yet(s):
+    """A person's turn that never has silence enough after it, from here on."""
+    first = s.at
+    human_turn(s.gateway, first)
+    return first
+
+
+def keep_awake(s, days):
+    for _ in range(int(days * 12)):
+        assert s.check(120).startswith(('awake', 'hold', 'sleep'))
+        human_turn(s.gateway, s.at)
+
+
+def end_sleep(s, outcome):
+    """One wake, ended as the pipeline ends it."""
+    assert s.check(180) == 'woke (silence)'
+    path = Path(json.loads((s.tmp / 'watch' / 'watch.json').read_text())['active'])
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), state=outcome, ended_at=s.at.isoformat())))
+    assert s.check() == 'sleep ended'
+
+
+def test_turns_with_no_sleep_after_them_are_told_at_three_days_and_a_sleep_that_ends_closes_it(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    first = no_sleep_yet(s)
+    keep_awake(s, 2.9)
+    assert 'no_sleep' not in s.told()
+    keep_awake(s, 0.2)
+    [(summary, _)] = s.told()['no_sleep']
+    assert first.strftime('%Y-%m-%dT%H:%M:%SZ') in summary
+    for outcome in ('interrupted', 'stopped'):  # it did not do its work: nothing was learned
+        end_sleep(s, outcome)
+        s.check()
+        assert [summary] == [said for said, _ in s.told()['no_sleep']]
+        human_turn(s.gateway, s.at)
+    end_sleep(s, 'done')
+    s.check()
+    assert s.told() == {} and s.incidents() == ['resolved']
+
+
+def test_a_silent_being_is_told_nothing_however_long_no_sleep_happens(watched):
+    s = watched
+    end_sleep(s, 'done')
+    for _ in range(40):
+        s.check(24 * 60)
+    assert s.incidents() == []
+
+
+def test_a_turn_that_no_sleep_followed_is_told_and_slept_however_old_it_is(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    no_sleep_yet(s)
+    s.at += 40 * DAY  # nothing ran
+    assert s.check() == 'woke (silence)' and 'no_sleep' in s.told()
+
+
+def test_under_stop_it_is_told_only_when_the_turn_is_about_to_leave_the_lookback(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.outbox.mkdir(exist_ok=True)
+    (s.outbox / 'STOP').touch()
+    profile = json.loads(Path(s.cfg).read_text())['profile']
+    Path(profile).write_text(json.dumps(dict(s.profile, budget=dict(s.profile['budget'], initial_lookback_days=30))))
+    s.at += HOUR
+    no_sleep_yet(s)
+    s.check(4 * 24 * 60)
+    assert s.told() == {}
+    s.check(18 * 24 * 60)
+    assert s.told() == {}
+    s.check(24 * 60)
+    assert 'no_sleep' in s.told()
+    Path(profile).write_text('{')  # how long it has is not known: it is told as any other
+    s.check()
+    assert 'no_sleep' in s.told()
+
+
+def test_what_was_told_of_no_sleep_stays_while_a_source_cannot_be_read(watched):
+    s = watched
+    end_sleep(s, 'done')
+    s.at += HOUR
+    no_sleep_yet(s)
+    keep_awake(s, 3.1)
+    s.break_store()
+    s.check()
+    s.check(60)
+    assert set(s.told()) == {'unread', 'no_sleep'}
+    s.mend_store()
+    s.check(1)
+    assert set(s.told()) == {'no_sleep'} and sorted(s.incidents()) == ['open', 'resolved']
+
+
 def test_a_dry_check_tells_nothing_of_an_unreadable_source(watched):
     s = watched
     s.break_store()
