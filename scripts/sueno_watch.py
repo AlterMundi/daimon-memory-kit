@@ -46,6 +46,7 @@ The wake is attributed to this watcher (author: session/sueno-watch), never to a
 human: no wake is presented as a human's request.
 """
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -379,6 +380,13 @@ def topic_coverage(cfg, covered, arrived, hours=24, asleep=(), woke=()):
         silent = sorted(names[t] for t in active if t in names and t not in dates)
         lack = sorted(titles.get(t) or ('General' if t[1] == '0' else f'thread {t[1]}')
                       for t in active if t not in names and t not in resting | unsure)
+        # One that a commission or a result woke has no human turn to be counted by.
+        for path in cfg['watch']['entries'] if any(was is True for was in dict(woke).values()) else []:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # only a name
+                t = topic_key(*(json.loads(Path(path).read_text())['conversation']['id'].partition(':')[::2]))
+                titles[t] = titles.get(t) or Path(path).parent.name.removeprefix('daimon-')
+        out = {topic_key(*(c.partition(':')[::2])) for c in cfg.get('not_harvested') or {}}
+        alone = sorted(titles.get(t) or f'thread {t[1]}' for t, was in said.items() if was is True and t not in names.keys() | active | out)
         quiet, unknown = (sorted(titles.get(t) or f'thread {t[1]}' for t in active & these) for these in (resting, unsure))
         line = (f'Coverage: {len(have)} of {len(active)} Topics with human turns in the last {hours:g} h have '
                 'an accepted harvest answer')
@@ -392,6 +400,8 @@ def topic_coverage(cfg, covered, arrived, hours=24, asleep=(), woke=()):
             line += f"; not asked, nobody can tell whether they woke: {', '.join(unknown)}"
         if lack:
             line += f"; no path: {', '.join(lack)}"
+        if alone:
+            line += f"; woke with no human turn in those hours, and nobody enrolled them: {', '.join(alone)}"
         return line + f". Read: {', '.join(read)}."
     except Exception as error:  # noqa: BLE001 - a report line never stops the night
         return f'Coverage: unknown, a source could not be read ({type(error).__name__}).'

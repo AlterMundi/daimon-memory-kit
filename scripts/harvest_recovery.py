@@ -291,11 +291,12 @@ SEEN = ("(json_extract(body, '$.audience.kind')='everyone' OR json_extract(body,
         "AND CAST(json_extract(body, '$.audience.id') AS TEXT)=?)")
 
 
-def core_conversation(database, key, title, human, person, since, before, skip):
+def core_conversation(database, key, title, human, person, since, before, skip, moved=None):
     """The same, for one Topic of the new core, from its own store: from `since` until its first question. Each original and
-    each delivery by its own audience, and an answer only where the message was written."""
+    each delivery by its own audience, and an answer only where the message was written. `moved`: when it moved asleep. A turn
+    that began before is taken whenever it ended, and `earlier` has its events."""
     low, high = since.timestamp() * 1000, before.timestamp() * 1000
-    one, seen = dict(title=title, events=[], messages=0, unknown=0, unread={}, skip=skip), set()
+    one, seen = dict(title=title, events=[], messages=0, unknown=0, unread={}, skip=skip, earlier=set()), set()
 
     def when(at):
         return dt.datetime.fromtimestamp(at / 1000, dt.timezone.utc)
@@ -305,12 +306,16 @@ def core_conversation(database, key, title, human, person, since, before, skip):
             f"AND json_extract(body, '$.conversation')=? AND json_extract(body, '$.author.kind')='human' AND {SEEN}", (key, str(human)))}
         harness = dict(con.execute("SELECT id, json_extract(body, '$.harness') FROM docs WHERE kind='session' "
                                    "AND json_extract(body, '$.conversation')=?", (key,)))
-        for tid, session, at, originals in con.execute(
-                "SELECT id, json_extract(body, '$.session'), json_extract(body, '$.state.at'), json_extract(body, '$.originals') "
+        for tid, session, at, originals, began in con.execute(
+                "SELECT id, json_extract(body, '$.session'), json_extract(body, '$.state.at'), json_extract(body, '$.originals'), "
+                "json_extract(body, '$.started_at') "
                 "FROM docs WHERE kind='turn' AND json_extract(body, '$.conversation')=?", (key,)).fetchall():
             mine = [oid for oid in json.loads(originals or '[]') if oid in said]
-            if not mine or not isinstance(at, (int, float)) or not low <= at < high:
+            early = moved is not None and isinstance(began, (int, float)) and began < moved.timestamp() * 1000
+            if not mine or not isinstance(at, (int, float)) or not (low <= at if early else low <= at < high):
                 continue
+            if early:
+                one['earlier'] |= {tid, *(oid for oid in mine if oid not in seen)}
             for oid in mine:
                 received = said[oid] or at
                 if oid in seen or received < low:
@@ -393,18 +398,20 @@ def gather(cfg, profile, wanted=()):
         check_owner(con, profile, since)
         conversations, outside = gateway_conversations(con, human, person, since, chats, skip)
 
+    asleep = sueno_watch.moved_asleep(cfg)
+
     def add(key, spec, title, before):
         entry = json.loads(harvest.entry_file(spec).read_text())
         own = core_conversation(Path(entry['dir']) / 'core.sqlite', key, title, human, person, since, before,
-                                skip(key, False))
+                                skip(key, False), asleep.get(key))
         old = conversations.setdefault(key, own)
         if old is not own:
             old.update(events=old['events'] + own['events'], messages=old['messages'] + own['messages'],
-                       unread={**old['unread'], **own['unread']})
+                       unread={**old['unread'], **own['unread']}, earlier=own['earlier'])
     # The Topics that the harvest asks answer for themselves, also for what they lived in the core before that.
     named = {spec['conversation']: (spec, harvest.entry_title(spec), name) for _, spec, name in harvest.named_entries(profile)}
     cursors, unknown, not_yet, read = harvest.load_cursors(harvest.state_paths(profile)[1]), [], [], {}
-    (sessions, _, notes), able, asleep = harvest.read_sessions(profile), harvest.eligibility(profile), sueno_watch.moved_asleep(cfg)
+    (sessions, _, notes), able = harvest.read_sessions(profile), harvest.eligibility(profile)
     for key, (spec, title, name) in named.items():
         if key in conversations:
             conversations[key]['title'] = title
@@ -422,6 +429,7 @@ def gather(cfg, profile, wanted=()):
         asked = harvest.asked_since(profile, cursors, key, recovered=False)
         if key in chosen['first_question']:  # an old question kept no start: who knows it says it
             asked = [chosen['first_question'][key]]
+        asked = [at for at in asked if at is None or key not in asleep or at >= asleep[key]]  # any other was never its question
         if None in asked:
             unknown.append(f'{title} ({key})')
             continue
@@ -540,7 +548,7 @@ def export(cfg, profile, *, apply=False):
             state['unknown_writers'][key] = conversation['unknown']
         by_hand, by_topic = [], events
         if key in asleep:
-            by_hand, by_topic = ([e for e in events if (e[5].startswith(permission.OLD) or e[0] < asleep[key]) is old] for old in (True, False))
+            by_hand, by_topic = ([e for e in events if (e[5].startswith(permission.OLD) or e[5] in conversation.get('earlier', ())) is old] for old in (True, False))
         by_hand = cut(by_hand, label)
         parts, had = by_hand + cut(by_topic, label), [p for p in state['parts'] if p['conversation'] == key]
         for part in not_whole[key]:  # a message that was cut between parts is in each of them by the same id: the code says which piece it is

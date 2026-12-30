@@ -1427,6 +1427,65 @@ def test_what_its_core_has_from_before_it_moved_asleep_is_read_by_hand(night, wo
     assert part['id'] in {p['id'] for p in recovery.by_hand(sueno_watch.load(s.cfg), s.profile, s.state())}
 
 
+@pytest.mark.parametrize('kept', ['question', 'cursor'])
+def test_what_an_earlier_planner_left_never_asks_about_before_it_moved(night, kept):
+    """One that did not know of `asleep` planned a question, or moved the cursor of that session."""
+    s = night
+    s.budget(max_sessions_per_night=3)
+    s.configure(max_requests_per_sleep=3)
+    asleep_and_enrolled(s, 3, 8, 7, 6, 5)
+    cursors = harvest.state_paths(s.profile)[1]
+    if kept == 'question':
+        old = next(r for r in harvest.plan(harvest.load_profile(str(s.profile_path)), now=NOW, wake='w-earlier')['requests'] if r['destination'] == '100:2')
+        s.night()
+        assert asks(s)['100:2']['request_id'] == old['request_id'] and not asks(s)['100:2'].get('admitted_at'), 'held'
+    else:
+        state = harvest.load_cursors(cursors)
+        state['sessions']['core:corecodex:100:2~1'] = dict(through_turn=70, through_at=(NOW - 8 * DAY).isoformat())
+        harvest.checkpoint(cursors, state)
+    asleep_and_enrolled(s, 3, 8, 7, 6, 5, 1, 0.5)
+    s.night()
+    asked = asks(s)['100:2']
+    assert harvest.parse_time(asked['since']) >= NOW - 3 * DAY and asked['admitted_at'] and asked['through_turn'] == 75
+    if kept == 'question':
+        assert asked['request_id'] != old['request_id'] and old['request_id'] not in str(s.told())
+        [dropped] = harvest.load_cursors(cursors)['sessions']['core:corecodex:100:2~1']['expired_requests']
+        assert (dropped['request_id'], dropped['since']) == (old['request_id'], old['since']), 'kept as it was'
+
+
+def test_a_question_about_before_it_moved_is_not_admitted_either(night):
+    s = night
+    asleep_and_enrolled(s, 3, 8, 7, 1, 0.5)
+    old = next(r for r in harvest.plan(harvest.load_profile(str(s.profile_path)), now=NOW, wake='w-earlier')['requests'] if r['destination'] == '100:2')
+    with pytest.raises(harvest.IneligibleRequest, match='read by hand'):
+        harvest.ingress_item(harvest_sueno.load(s.cfg)[1], old['request_id'])
+
+
+def test_a_turn_that_was_running_when_it_moved_is_read_by_hand_and_by_nobody_else(night):
+    s = night
+    asleep_and_enrolled(s, 3, 6, 5, 4, 3 + 0.5 / 86400, 1, 0.5)  # each ends a second after it began
+    [part] = [p for p in s.export()['parts'] if p['conversation'] == '100:2']
+    assert part['reader'] == 'hand' and part['events'] == ['o-70', 'o-71', 'o-72', 'o-73']
+    [session] = [one for one in harvest.read_sessions(harvest_sueno.load(s.cfg)[1])[0] if one['conversation'] == '100:2']
+    assert [n for n, _ in session['turns']] == [74, 75]
+
+
+@pytest.mark.parametrize('source', FROM)
+def test_one_that_woke_and_that_nobody_enrolled_is_in_the_report_whoever_woke_it(night, source):
+    s = night
+    asleep_and_enrolled(s, 3, 1, 0.5, source=source)
+    value = json.loads(s.profile_path.read_text())
+    for one in harvest.inventory_sources(value):
+        one['entries'] = [e for e in one['entries'] if e['conversation'] != '100:2']
+    s.profile_path.write_text(json.dumps(value))
+    s.night()
+    [line] = [line for line in s.report().splitlines() if line.startswith('Coverage: ')]
+    assert ('no path: ' if source == 'person' else 'nobody enrolled them: ') + 'corecodex' in line
+    s.configure(not_harvested={'100:2': 'its person said so'})
+    s.night()
+    assert 'nobody enrolled' not in s.report().rpartition('Coverage: ')[2]
+
+
 @pytest.mark.parametrize('broken', ['sidecar', 'no moment', 'gone'])
 def test_one_whose_core_cannot_be_read_is_not_asked_and_is_neither_asleep_nor_awake(night, capsys, broken):
     s = night

@@ -300,6 +300,10 @@ def collect(cfg, profile, harvest, wake, log):
         if found['state'] == 'answered':
             log.append(f"{name}: collected, {len(found['record']['items'])} item(s)")
             continue
+        if found.get('core') == 'absent' and not record.get('admitted_at') and harvest.before_it_moved(profile, record):
+            harvest.expire(profile, rid, now=sueno_watch.now())  # a new one, of another range, takes its place
+            log.append(f'{name}: it was never asked, and is about what was lived before its Topic moved asleep; left to who reads that by hand')
+            continue
         planned = record.get('planned_at')
         if found['state'] != 'invalid' and planned and \
                 sueno_watch.iso_time(planned) >= sueno_watch.iso_time(wake['at']):

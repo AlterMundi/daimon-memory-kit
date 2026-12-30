@@ -482,6 +482,13 @@ def moved_asleep(profile, conversation):
     return sueno_watch.moved_at(said[conversation]) if conversation in said else None
 
 
+def before_it_moved(profile, record):
+    """Whether a question asks about what one that moved asleep lived before that, which is read by hand. A recovered part
+    says by itself who reads it."""
+    moment = moved_asleep(profile, record.get('destination'))
+    return moment is not None and not record.get('recovered') and parse_time(record.get('since') or record['through_at']) < moment
+
+
 def held_now(profile, spec):
     """Why a named pair is not asked now, or None: its own declarations (`decide`), and, for one that moved asleep, that
     nothing woke it. That the profile names it is no turn."""
@@ -1124,6 +1131,9 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
             continue
         first = 'through_turn' not in cursor
         since = cursor.get('through_at') or first_since(session, cursors, lookback)
+        moment = moved_asleep(profile, session['conversation'])
+        if moment is not None and parse_time(since) < moment:  # what an earlier planner asked moves no limit
+            since = moment.isoformat()
         through_turn, through_at = delta[-1]
         # What an ended session of it lived and nobody asked: only this one is left to answer.
         past = sorted(at for s in sessions if first and s['conversation'] == session['conversation'] and s is not session
@@ -1759,6 +1769,8 @@ def ingress_item(profile, request, *, now=None):
     others = [k for k, _ in outstanding(state['sessions'], [])[0].get(pending.get('destination'), []) if k != key]
     if not reason and others:  # the plan's one-question-per-conversation rule, at admission too
         reason = f"another pending request (session {others[0]}) is outstanding for {pending['destination']}"
+    if not reason and before_it_moved(profile, pending):
+        reason = 'it asks about what was lived before it moved asleep, and that is read by hand'
     if reason:
         hold_pending(profile, key, request, reason, now)
         raise IneligibleRequest(f'request {request} is held, not admitted: {reason}')

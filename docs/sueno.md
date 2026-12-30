@@ -407,12 +407,13 @@ nothing. It is read from `core.sqlite` each time and kept nowhere. A turn that w
 - Asleep: no sleep asks it, also when the profile names it, and a question that was planned before is not admitted. The
   report says so, and does not count it with the Topics that have no path.
 - Awake: it is asked as any other, once the profile names it, and only about its turns since that moment. While the profile
-  does not name it, it is listed with those that have no path.
+  does not name it, the report lists it with those that have no path, or by itself when no person wrote to it that day. A
+  question that was planned about before that moment and never reached its core is dropped, and a new one takes its place.
 - Its core cannot be read: it is not asked either, and it is listed by itself, neither asleep nor awake.
 - Its core is named neither by the profile nor by `watch.entries`: there is nowhere to look. It counts as asleep, unless
   the Gateway shows that its person wrote since; then it has no path.
 
-What it lived before that moment is read by hand in parts, whether it woke or not, as of any other conversation of an
+What it lived before that moment (each turn by when it began) is read by hand in parts, whether it woke or not, as of any other conversation of an
 authorized chat, and never in one part with what it lived since (being asleep does not exclude it; `not_harvested` does).
 `export` and `status` list the ones that sleep in `asleep`, and the ones of which nobody can tell in `asleep_unknown`: how
 many parts each one has, how many are read, and what it waits for.
