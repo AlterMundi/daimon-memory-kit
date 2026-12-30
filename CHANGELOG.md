@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.27.0] — 2026-12-30
+
 - The conversations that moved to the new core with nobody writing to them (`asleep` in `sueno.json`) are named by
   themselves: in `harvest_recovery.py export` and `status`, with how many parts of each are read, and in the report of a
   night, no longer among the Topics that have no path. No sleep asks one until something comes to it, and then only from
