@@ -295,7 +295,7 @@ def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):
     after now), from how many something has arrived, and which. `covered` maps each conversation the
     harvest names ("<chat>:<thread>") to its name, and `arrived` each one with an accepted answer to
     the latest one's date: being named is not being learned from, so the named Topics that never
-    answered are listed apart. So are those of `asleep`, which no sleep asks until something comes to them. Derived from the stores the watcher already
+    answered are listed apart. So are those of `asleep`, which no sleep asks until something comes to them, if nobody wrote there since they moved. Derived from the stores the watcher already
     reads (the watched core entries and the Gateway store), each opened read-only and closed at once
     (an open reader delays the store's checkpoint). It is a statement, never a gate: anything that
     goes wrong while building it makes it say unknown, and the night goes on."""
@@ -316,7 +316,10 @@ def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):
             return topic_key(event.get('chat'), event['conversation'])
         names = {topic_key(*(conversation.partition(':')[::2])): name for conversation, name in covered.items()}
         active = {key(event) for event in events}
-        resting = {topic_key(*(conversation.partition(':')[::2])) for conversation in asleep}
+        # Being asleep excuses a silence, never a turn: one with a human turn since it moved woke, and if the profile does not
+        # name it, it has no path.
+        moved = {topic_key(*(conversation.partition(':')[::2])): at for conversation, at in dict(asleep).items()}
+        resting = moved.keys() - {key(event) for event in events if key(event) in moved and event['at'] >= moved[key(event)]}
         for event in events:  # a core's own Topic is named by its entry when the Gateway has no title
             if event['source'].startswith('core:') and not titles.get(key(event)):
                 titles[key(event)] = event['source'][5:].removeprefix('daimon-')
