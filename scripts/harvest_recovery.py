@@ -502,11 +502,13 @@ def work(cfg, parts):
 def export(cfg, profile, *, apply=False):
     """Make the parts of every conversation. Made again, it adds what no part has yet: what was written since, and
     what a Topic that was held then lived in the core. What it leaves out, and what it cannot read, it says anew. A
-    part whose file is not whole any more gets it again when its messages give the very same text (`short`: when not)."""
+    part whose file is not whole any more gets it again when its messages give the very same text (`short`: when not).
+    What one that moved asleep lived in the old store is read by hand, also after it woke: its core began with nothing of
+    it. Only what it lived in the core is asked of its Topic."""
     chosen, now = settings(cfg), sueno_watch.now()
     if chosen is None:
         raise ValueError('sueno.json has no recovery block')
-    person, since = chosen['person'], chosen['since']
+    person, since, asleep = chosen['person'], chosen['since'], sueno_watch.moved_asleep(cfg)
     state = load(profile) or dict(schema=SCHEMA, parts=[], left_out=[])
     taken, wanted = defaultdict(set), set(state.get('wanted', []))
     for part in state['parts']:
@@ -532,7 +534,10 @@ def export(cfg, profile, *, apply=False):
             continue
         if conversation['unknown']:
             state['unknown_writers'][key] = conversation['unknown']
-        parts, had = cut(events, label), [p for p in state['parts'] if p['conversation'] == key]
+        by_hand, by_topic = [], events
+        if key in asleep:
+            by_hand, by_topic = ([e for e in events if e[5].startswith(permission.OLD) is old] for old in (True, False))
+        parts, had = cut(by_hand, label) + cut(by_topic, label), [p for p in state['parts'] if p['conversation'] == key]
         for part in not_whole[key]:  # a message that was cut between parts is in each of them by the same id: the code says which piece it is
             again_cut = [''.join(one['text']) for one in cut([e for e in conversation['events'] if e[5] in part['events']], label)]
             files.update({part['id']: text + THE_END.format(part['code']) for text in again_cut if code_of(text) == part['code']})
@@ -547,7 +552,7 @@ def export(cfg, profile, *, apply=False):
             state['parts'].append(dict(
                 part, id=pid, conversation=key, title=conversation['title'], person=person, n=n, of=len(had) + len(parts),
                 since=part['since'].isoformat(), through=part['through'].isoformat(), code=code,
-                reader='topic' if key in named else 'hand', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
+                reader='topic' if key in named and not (key in asleep and permission.is_old(part)) else 'hand', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
     for key, lost in not_whole.items():
         gave = sum(p['id'] in files for p in lost)
         if gave < len(lost):
@@ -982,6 +987,8 @@ def main(argv=None):
         cfg, profile, _ = harvest_sueno.load(a.config)
         for line in warnings(cfg):
             print(f'harvest_recovery: {line}', file=sys.stderr)
+        if a.action != 'read':  # said before anything is written
+            sueno_watch.moved_asleep(cfg)
         if (a.apply or a.action in ('read', 'again', 'leave-out')) and harvest_sueno.wake_of(cfg)[1]:
             raise ValueError('a sleep is running, and it writes the same state: try again when it ends')
         if a.action == 'read' and not folder(profile).is_dir():

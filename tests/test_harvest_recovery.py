@@ -1310,7 +1310,53 @@ def test_one_that_wakes_is_asked_from_its_first_turn_in_the_core_and_nothing_twi
     assert harvest.parse_time(asked['since']) == min(map(harvest.parse_time, turns)) > asleep_at
 
 
-@pytest.mark.parametrize('wrong', [['100:8'], {'100:8': '2026-01-01'}, {'100:8': True}, {'100:8': 0}])
+@pytest.mark.parametrize('before', [True, False])
+def test_what_one_lived_before_it_moved_asleep_is_never_asked_of_its_topic(night, before):
+    """Exported while it was asleep or only after it woke: the same parts, and the same reader of each."""
+    s = night
+    lived_there(s, thread=2)
+    lived(s.tmp, 'corecodex', 1)
+    at = int((NOW - 8 * DAY).timestamp() * 1000)  # and in the core, from before the first question
+    put_docs(core_store(s.profile), ('original', dict(
+        id='o-woke', conversation='100:2', author=dict(kind='human', id=str(HUMAN)), text='it woke', audience=dict(kind='everyone'),
+        receipts=dict(reception=at), envelope=dict(raw=dict(message={'from': {'first_name': 'Nic'}})))),
+        ('turn', dict(id='t-e0000000050', session='100:2~1', conversation='100:2', originals=['o-woke'],
+                      state=dict(state='finished', result=dict(result='completed'), at=at))),
+        ('delivery', seen(core_delivery('t-e0000000050', 'good morning', covers=['o-woke'], surface='telegram'))))
+    s.budget(initial_lookback_days=3)
+    s.configure(asleep={'100:2': int((NOW - 9.5 * DAY).timestamp())})
+    whole = s.profile_path.read_text()
+    if before:
+        value = json.loads(whole)
+        for source in harvest.inventory_sources(value):
+            source['entries'] = [e for e in source['entries'] if e['conversation'] != '100:2']
+        s.profile_path.write_text(json.dumps(value))
+        s.export()
+        s.profile_path.write_text(whole)
+    parts = [p for p in s.export()['parts'] if p['conversation'] == '100:2']
+    old = [p for p in parts if recovery.permission.is_old(p)]
+    assert old and {p['reader'] for p in old} == {'hand'} and [p['reader'] for p in parts if p not in old] == ['topic']
+    assert not any(e.startswith(recovery.permission.OLD) for p in parts if p not in old for e in p['events'])
+    s.night()
+    asked = [r['recovered']['id'] for _, r in s.pending().values() if r.get('recovered') and r['destination'] == '100:2']
+    assert not set(asked) & {p['id'] for p in old}
+    assert {p['id'] for p in old} <= {p['id'] for p in recovery.by_hand(sueno_watch.load(s.cfg), s.profile, s.state())}
+
+
+WRONG = [['100:8'], [], False, None, {'x': 2}, {'100:8': '2026-01-01'}, {'100:8': True}, {'100:8': 0}, {'100:8': 10 ** 30},
+         {'100:8': 1e14}, {'100:8': float('nan')}]
+
+
+@pytest.mark.parametrize('wrong', WRONG)
+def test_an_asleep_of_another_form_writes_nothing(night, capsys, wrong):
+    s = night
+    lived_there(s)
+    s.configure(asleep=wrong)
+    assert recovery.main(['export', '--apply', '--config', s.cfg]) == 2 and 'asleep is {' in capsys.readouterr().err
+    assert not recovery.folder(s.profile).exists()
+
+
+@pytest.mark.parametrize('wrong', WRONG)
 def test_an_asleep_of_another_form_is_said_and_stops_no_night(night, capsys, wrong):
     s = night
     s.configure(asleep=wrong)

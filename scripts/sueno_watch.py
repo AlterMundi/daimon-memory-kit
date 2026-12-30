@@ -284,10 +284,14 @@ def topic_key(chat, thread):
 def moved_asleep(cfg):
     """{"<chat>:<thread>": when} of `asleep` in sueno.json: the conversations that moved to the new core with nobody writing
     to them. The key stays once one wakes: which ones are asleep still is what the harvest's profile does not name."""
-    said = cfg.get('asleep') or {}
-    if not isinstance(said, dict) or not all(type(at) in (int, float) and at > 0 for at in said.values()):
-        raise ValueError('asleep is {"<chat>:<thread>": epoch seconds}')
-    return {key: dt.datetime.fromtimestamp(at, dt.timezone.utc) for key, at in said.items()}
+    said = cfg.get('asleep', {})
+    try:
+        if not isinstance(said, dict) or not all(
+                re.fullmatch(r'-?\d+:\d+', key) and type(at) in (int, float) and at > 0 for key, at in said.items()):
+            raise ValueError
+        return {key: dt.datetime.fromtimestamp(at, dt.timezone.utc) for key, at in said.items()}
+    except (ValueError, OverflowError, OSError):  # a date that no calendar has, too
+        raise ValueError('asleep is {"<chat>:<thread>": epoch seconds}') from None
 
 
 def topic_coverage(cfg, covered, arrived, hours=24, asleep=()):

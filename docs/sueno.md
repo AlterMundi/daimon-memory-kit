@@ -405,7 +405,9 @@ asleep excuses a silence, never a turn: one with a human turn since it moved, an
 as one with no path, because its enrolment failed. What it
 lived in the old store is read by hand in parts, as of any other conversation of an authorized chat (being asleep does not
 exclude it; `not_harvested` does). `export` and `status` list them in `asleep`: how many parts each one has, how many are
-read, and what it waits for. Once it wakes, a sleep asks it from its first turn in the core, never about what came before.
+read, and what it waits for. Once it wakes, a sleep asks it from its first turn in the core, never about what came before: that is
+still read by hand, also when it is exported only then, and never in one part with what it lived in the core. With an `asleep`
+of another form, `export`, `again` and `leave-out` write nothing, and a night goes on and says it in its report.
 
 ### What is excluded, and the one permission
 
