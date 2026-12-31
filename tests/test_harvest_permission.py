@@ -286,10 +286,10 @@ def test_the_question_to_a_topic_is_admitted_with_the_permission():
              if isinstance(call, ast.Call) and called(call) == 'flag'
              and any(isinstance(arg, ast.Constant) and arg.value == 'admit' for arg in call.args)]
     # The one about the skills has only what their comparison wrote: nothing of a conversation, so no permission is asked for it.
-    assert calls == [('admit', ['send']), ('ask_skills', [])]
+    assert calls == [('admit', ['send']), ('ask_skills', ['send'])]
     [asks] = [node for name, node in functions('harvest_sueno') if name == 'ask_skills']
     texts = [ast.unparse(node.value) for node in ast.walk(asks) if isinstance(node, ast.Assign) and 'text' in ast.unparse(node.targets[0])]
-    assert texts == ['asking'] and 'asking = (sleep_skills.open_question(cfg), sleep_skills.to_ask(cfg))' in ast.unparse(asks)
+    assert texts == ['asking'] and 'asking = sleep_skills.to_ask(cfg)' in ast.unparse(asks)
 
 
 def test_there_are_two_effects_and_the_permission_asks_in_its_order(monkeypatch):

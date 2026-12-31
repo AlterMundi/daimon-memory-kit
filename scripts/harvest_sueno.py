@@ -459,59 +459,90 @@ def compare_skills(cfg, log):
         log.append(f'skills: they could not be compared ({type(error).__name__})')
 
 
-def ask_skills(cfg, profile, harvest, not_yet, log):
+class Held(Exception):
+    """Nothing was sent: STOP or the human's return was there at the moment of sending."""
+
+
+def ask_skills(cfg, profile, harvest, excluded, log):
     """Put the question that today's comparison left, if there is one, in the being's own conversation for it. The sleep does
-    not wait for its answer. Returns the conversation that no harvest question may go to now (two in its queue would share a
-    turn), or None."""
+    not wait for its answer. `excluded` are the conversations that no question may go to in this sleep. Returns the ones that a
+    question about the skills may still wait in: two in one queue would share a turn, so no harvest question goes there."""
     if cfg.get('skills') is None:
-        return None
-    where = None
+        return set()
+    mine = {(cfg['skills'] or {}).get('conversation')} if isinstance(cfg['skills'], dict) else set()
     try:
         import sleep_skills
         where = sleep_skills.settings(cfg)['conversation']
-        before, asking = sleep_skills.open_question(cfg), sleep_skills.to_ask(cfg)
-        busy = None
-        if before is not None:
-            busy = skills_question(cfg, harvest, where, sleep_skills.dedup(before))
-            if busy == 'over':
-                sleep_skills.note_question(cfg, before, 'over')
-        if asking is None:
-            return where if busy in ('holds', None) and before is not None else None
+        today = sleep_skills.day_close.day_of(sueno_watch.now())
+        waits = {}
+        for day, to in sleep_skills.open_questions(cfg).items():
+            state = skills_question(cfg, harvest, to, sleep_skills.dedup(day))
+            if state == 'over':
+                sleep_skills.note_question(cfg, day, 'over')
+            elif state == 'absent':  # the core and its journal were read, and it never arrived
+                sleep_skills.note_question(cfg, day, 'not_put', 'it never arrived')
+            else:
+                waits[day] = (to, state)
+        occupied = {to for to, _ in waits.values()}
+        asking = sleep_skills.to_ask(cfg)
+        # One of today that was being sent, and nobody can say, is sent again to the same place: the journal has it once.
+        others = {day: said for day, said in waits.items() if day != today or said[0] != where}
+        if asking is None or today in waits and waits[today][1] == 'holds':
+            return occupied
         day, text = asking
-        if before is not None and busy != 'over':
-            why = 'the one before it still waits for its turn' if busy == 'holds' else 'nobody could tell whether the one before it is over'
-        elif where in not_yet or any(r.get('destination') == where for _, r in harvest.pending_requests(profile).values()):
+        if others:
+            why = 'the one before it still waits for its turn' if 'holds' in {state for _, state in others.values()} else \
+                'nobody could tell whether the one before it is over'
+        elif where in excluded or any(r.get('destination') == where for _, r in harvest.pending_requests(profile).values()):
             why = 'its conversation has a question of the harvest'
         else:
             code, owner, _ = flag(cfg, 'owner', where)
             why = None if code == 0 and isinstance(owner, dict) and owner.get('engine') == 'new' else \
                 'its conversation is not of the new core'
         if why:
-            sleep_skills.note_question(cfg, day, 'not_put', why)
+            if today not in waits:
+                sleep_skills.note_question(cfg, day, 'not_put', why)
             log.append(f'skills: the question was not put ({why})')
-            return where if before is not None and busy != 'over' else None
-        held = guard(cfg, 'question about the skills')
-        if held:
-            return where  # nothing was put: the next run of this day does it
-        # Kept before it is sent; sent twice, the journal has it once.
-        sleep_skills.note_question(cfg, day, 'sending')
+            return occupied
+        before = sleep_skills.days(cfg)[day].get('question')
+        sleep_skills.note_question(cfg, day, 'sending', to=where)
+
+        def send(do):  # the last thing before the effect: what is written first can take a while
+            held = guard(cfg, 'question about the skills')
+            if held:
+                raise Held(held)
+            return do()
         payload = dict(module=harvest.HARVEST_MODULE, dedup=sleep_skills.dedup(day), text=text)
-        code, said, _ = flag(cfg, 'admit', where, 'old', 'owner_socket', 'return', payload['dedup'],
-                             json.dumps(payload, ensure_ascii=False))
+        try:
+            code, said, _ = flag(cfg, 'admit', where, 'old', 'owner_socket', 'return', payload['dedup'],
+                                 json.dumps(payload, ensure_ascii=False), send=send)
+        except Held as held:
+            if not before or before['state'] not in sleep_skills.OPEN:
+                sleep_skills.note_question(cfg, day, 'not_put', str(held))
+            log.append(f'skills: the question was not put ({held})')
+            return occupied
         if code == 0 and isinstance(said, dict) and said.get('admission') == 'journaled' and said.get('owner') == 'new':
             sleep_skills.note_question(cfg, day, 'put')
             log.append('skills: the question was put; its answer is not waited for')
-            return where
-        sleep_skills.note_question(cfg, day, 'not_put', 'it was not journaled')
-        log.append('skills: the question was not put (it was not journaled)')
-    except Exception as error:  # noqa: BLE001 - said, and the sleep goes on
+        else:  # it may be in the journal all the same: it counts as put until its core and its journal say that it is not
+            log.append('skills: it is not known whether the question was put; the next sleep looks')
+        return occupied | {where}
+    except Exception as error:  # noqa: BLE001 - said, and the sleep goes on; what may wait there is kept apart
         log.append(f'skills: the question could not be put ({type(error).__name__})')
-    return where
+        try:
+            return mine | set(sleep_skills.open_questions(cfg).values())
+        except Exception:  # noqa: BLE001
+            return mine
 
 
 def skills_question(cfg, harvest, conversation, dedup):
-    """'holds' while a question about the skills waits for a turn or has one, 'over', or None when it cannot be told."""
+    """'holds' while a question about the skills waits for a turn or has one, 'over', 'absent' if it never arrived, or None when
+    it cannot be told. The journal is read first: what it hands over meanwhile is then seen in the core."""
     try:
+        code, entries, _ = flag(cfg, 'journal', conversation)
+        if code:
+            return None
+        journaled = dedup in {one['dedup'] for one in entries}
         for path in cfg['watch']['entries']:
             entry = json.loads(Path(path).read_text())
             if entry['conversation']['id'] != conversation:
@@ -519,13 +550,10 @@ def skills_question(cfg, harvest, conversation, dedup):
             with closing(harvest.open_core_readonly(Path(entry['dir']) / 'core.sqlite')) as con:
                 state = harvest.core_holds([json.loads(body) for (body,) in con.execute(
                     "SELECT body FROM docs WHERE kind='original' AND json_extract(body, '$.dedup') = ?", (dedup,))])
-            if state != 'absent':
-                return state
-            code, entries, _ = flag(cfg, 'journal', conversation)
-            return None if code else 'holds' if dedup in {one['dedup'] for one in entries} else 'over'
+            return 'holds' if state == 'absent' and journaled else state
+        return 'holds' if journaled else None  # no entry says where its core is
     except Exception:  # noqa: BLE001 - nobody could say: never taken as over
-        pass
-    return None
+        return None
 
 
 def night(cfg, profile, harvest):
@@ -572,7 +600,9 @@ def sleep(cfg, profile, harvest, run):
             return report('held', reason=held)
         # After the writing, which writes a held one whose duplicate is gone.
         log.extend(harvest.held_duplicates(profile, now=sueno_watch.now()))
-    about_skills = ask_skills(cfg, profile, harvest, not_yet, log)
+    # The same for the two planners: a conversation whose question this sleep expired may still have it in its queue.
+    not_now = not_yet | harvest.expired_in(profile, wake['id'])
+    not_now |= ask_skills(cfg, profile, harvest, not_now, log)
     budget = min(cfg['max_requests_per_sleep'], profile['budget']['max_sessions_per_night'])
     run.not_asked = f'no place left in this sleep ({budget} at most)'
     pending = harvest.pending_requests(profile)
@@ -597,7 +627,7 @@ def sleep(cfg, profile, harvest, run):
         # again, one whose request it expired leaves its place to another, and one whose expired
         # question is still in its core waits.
         scoped = json.loads(json.dumps(profile))
-        run.excluded = not_yet | harvest.expired_in(profile, wake['id']) | ({about_skills} if about_skills else set())
+        run.excluded = not_now
         carried = {record.get('destination') for record in mine.values()} | run.excluded
         parts, give_way = askable_parts(cfg, profile, carried, wake, log)
         # What a Topic lived before takes one place of a sleep that has several, and then the ones that nobody needs. One

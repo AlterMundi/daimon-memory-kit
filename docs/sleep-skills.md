@@ -14,12 +14,14 @@ the installation are the ones of the repository of skills (its `scripts/skills_u
    (from 06:00 UTC to 06:00 UTC), whatever comes of it, also if the sleep is resumed.
 2. After the writing, if something waits for a decision, the question goes to the conversation that the configuration names. The
    sleep does not wait for the answer. No differences, no question: no model runs.
-3. What is not decided waits for the next day's question. A question that still waits for its turn is not put again.
+3. What is not decided waits for the next day's question. While one may still wait for its turn no other is put: where it went
+   is kept, and its journal and its core are read there. One whose sending nobody acknowledged counts as put until they say that
+   it never arrived. STOP and the human's return are looked at right before it is sent.
 
 Whatever goes wrong here is said in the report of that sleep, and the sleep goes on. "The repository could not be seen" is not
 said as "nothing to decide".
 
-The fetch writes one ref of its own in the checkout (`refs/dmk/sleep-skills`); its branches and files stay as they are.
+The checkout has to be of that repository, or nothing is run. The fetch writes one ref of its own in the checkout (`refs/dmk/sleep-skills`); its branches and files stay as they are.
 `skills_update.py` is run as the compared commit has it: `main` of the repository of skills is reviewed code, and what decides
 and installs is then never older than what is compared.
 
@@ -28,14 +30,18 @@ conversation while this one waits there: two in the queue would share a turn, an
 
 ## What the being decides
 
-    sleep_skills.py show        --config sueno.json                             what waits, with the files that differ
-    sleep_skills.py bring       --config sueno.json --skill NAME --reason WHY   install the one of the repository
-    sleep_skills.py keep        --config sueno.json --skill NAME --reason WHY   stay with its own
-    sleep_skills.py not-for-me  --config sueno.json --skill NAME --reason WHY
-    sleep_skills.py upload      --config sueno.json --skill NAME --reason WHY   a pull request with its own
-    sleep_skills.py undo        --config sueno.json --skill NAME --reason WHY   go back from the last one that was brought
+    sleep_skills.py show        --config sueno.json --day DAY                             what waits, with the files that differ
+    sleep_skills.py bring       --config sueno.json --day DAY --skill NAME --reason WHY   install the one of the repository
+    sleep_skills.py keep        --config sueno.json --day DAY --skill NAME --reason WHY   stay with its own
+    sleep_skills.py not-for-me  --config sueno.json --day DAY --skill NAME --reason WHY
+    sleep_skills.py upload      --config sueno.json --day DAY --skill NAME --reason WHY   a pull request with its own
+    sleep_skills.py undo        --config sueno.json --skill NAME --reason WHY             go back from the last installation
 
-- A decision is for the two contents that were compared. If one changed since, it is refused, and the next day shows it again.
+- `DAY` is the one of the comparison, and the question gives the commands with it. A decision is for the two contents that that
+  comparison showed: a question answered late brings the version that it showed, and not a newer one. If what is here changed
+  since, it is refused, and the next day shows it again. What is uploaded is a copy checked against what was shown.
+- `undo` takes back the installation that the skill has now, by its receipt. If one was cut and there has been another
+  installation since, it is said and nothing is taken back until it is asked again.
 - `upload` starts from the version that the being changed, so what the repository changed since then is joined and not taken
   back. If there is already an open pull request of its account for that skill, it is that one. What was never installed from the
   repository and is different there (`not_managed`) is joined by hand. The checks of the pull request may ask for more, as a

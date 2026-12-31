@@ -227,16 +227,16 @@ def run(cfg):
             schema=SCHEMA, day=today, state='closed', trigger=trigger, closed_at=now().isoformat(),
             sleep=dict(state='in_progress' if wake and wake.get('state') == 'sleeping' else 'done' if here else 'none_this_day',
                        ended_at=slept.isoformat() if slept else None),
-            we=we, tribe=dict(state='no_automatic_step'), backup=copy, **skills(cfg)))
+            we=we, tribe=dict(state='no_automatic_step'), backup=copy, **skills(cfg, today)))
         note(cfg, today, trigger, result='closed')
         return f"{today} is closed ({trigger}): /we {we['state']}, backup {copy['created_at'][:16]}"
 
 
-def skills(cfg):
+def skills(cfg, today):
     """What the day did with the skills is of the sleep (sleep_skills.py); here it is only said, and holds nothing."""
     try:
         import sleep_skills
-        state = sleep_skills.at_close(cfg)
+        state = sleep_skills.at_close(cfg, today)
     except Exception as error:  # noqa: BLE001
         state = dict(state='unknown', reason=type(error).__name__)
     return dict(skills=state) if state else {}

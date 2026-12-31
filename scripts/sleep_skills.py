@@ -2,16 +2,17 @@
 """The skills in the sleep: once a day the first sleep looks what the being has that the repository of skills does not, and the
 other way round; the being decides one by one, in a question of its own.
 
-  sleep_skills.py show        --config sueno.json                                 what waits for a decision
-  sleep_skills.py bring       --config sueno.json --skill NAME --reason WHY       install the version of the repository
-  sleep_skills.py keep        --config sueno.json --skill NAME --reason WHY       stay with its own
-  sleep_skills.py not-for-me  --config sueno.json --skill NAME --reason WHY
-  sleep_skills.py upload      --config sueno.json --skill NAME --reason WHY       open a pull request with its own
-  sleep_skills.py undo        --config sueno.json --skill NAME --reason WHY       go back from the last one that was brought
+  sleep_skills.py show        --config sueno.json --day DAY                            what waited for a decision that day
+  sleep_skills.py bring       --config sueno.json --day DAY --skill NAME --reason WHY  install the version of the repository
+  sleep_skills.py keep        --config sueno.json --day DAY --skill NAME --reason WHY  stay with its own
+  sleep_skills.py not-for-me  --config sueno.json --day DAY --skill NAME --reason WHY
+  sleep_skills.py upload      --config sueno.json --day DAY --skill NAME --reason WHY  open a pull request with its own
+  sleep_skills.py undo        --config sueno.json --skill NAME --reason WHY            go back from the last installation
   sleep_skills.py report      --config sueno.json [--day YYYY-MM-DD]
 
 The comparison, the decisions and the installation are the ones of AlterMundi/Skills (`scripts/skills_update.py`), run from the
-commit that is compared. This keeps what was done each day, asks, opens the pull request and says it.
+commit that is compared. DAY is the one of the comparison: a decision is for exactly the two contents that it showed. This
+keeps what was done each day, asks, opens the pull request and says it.
 Documented in docs/sleep-skills.md.
 """
 import argparse
@@ -21,6 +22,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -40,8 +42,9 @@ ACTION_SECONDS = 600   # for one decision with what it does
 DAYS = 14              # that the record keeps
 LISTS = ('mine', 'newer', 'absent')
 DECISIONS = ('bring', 'keep', 'not-for-me', 'upload')
+OPEN = ('sending', 'put')  # a question that may still wait for its turn
+ORIGIN = re.compile(r'(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])AlterMundi/Skills(?:\.git)?')
 NAME = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
-DIGEST = re.compile(r'[0-9a-f]{64}')
 CONVERSATION = re.compile(r'[^\s:]+(?::[^\s:]+)*')
 
 
@@ -94,8 +97,9 @@ def keep(cfg, day, change):
         part = every.setdefault(day, {})
         result = change(part)
         for old in sorted(every)[:-DAYS]:
-            # What nobody knows whether it was done is not forgotten.
-            if not any(act['state'] == 'begun' for act in every[old].get('acts', [])):
+            # What nobody knows whether it was done, or whether it is over, is not forgotten.
+            if every[old].get('question', {}).get('state') not in OPEN and not any(
+                    act['state'] == 'begun' for act in every[old].get('acts', [])):
                 del every[old]
         write_json(record_file(cfg), dict(days=every))
     return result
@@ -139,6 +143,15 @@ def git(block, until, *args, **how):
     return run(['git', '-C', block['repository'], *args], until, **how)[1].decode().strip()
 
 
+def expected(block, until):
+    try:
+        origin = git(block, until, 'config', '--get', 'remote.origin.url')
+    except Refused as error:
+        raise error if str(error) == 'out_of_time' else NotSeen('repository_not_seen') from None
+    if not ORIGIN.fullmatch(origin):
+        raise Refused('another_repository')
+
+
 def pulls(until, *more):
     """The pull requests of this being's own account."""
     return json.loads(run(['gh', 'pr', 'list', '--repo', REPOSITORY, '--author', '@me', '--limit', '200',
@@ -149,6 +162,7 @@ class Tool:
     """skills_update.py as the compared commit has it: what decides and installs is never older than what is compared."""
 
     def __init__(self, block, commit, until, folder):
+        expected(block, until)  # before anything of it is run
         self.block, self.commit, self.until, self.folder = block, commit, until, Path(folder)
         self.file = self.folder / 'skills_update.py'
         self.file.write_bytes(run(['git', '-C', block['repository'], 'show', f'{commit}:scripts/skills_update.py'], until)[1])
@@ -176,6 +190,7 @@ class Tool:
 
 def look(block, until):
     """Compare with the repository as it is now. Nothing is written but its own ref in the checkout."""
+    expected(block, until)
     try:
         git(block, until, 'fetch', '--no-tags', '--quiet', 'origin', f'+refs/heads/{BRANCH}:{KEPT_REF}')
         commit = git(block, until, 'rev-parse', f'{KEPT_REF}^{{commit}}')
@@ -197,15 +212,24 @@ def look(block, until):
         code, found = tool.of('compare', *given, codes=(0, 3, 4))
         if code == 4:
             raise NotSeen('repository_not_seen')
+        if found['to_do']:  # what was decided before is done for the contents that are seen now, and no others
+            every = tool.of('compare', '--all', codes=(0, 3))[1]
+            now_ = {item['package']: item for key in LISTS for item in every[key]}
+            found['to_do'] = [dict(now_[one['package']], **one) for one in found['to_do'] if one['package'] in now_]
     ours = None if mine is None else sum(any(f['path'].startswith('skills/') for f in p['files']) for p in mine)
     return dict(commit=commit, pulls=ours, **{name: found[name] for name in (*LISTS, 'uploading', 'to_do')})
 
 
 def waiting(compared, acts=()):
-    """The names that wait for something of the being, of what a day's comparison found."""
-    ended = {act['skill'] for act in acts if act['state'] == 'done'}
-    names = {item['package'] for name in (*LISTS, 'to_do') for item in compared.get(name, [])}
-    return sorted(names - ended)
+    """The names that wait for something of the being, of what a day's comparison found: what was done for other contents of a
+    skill does not count."""
+    ended = {(act['skill'], act.get('here'), act.get('there')) for act in acts if act['state'] == 'done'}
+    return sorted({item['package'] for name in (*LISTS, 'to_do') for item in compared.get(name, [])
+                   if (item['package'], item['here'], item['there']) not in ended})
+
+
+def every_act(cfg):
+    return [act for part in days(cfg).values() for act in part.get('acts', [])]
 
 
 def compare_today(cfg):
@@ -246,21 +270,22 @@ def to_ask(cfg):
     if block is None or part.get('compared', {}).get('state') != 'compared' or \
             part.get('question', {}).get('state') in ('put', 'over'):
         return None
-    names = waiting(part['compared'], part.get('acts', []))
-    return (day, question(cfg, part['compared'], names)) if names else None
+    names = waiting(part['compared'], every_act(cfg))
+    return (day, question(cfg, day, part['compared'], names)) if names else None
 
 
-def open_question(cfg):
-    """The day of the last question that may still wait for its turn, or None. One of today that was being sent is just sent
-    again: the journal has it once."""
-    today = day_close.day_of(now())
-    return max((day for day, part in days(cfg).items() if part.get('question', {}).get('state') == 'put'
-                or part.get('question', {}).get('state') == 'sending' and day != today), default=None)
+def open_questions(cfg):
+    """{day: the conversation it went to} of each question that may still wait for its turn. One that was being sent counts: its
+    acknowledgement may be all that was lost."""
+    return {day: part['question']['to'] for day, part in days(cfg).items() if part.get('question', {}).get('state') in OPEN}
 
 
-def note_question(cfg, day, state, reason=None):
-    keep(cfg, day, lambda part: part.update(question=dict(state=state, at=now().isoformat(),
-                                                          **({'reason': reason} if reason else {}))))
+def note_question(cfg, day, state, reason=None, to=None):
+    def change(part):
+        kept = part.get('question', {})
+        part['question'] = dict(state=state, at=now().isoformat(), to=to or kept.get('to'),
+                                **({'reason': reason} if reason else {}))
+    keep(cfg, day, change)
     write_part(cfg, day)
 
 
@@ -285,12 +310,13 @@ def line_of(item):
     return f"- `{item['package']}`: {text}" + (f'; it cannot be brought ({why})' if why else '')
 
 
-def command(cfg, action):
+def command(cfg, action, day=None):
     # By the selected runtime, which is still there when the kit has a newer release by the time that it is read.
-    return f"{sys.executable} -B -I {cfg['runtime']}/sleep_skills.py {action} --config {cfg['_config_path']}"
+    return f"{sys.executable} -B -I {cfg['runtime']}/sleep_skills.py {action} --config {cfg['_config_path']}" + (
+        f' --day {day}' if day else '')
 
 
-def question(cfg, compared, names):
+def question(cfg, day, compared, names):
     items = [item for name in (*LISTS, 'to_do') for item in compared[name] if item['package'] in names]
     where = settings(cfg)
     return '\n'.join([
@@ -300,9 +326,9 @@ def question(cfg, compared, names):
         *map(line_of, items), '',
         'Look at the two before you decide. Yours is in '
         f"`{where.get('root', '~/.agents/skills')}`. The other: `git -C {where['repository']} show "
-        f"{compared['commit']}:skills/NAME/SKILL.md`. Which files differ: `{command(cfg, 'show')}`.", '',
+        f"{compared['commit']}:skills/NAME/SKILL.md`. Which files differ: `{command(cfg, 'show', day)}`.", '',
         'Then, for each one, one of these, with the reason in a few words (the report of the night says it):',
-        *(f"- `{command(cfg, action)} --skill NAME --reason '...'`: {what}" for action, what in (
+        *(f"- `{command(cfg, action, day)} --skill NAME --reason '...'`: {what}" for action, what in (
             ('bring', 'install the one of the repository.'),
             ('keep', 'stay with yours.'),
             ('not-for-me', 'you do not need it.'),
@@ -315,20 +341,29 @@ def question(cfg, compared, names):
 
 # --- what the being decides
 
-def shown(cfg, name):
-    """(the day, its comparison) of the last one that has this skill to decide."""
-    if not NAME.fullmatch(name):
-        raise Refused('no_such_skill')
-    for day in sorted(days(cfg), reverse=True):
-        compared = days(cfg)[day].get('compared', {})
-        if compared.get('state') == 'compared':
-            if any(item['package'] == name for key in (*LISTS, 'to_do') for item in compared[key]):
-                return compared
-            break  # only the last one: what it no longer has is settled
+def shown(cfg, day, name):
+    """What that day's comparison showed of a skill, and of which commit. Never a later one: the being decided on what it saw."""
+    compared = days(cfg).get(day, {}).get('compared', {})
+    if compared.get('state') != 'compared':
+        raise Refused('no_comparison_of_that_day')
+    for item in (item for key in (*LISTS, 'to_do') for item in compared[key]):
+        if item['package'] == name:
+            return item, compared['commit']
     raise Refused('nothing_to_decide_of_that_skill')
 
 
-def act(cfg, action, name, reason):
+def receipt(block, name):
+    """(the transaction of the installation that a skill has now, the one that it had before), as the installer's receipts say:
+    what identifies an installation, whatever the repository has today. None where there is none."""
+    state = Path(block.get('state') or Path.home() / '.local/state/altermundi-skill-updates')
+    has = read_json(state / f'{name}.json', None)
+    if has is None:
+        return None, None
+    before = read_json(state / f"transaction-{has['transaction']}.json", {})['previous_records'][name]
+    return has['transaction'], before and before['transaction']
+
+
+def act(cfg, action, name, reason, day=None):
     """One decision with what it does. It is in the record before it is done; one that nobody knows how it ended is looked up."""
     block = settings(cfg)
     if block is None:
@@ -337,18 +372,24 @@ def act(cfg, action, name, reason):
         raise Refused('reason_required')
     until, reason = time.monotonic() + ACTION_SECONDS, ' '.join(reason.split())
     with locked(cfg, 'skills-act.lock'):
-        if action == 'undo':
-            compared = next((days(cfg)[d]['compared'] for d in sorted(days(cfg), reverse=True)
-                             if days(cfg)[d].get('compared', {}).get('state') == 'compared'), None)
-            if compared is None or not NAME.fullmatch(name):
-                raise Refused('no_such_skill')
+        if not NAME.fullmatch(name):
+            raise Refused('no_such_skill')
+        if action == 'undo':  # it needs no comparison: only the installer as the last one had it
+            seen, commit = None, max(((part['compared']['at'], part['compared']['commit']) for part in days(cfg).values()
+                                      if part.get('compared', {}).get('state') == 'compared'), default=(None, None))[1]
+            if commit is None:
+                raise Refused('no_comparison_yet')
         else:
-            compared = shown(cfg, name)
+            seen, commit = shown(cfg, day, name)
         day, at = day_close.day_of(now()), now().isoformat()
-        entry = dict(id=uuid.uuid4().hex, skill=name, action=action, reason=reason, state='begun', at=at, commit=compared['commit'])
+        entry = dict(id=uuid.uuid4().hex, skill=name, action=action, reason=reason, state='begun', at=at, commit=commit,
+                     **({'here': seen['here'], 'there': seen['there']} if seen else {}))
+        before = [one for one in every_act(cfg) if (one['skill'], one['action'], one['state']) == (name, action, 'begun')]
 
-        before = [one for part in days(cfg).values() for one in part.get('acts', [])
-                  if (one['skill'], one['action'], one['state']) == (name, action, 'begun')]
+        def settle():
+            for known in {day_close.day_of(sueno_watch.iso_time(one['at'])) for one in before}:
+                keep(cfg, known, lambda part: [one.update(state='looked_up') for one in part.get('acts', [])
+                                               if one['id'] in {old['id'] for old in before}])
 
         def note(**fields):
             def change(part):
@@ -361,12 +402,11 @@ def act(cfg, action, name, reason):
         note()
         try:
             with tempfile.TemporaryDirectory(prefix='sleep-skills-') as folder:
-                result = done(block, Tool(block, compared['commit'], until, folder), compared, action, name, reason, at, before,
-                              note)
+                tool = Tool(block, commit, until, folder)
+                result = go_back(block, tool, name, reason, before, note, settle) if action == 'undo' else \
+                    done(block, tool, seen, action, name, reason, at)
             note(state='done', **result)
-            for known in {day_close.day_of(sueno_watch.iso_time(one['at'])) for one in before}:
-                keep(cfg, known, lambda part: [one.update(state='looked_up') for one in part.get('acts', []) if (
-                    one['skill'], one['action'], one['state']) == (name, action, 'begun')])
+            settle()
         except Refused as error:
             # Out of time, or cut in the middle of an effect, it stays `begun`: the next try looks how it ended.
             note(**({} if str(error) == 'out_of_time' else dict(state='failed')), why=str(error))
@@ -389,32 +429,56 @@ def current(tool, name):
     return next((item for key in LISTS for item in found[key] if item['package'] == name), None)
 
 
-def done(block, tool, compared, action, name, reason, at, before, note):
-    """Do it, and return what the record keeps of it. `before` are the tries of the same that nobody knows how they ended."""
-    item = current(tool, name)
-    if action == 'undo':
-        here = item['here'] if item else 'the_same'
-        if any(one.get('here', here) != here for one in before):  # once more would go one installation further back
+def go_back(block, tool, name, reason, before, note, settle):
+    """Take back the installation that the skill has now, and only that one. A try that nobody knows how it ended is settled by
+    the receipts: once more would take back the installation before it."""
+    current(tool, name)  # an installation or an undo that was cut is taken back whole first
+    has, previous = receipt(block, name)
+    tried = {one['transaction']: one['previous'] for one in before if 'transaction' in one}
+    if tried and has not in tried:
+        settle()
+        if has in tried.values():
             return dict(outcome='undone')
-        note(here=here)
-        tool('undo', '--repository', block['repository'], '--skill', name, '--reason', reason)
-        return dict(outcome='undone')
+        raise Refused('installed_again_since_the_last_try')
+    if has is None:
+        raise Refused('nothing_to_undo')
+    note(transaction=has, previous=previous)
+    tool('undo', '--repository', block['repository'], '--skill', name, '--reason', reason)
+    return dict(outcome='undone')
+
+
+def done(block, tool, seen, action, name, reason, at):
+    """Do what was decided on what was `seen`, and return what the record keeps of it."""
+    item = current(tool, name)
     if item is None:  # the two are the same: it was brought by the try that nobody knew how it ended, or in another way
         return dict(outcome='already_the_same')
-    seen = next((i for key in LISTS for i in compared[key] if i['package'] == name), item)
+    if (item['here'], item['there']) != (seen['here'], seen['there']):
+        raise Refused('content_changed_since_compared')
     if action == 'upload' and item['state'] not in ('new_here', 'edited_here', 'both_changed'):
         raise Refused('join_the_two_by_hand' if item['state'] == 'not_managed' else 'nothing_to_upload')
-    # For the two contents that were shown: if one changed since then, the installer refuses it.
     tool.of('decide', '--skill', name, '--decision', action, '--reason', reason, '--here', seen['here'], '--there', seen['there'])
     if action == 'bring':
-        tool.bring(name)
+        tool.bring(name)  # which refuses it if one of the two changed since it was decided
         return dict(outcome='brought')
     if action == 'upload':
-        return upload(block, tool, compared['commit'], item, reason, at)
+        return upload(block, tool, item, reason, at)
     return dict(outcome='kept')
 
 
-def upload(block, tool, commit, item, reason, at):
+def frozen(block, tool, item):
+    """A copy of the skill that nobody edits, with the content that was shown."""
+    name, root = item['package'], tool.folder / 'frozen'
+    root.mkdir(mode=0o700)
+    shutil.copytree(Path(block.get('root') or Path.home() / '.agents/skills') / name, root / name, symlinks=True,
+                    ignore=shutil.ignore_patterns('__pycache__'))
+    _, found = tool.of('compare', '--all', '--root', str(root), '--state', str(tool.folder / 'no-state'), codes=(0, 3),
+                       place=False)
+    if not any(one['package'] == name and one['here'] == item['here'] for key in LISTS for one in found[key]):
+        raise Refused('content_changed_since_compared')
+    return root / name
+
+
+def upload(block, tool, item, reason, at):
     """A pull request with what is here, or the one that there is. Its branch is named after the skill and its content, so that a
     second try finds the first."""
     name, until = item['package'], tool.until
@@ -426,20 +490,18 @@ def upload(block, tool, commit, item, reason, at):
             return dict(outcome='already_in_a_pull', pull=pull['url'], pull_state=pull['state'].lower())
     if not git(block, until, 'ls-remote', '--heads', 'origin', f'refs/heads/{branch}'):
         # On the version that it was changed from, so that what the repository changed since then is joined and not taken back.
-        base = item.get('installed') or commit
-        root = Path(block.get('root') or Path.home() / '.agents/skills') / name
+        base = item.get('installed') or tool.commit
+        root = frozen(block, tool, item)
         index = dict(GIT_INDEX_FILE=str(tool.folder / 'index'))
         git(block, until, 'read-tree', base, env=index)
         there = git(block, until, 'ls-tree', '-r', '-z', '--name-only', base, f'skills/{name}/').split('\0')
         rows = [f"0 {'0' * 40}\t{path}\0" for path in there if path]
-        for path in sorted(p for p in root.rglob('*') if p.is_file() and '__pycache__' not in p.parts):
+        for path in sorted(p for p in root.rglob('*') if p.is_file()):
             blob = git(block, until, 'hash-object', '-w', '--no-filters', str(path))
             mode = '100755' if path.stat().st_mode & 0o100 else '100644'
             rows.append(f'{mode} {blob}\tskills/{name}/{path.relative_to(root).as_posix()}\0')
         git(block, until, 'update-index', '-z', '--index-info', data=''.join(rows).encode(), env=index)
         tree = git(block, until, 'write-tree', env=index)
-        if (current(tool, name) or {}).get('here') != item['here']:
-            raise Refused('content_changed_since_compared')  # while it was read
         sent = git(block, until, 'commit-tree', tree, '-p', base, data=f'{name}: {reason}\n'.encode(),
                    env=dict(GIT_AUTHOR_DATE=at, GIT_COMMITTER_DATE=at))
         git(block, until, 'push', '--quiet', 'origin', f'{sent}:refs/heads/{branch}')
@@ -499,7 +561,7 @@ def report(cfg, day):
         elif one['state'] == 'failed':
             what = f"{one['action']}: not done ({one['why']})"
         lines.append(f"{name}: {what}{', ' + one['pull'] if one.get('pull') else ''}. {one['reason']}")
-    left = [name for name in waiting(part.get('compared', {})) if name not in last]
+    left = [name for name in waiting(part.get('compared', {}), every_act(cfg)) if name not in last]
     if left:
         lines.append(f"not decided yet: {', '.join(left)}")
     return lines
@@ -513,13 +575,12 @@ def write_part(cfg, day):
     path.chmod(0o600)
 
 
-def at_close(cfg):
+def at_close(cfg, day):
     """For the close of the day: what it says of the skills, or None without the block. Nothing that goes wrong here is of it."""
     if cfg.get('skills') is None:
         return None
     try:
         settings(cfg)
-        day = day_close.day_of(now())
         part = days(cfg).get(day, {})
         if 'compared' not in part:
             write_part(cfg, day)  # which says that nothing was compared
@@ -528,15 +589,14 @@ def at_close(cfg):
         return dict(state='unknown', reason=type(error).__name__)
 
 
-def show(cfg):
-    """What waits for a decision, whole."""
-    for day in sorted(days(cfg), reverse=True):
-        part = days(cfg)[day]
-        if part.get('compared', {}).get('state') == 'compared':
-            names = waiting(part['compared'], part.get('acts', []))
-            return dict(day=day, commit=part['compared']['commit'], uploading=part['compared']['uploading'], waiting=[
-                i for key in (*LISTS, 'to_do') for i in part['compared'][key] if i['package'] in names])
-    return dict(waiting=[])
+def show(cfg, day):
+    """What waited for a decision in that day's comparison, whole."""
+    compared = days(cfg).get(day, {}).get('compared', {})
+    if compared.get('state') != 'compared':
+        raise Refused('no_comparison_of_that_day')
+    names = waiting(compared, every_act(cfg))
+    return dict(day=day, commit=compared['commit'], uploading=compared['uploading'], waiting=[
+        item for key in (*LISTS, 'to_do') for item in compared[key] if item['package'] in names])
 
 
 def main(argv=None):
@@ -552,13 +612,15 @@ def main(argv=None):
         cfg = sueno_watch.load(a.config)
         cfg['_config_path'] = a.config
         if a.action == 'show':
-            print(json.dumps(show(cfg), ensure_ascii=False, indent=1))
+            print(json.dumps(show(cfg, a.day or day_close.day_of(now())), ensure_ascii=False, indent=1))
         elif a.action == 'report':
             print('\n'.join(report(cfg, a.day or day_close.day_of(now()))))
         elif not a.skill or not a.reason:
             p.error('--skill and --reason are required')
+        elif a.action != 'undo' and not a.day:
+            p.error('--day is required: the one of the comparison that was seen')
         else:
-            print(json.dumps(act(cfg, a.action, a.skill, a.reason), ensure_ascii=False))
+            print(json.dumps(act(cfg, a.action, a.skill, a.reason, a.day), ensure_ascii=False))
         return 0
     except Refused as error:
         print(f'sleep_skills: not done: {error}', file=sys.stderr)
