@@ -21,38 +21,34 @@ Whatever goes wrong here is said in the report of that sleep, and the sleep goes
 said as "nothing to decide".
 
 The checkout has to be of that repository, or nothing is run. The fetch writes one ref of its own in it (`refs/dmk/sleep-skills`);
-its branches and files stay as they are. `skills_update.py` is run from one reviewed commit (`INSTALLER` in `sleep_skills.py`),
-whatever the compared one has: a newer installer comes with a change here.
+its branches and files stay as they are. `skills_update.py` is taken from one reviewed commit (`INSTALLER` in `sleep_skills.py`),
+whatever the compared one has, and left in the `state_dir` for the orders: a newer installer comes with a change here.
 
 ## What the being decides
 
-    sleep_skills.py show        --config sueno.json --day DAY                             what waits, with the files that differ
-    sleep_skills.py bring       --config sueno.json --day DAY --skill NAME --reason WHY   install the one of the repository
-    sleep_skills.py keep        --config sueno.json --day DAY --skill NAME --reason WHY   stay with its own
-    sleep_skills.py not-for-me  --config sueno.json --day DAY --skill NAME --reason WHY
-    sleep_skills.py upload      --config sueno.json --day DAY --skill NAME --reason WHY   a pull request with its own
-    sleep_skills.py undo        --config sueno.json --skill NAME --reason WHY             go back from the last installation
+The being does it itself, in that conversation, with the installer of the repository of skills. The question gives each order whole,
+and for each skill the two contents that were compared:
 
-- `DAY` is the one of the comparison, and the question gives the commands with it. A decision is for the two contents that that
-  comparison showed. If what is here changed since, or the repository has another version by now, nothing is touched and it says
-  which: the next day shows it again. What is uploaded is a copy checked against what was shown.
-- Who installs is who guarantees it: the installer decides and installs in one step, under its own lock, only over those two
-  contents, and `undo` takes back only the installation that it is told, never another that somebody made meanwhile.
-- `undo` is of the installation that the skill has now.
-- `upload` starts from the version that the being changed, so what the repository changed since then is joined and not taken
-  back. If there is already an open pull request of its account for that skill, it is that one. What was never installed from the
-  repository and is different there (`not_managed`) is joined by hand. The checks of the pull request may ask for more, as a
-  version or the catalog: the being completes it.
-- `upload` needs GitHub access. A being without it says so in the report; who uploads for it is step 8 of the daily cycle.
-- Each effect is one intent, in the record before it is done with all that its call needs. One that was cut is the same intent
-  and the same call again: the installer, or the pull request that is found, says that it was done.
+- **bring**: install the one of the repository;
+- **keep** or **not-for-me**: stay with its own;
+- **upload**: its own is to be shared, and the being opens the pull request as it always does. Until there is one, the next day
+  shows it again;
+- **undo**: go back from one installation, named by its transaction, and from no other.
+
+An order is only for those two contents. If one changed since, the installer refuses it and touches nothing, and the next day shows
+the new difference. Nothing here installs, uploads, goes back or repeats an order: if the being does not know how one ended it
+looks in the installer's `log`, which says it.
+
+`sleep_skills.py show --config sueno.json --day DAY` gives that day's comparison whole, with the files that differ.
 
 ## The report
 
-`skills-report.md`, in the `state_dir` of the watcher, is this step's own part of the report of the day: what was brought,
-uploaded and left, each with its reason; what failed; what waits; and how many pull requests are open, told apart if they went up
-two nights in a row. `sleep_skills.py report --day` says the one of any of the last 14 days. If the day closes without a sleep it
-says that nothing was compared, and the next sleep finds the same differences.
+`skills-report.md`, in the `state_dir` of the watcher, is this step's own part of the report of the day: what was brought, left,
+undone and chosen to be shared, each with its reason, as the installer kept it; what was not decided; and how many pull requests are
+open, told apart if they went up two nights in a row. `sleep_skills.py report --day` says the one of any of the last 14 days: of
+each skill the installer keeps only the last decision that was not an installation. The report of each sleep also says what was done
+since the comparison before. If the day closes without a sleep it says that nothing was compared, and the next sleep finds the same
+differences.
 
 ## Configuration
 

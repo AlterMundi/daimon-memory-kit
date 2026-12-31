@@ -452,8 +452,7 @@ def compare_skills(cfg, log):
         return
     try:
         import sleep_skills
-        said = sleep_skills.compare_today(cfg)
-        log += [said] if said else []
+        log += sleep_skills.compare_today(cfg)
     except Exception as error:  # noqa: BLE001
         log.append(f'skills: they could not be compared ({type(error).__name__})')
 
