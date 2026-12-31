@@ -1,9 +1,0 @@
-[Unit]
-Description=The latest hour at which the day is closed, if no sleep closed it before
-
-[Timer]
-OnCalendar=*-*-* 17:00:00 UTC
-Persistent=true
-
-[Install]
-WantedBy=timers.target

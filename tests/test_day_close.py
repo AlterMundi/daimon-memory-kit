@@ -1,10 +1,13 @@
-"""The close of the day (scripts/day_close.py): when it is asked for, and what its file may say.
+"""The close of the day (scripts/day_close.py): when it is asked for, what it starts, and what its file may say.
 
-The copies are the real periodic ones of a synthetic memory; what systemd says of the exchange is given."""
+The copies are the real periodic ones of a synthetic memory. The units are given: what each would do when it is started."""
 import datetime as dt
 import json
 import re
 import sqlite3
+import subprocess
+import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -17,171 +20,295 @@ ROOT = Path(__file__).resolve().parents[1]
 UTC, MIN = dt.timezone.utc, dt.timedelta(minutes=1)
 
 
+class Being:
+    """A being whose clock is the real one's, in a day that began six hours ago. `systemctl start` does what its units would."""
+
+    def __init__(self, path, monkeypatch):
+        self.path, self.file, self.started, self.now = path, path / 'closed.json', [], dt.datetime.now(UTC)
+        monkeypatch.setattr(day_close, 'DAY_STARTS', dt.timedelta(hours=(self.now.hour - 6) % 24))
+        monkeypatch.setattr(day_close, 'latest_of', lambda day: self.now + self.latest_in)
+        self.latest_in = dt.timedelta(hours=5)
+        with closing(sqlite3.connect(path / 'library.db')) as con, con:
+            con.execute('create table chapters(text)')
+        self.worker = dict(database=str(path / 'library.db'), state_dir=str(path / 'worker'), snapshots=dict(
+            directory=str(path / 'operations'), max_count=5, database_copies=4, keep_latest=2, max_bytes=10**8, min_free_bytes=1,
+            pins=[], retention_scope='database',
+            routine_backup=dict(directory=str(path / 'periodic'), subject='being:test', interval_seconds=1)))
+        self.we = dict(state_dir=str(path / 'we'), binding=str(path / 'b'), backup_config=str(path / 'b'),
+                       bodies=dict(laptop=dict(memory=['true']), phone=dict(memory=['true'])))
+        self.day = dict(file=str(self.file), worker_profile=str(path / 'worker.json'), we_config=str(path / 'we.json'))
+        self.units = {day_close.EXCHANGE: self.exchanges, day_close.WORKER: self.copies, day_close.UNIT: lambda: 0}
+        self.pool = Baselines(self.worker['database'], self.worker['snapshots'])
+        self.save()
+        monkeypatch.setattr(day_close.subprocess, 'run', self.systemctl)
+
+    def save(self):
+        for name, value in (('worker', self.worker), ('we', self.we), ('sueno', dict(
+                gateway_db='/nowhere', outbox=str(self.path / 'outbox'), day=self.day,
+                watch=dict(human_id=1, entries=[], state_dir=str(self.path / 'watch'))))):
+            (self.path / f'{name}.json').write_text(json.dumps(value))
+        self.cfg = sueno_watch.load(str(self.path / 'sueno.json'))
+
+    def systemctl(self, command, check=False, **_):
+        assert command[:3] == ['systemctl', '--user', 'start']
+        self.started.append(command[-1])
+        code = self.units[command[-1]]()
+        if check and code:
+            raise subprocess.CalledProcessError(code, command)
+        return subprocess.CompletedProcess(command, code)
+
+    def exchanges(self, **bodies):
+        self.lives()  # what it brings is written before the backup
+        at = dt.datetime.now(UTC).isoformat()
+        sueno_watch.write_json(self.path / 'we/we.json', dict(bodies={
+            name: bodies.get(name, dict(tried_at=at, good_at=at)) for name in self.we['bodies']}))
+        return 0
+
+    def copies(self):
+        """The backup phase of the worker (memory_runtime.refresh_backup)."""
+        result = self.pool.refresh()
+        sueno_watch.write_json(self.path / 'worker/worker-status.json', dict(
+            updated_ns=time.time_ns(), phase=None, backup={k: v for k, v in result.items() if k not in ('snapshot', 'sha256')}))
+        return 0
+
+    def lives(self):
+        with closing(sqlite3.connect(self.path / 'library.db')) as con, con:
+            con.execute("insert into chapters values ('something')")
+
+    def watch(self, ago=None, **more):
+        sueno_watch.write_json(self.path / 'watch/watch.json', dict(
+            {} if ago is None else dict(last_sleep_completed_at=(self.now - ago).isoformat()), **more))
+
+    def check(self):
+        self.started.clear()
+        sueno_watch.close_day(self.cfg, False)
+        return list(self.started)
+
+    def close(self):
+        self.started.clear()
+        return day_close.main(['run', '--config', str(self.path / 'sueno.json')])
+
+    def said(self):
+        return json.loads(self.file.read_text())
+
+    def rows(self):
+        """How many the copy that the file names has, and how many the memory has."""
+        def count(path):
+            with closing(sqlite3.connect(path)) as con:
+                return con.execute('select count(*) from chapters').fetchone()[0]
+        return count(self.path / 'periodic' / self.said()['backup']['name']), count(self.path / 'library.db')
+
+
 @pytest.fixture
 def being(tmp_path, monkeypatch):
-    """A being whose clock is the real one's (the copies keep their real dates), in a day that began before now."""
-    at = dt.datetime.now(UTC)
-    monkeypatch.setattr(day_close, 'DAY_STARTS', dt.timedelta(hours=(at.hour - 6) % 24))
-    database = tmp_path / 'library.db'
-    with sqlite3.connect(database) as con:
-        con.execute('create table chapters(text)')
-    backups = dict(database=str(database), snapshots=dict(
-        directory=str(tmp_path / 'operations'), max_count=5, database_copies=4, keep_latest=2, max_bytes=10**8,
-        min_free_bytes=1, pins=[], retention_scope='database',
-        routine_backup=dict(directory=str(tmp_path / 'periodic'), subject='being:test', interval_seconds=1)))
-    (tmp_path / 'backup.json').write_text(json.dumps(backups))
-    (tmp_path / 'we.json').write_text(json.dumps(dict(state_dir=str(tmp_path / 'we'), bodies={
-        'laptop': dict(memory=['true'])}, binding=str(tmp_path / 'b'), backup_config=str(tmp_path / 'backup.json'))))
-    cfg = dict(gateway_db='/nowhere', outbox=str(tmp_path / 'outbox'), day=dict(
-        file=str(tmp_path / 'closed.json'), backup_config=str(tmp_path / 'backup.json'), we_config=str(tmp_path / 'we.json')),
-        watch=dict(human_id=1, entries=[], state_dir=str(tmp_path / 'watch')))
-    (tmp_path / 'sueno.json').write_text(json.dumps(cfg))
-    given = dict(ran=(at - 9 * MIN, at - 8 * MIN, True))
-    monkeypatch.setattr(day_close, 'ran', lambda unit: given['ran'])
+    return Being(tmp_path, monkeypatch)
 
-    class Being:
-        path, config, file, now, systemd = tmp_path, cfg, tmp_path / 'closed.json', at, given
 
-        def slept(self, ago):
-            sueno_watch.write_json(tmp_path / 'watch/watch.json', dict(last_sleep_completed_at=(at - ago).isoformat()))
-
-        def exchanged(self, ago):
-            sueno_watch.write_json(tmp_path / 'we/we.json', dict(bodies=dict(laptop=dict(good_at=(at - ago).isoformat()))))
-
-        def lived(self):
-            with sqlite3.connect(database) as con:
-                con.execute("insert into chapters values ('something')")
-
-        def copy(self):
-            assert Baselines(backups['database'], backups['snapshots']).refresh()['state'] == 'current'
-
-        def close(self):
-            return day_close.main(['record', '--config', str(tmp_path / 'sueno.json')])
-
-        def said(self):
-            return json.loads(self.file.read_text())
-    return Being()
+STEPS = [day_close.EXCHANGE, day_close.WORKER]
 
 
 def test_a_day_with_everything(being):
-    being.slept(30 * MIN)
-    being.exchanged(8 * MIN)
-    being.copy()
-    assert being.close() == 0
+    being.watch(30 * MIN)
+    assert being.check() == [day_close.UNIT]
+    assert being.close() == 0 and being.started == STEPS
     said = being.said()
-    assert (said['state'], said['sleep']['state'], said['we']['state'], said['backup']['state']) == (
-        'closed', 'done', 'whole', 'verified')
+    assert (said['state'], said['trigger'], said['sleep']['state'], said['we']['state'], said['we']['missing']) == (
+        'closed', 'sleep', 'done', 'whole', [])
+    assert said['backup']['state'] == 'verified' and being.rows() == (1, 1)
     assert said['tribe'] == dict(state='no_automatic_step')  # it is said that nothing did it
-    before = being.file.read_bytes()
-    assert being.close() == 0 and being.file.read_bytes() == before  # the latest hour finds it closed
+    # Closed: neither the later sleeps nor the latest hour start anything, and neither does the unit by hand.
+    being.latest_in = -MIN
+    assert being.check() == []
+    assert being.close() == 0 and being.started == []
 
 
-@pytest.mark.parametrize('ran, state', [
-    (lambda at: (at - 9 * MIN, at - 8 * MIN, True), 'not_whole'),
-    (lambda at: (at - 9 * MIN, at - 8 * MIN, False), 'failed'),
-    (lambda at: (at - 500 * MIN, at - 499 * MIN, True), 'not_run'),
-    (lambda at: (None, None, True), 'not_run')])
-def test_an_exchange_that_failed_holds_no_backup_and_is_said(being, ran, state):
-    being.exchanged(1000 * MIN)
-    being.systemd['ran'] = ran(being.now)
-    being.copy()
+def test_a_day_with_no_sleep_is_closed_at_the_latest_hour(being):
+    being.watch(dt.timedelta(days=2))
+    assert being.check() == []
+    being.latest_in = -MIN
+    assert being.check() == [day_close.UNIT]
     assert being.close() == 0
-    said = being.said()
-    assert said['we']['state'] == state and said['sleep'] == dict(state='none_this_day', ended_at=None)
-    if state == 'not_whole':
-        assert said['we']['missing'] == ['laptop']
+    assert being.said()['trigger'] == 'latest' and being.said()['sleep']['state'] == 'none_this_day'
 
 
-def test_without_a_copy_of_what_the_day_wrote_it_is_not_closed(being, monkeypatch, capsys):
-    being.slept(30 * MIN)
-    being.exchanged(8 * MIN)
-    assert being.close() == 1 and not being.file.exists()  # no copy at all
-    being.copy()
-    being.lived()
-    later = dt.datetime.now(UTC) + MIN
-    being.systemd['ran'] = (later, later, True)
-    monkeypatch.setenv('SUENO_NOW', (later + MIN).isoformat())
-    assert being.close() == 1 and not being.file.exists()  # a copy from before the exchange ended
-    assert 'before what this day wrote' in capsys.readouterr().err
+def test_the_latest_hour_waits_for_a_sleep_in_progress(being, monkeypatch):
+    being.watch(dt.timedelta(days=2), active='/wake.json')
+    being.latest_in = -MIN
+    assert being.check() == []
+    being.watch(dt.timedelta(days=2))
+    assert being.check() == [day_close.UNIT]
+    being.watch(dt.timedelta(days=2), active='/wake.json')  # one that begins before the unit does
+    assert being.close() == 0 and being.started == [] and not being.file.exists()
+    being.watch(MIN)
+    assert being.check() == [day_close.UNIT]  # it was not spent
+    assert being.close() == 0 and being.said()['sleep']['state'] == 'done'
 
 
-def test_a_copy_from_before_is_enough_when_nothing_was_written_since(being, monkeypatch):
-    being.exchanged(-5 * MIN)
-    being.copy()
-    later = dt.datetime.now(UTC) + MIN
-    being.systemd['ran'] = (later, later, True)
-    monkeypatch.setenv('SUENO_NOW', (later + MIN).isoformat())
+@pytest.mark.parametrize('how', ['STOP', 'it does not end'])
+def test_a_sleep_that_will_not_write_holds_no_day_for_ever(being, how):
+    being.watch(dt.timedelta(days=2), active='/wake.json')
+    being.latest_in = -MIN
+    if how == 'STOP':
+        (being.path / 'outbox').mkdir()
+        (being.path / 'outbox/STOP').touch()
+    else:
+        being.latest_in = -day_close.SLEEP_WAITED - MIN
+    assert being.check() == [day_close.UNIT]
+    assert being.close() == 0 and being.said()['sleep']['state'] == 'in_progress'
+
+
+def test_no_sleep_starts_while_the_day_is_closed(being, monkeypatch, capsys):
+    being.watch(dt.timedelta(days=2))
+    monkeypatch.setattr(sueno_watch, 'read_sources', lambda cfg, since: [])
+    with day_close.alone(being.cfg):
+        assert sueno_watch.check(being.cfg, False) == 'hold: the day is being closed'
+        assert being.close() == 0 and being.started == []  # nor a second close
+    assert sueno_watch.check(being.cfg, False) != 'hold: the day is being closed'
+
+
+def old(being):
+    return dict(tried_at=being.now.isoformat(), good_at=being.now.isoformat())
+
+
+@pytest.mark.parametrize('how, state, missing', [
+    (lambda b: 0, 'not_run', None),  # a condition of the unit held it: systemd says that it is well
+    (lambda b: b.exchanges(laptop=old(b), phone=old(b)), 'not_run', None),  # one of before the sleep ended
+    (lambda b: b.exchanges(phone=dict(old(b), tried_at=dt.datetime.now(UTC).isoformat())), 'not_whole', ['phone']),
+    (lambda b: b.exchanges(phone=dict.fromkeys(('tried_at', 'good_at'), '2999-01-01T00:00:00+00:00')), 'not_whole', ['phone']),
+    (lambda b: b.exchanges() + 1, 'failed', None),
+    (lambda b: (b.path / 'we.json').unlink() or 0, 'unknown', None),
+    (lambda b: (b.path / 'we.json').unlink() or 1, 'failed', None),
+    (lambda b: (_ for _ in ()).throw(OSError('no systemd')), 'unknown', None)])
+def test_an_exchange_is_whole_only_by_this_run_and_holds_no_backup(being, how, state, missing):
+    being.watch(MIN)
+    being.lives()
+    being.units[day_close.EXCHANGE] = lambda: how(being)
     assert being.close() == 0
-
-
-def test_a_failed_backup_does_not_close_the_day(being):
-    being.copy()
-    manifest = being.path / 'periodic/manifest.json'
-    kept = json.loads(manifest.read_text())
-    manifest.write_text(json.dumps(dict(kept, failure=dict(episode='e', reason_code='backup_capacity'))))
-    assert being.close() == 1 and not being.file.exists()
+    said = being.said()['we']
+    assert (said['state'], said.get('missing')) == (state, missing)
+    assert being.rows()[0] == being.rows()[1] > 0
 
 
 def test_a_being_with_no_other_bodies(being):
-    del being.config['day']['we_config']
-    (being.path / 'sueno.json').write_text(json.dumps(being.config))
-    being.copy()
-    assert being.close() == 0 and being.said()['we'] == dict(state='no_other_bodies')
+    del being.day['we_config']
+    being.save()
+    assert being.close() == 0 and being.started == [day_close.WORKER]
+    assert being.said()['we'] == dict(state='no_other_bodies')
 
 
-def day(hour, minute=0, of=30):
-    return dt.datetime(2026, 12, of, hour, minute, tzinfo=UTC)
+def interrupted(being, monkeypatch):
+    """A verified copy, something lived, and a refresh that was cut after its attempt was kept."""
+    being.pool.refresh()
+    being.lives()
+    with monkeypatch.context() as cut:
+        cut.setattr('periodic_backups.verified_snapshot', lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+        cut.setattr(being.pool, 'status', lambda: dict(state='due'))
+        with pytest.raises(KeyboardInterrupt):
+            being.pool.refresh()
 
 
-def test_it_is_asked_for_once_a_day_after_the_first_sleep_that_ends(tmp_path, monkeypatch):
-    cfg = dict(day=dict(file=str(tmp_path / 'closed.json'), backup_config='/b'), outbox=str(tmp_path),
-               watch=dict(state_dir=str(tmp_path)))
-    started, clock = [], {}
-    monkeypatch.setattr(sueno_watch, 'now', lambda: clock['at'])
-    monkeypatch.setattr(day_close, 'now', lambda: clock['at'])
-    monkeypatch.setattr(sueno_watch.subprocess, 'run', lambda command, check: started.append(command[-1]))
-
-    def check(at, slept, dry_run=False, **more):
-        clock['at'] = at
-        kept = sueno_watch.read_json(tmp_path / 'watch.json', {})
-        sueno_watch.write_json(tmp_path / 'watch.json', dict(kept, last_sleep_completed_at=slept.isoformat(), **more))
-        sueno_watch.close_day(cfg, dry_run)
-        return len(started)
-
-    assert check(day(5, 55), day(5, 50, of=29)) == 0  # the sleep of another day
-    assert check(day(6, 10), day(5, 50)) == 0         # one that ended before the day began
-    assert check(day(12, 5), day(12), active='/wake.json') == 0  # another sleep is writing
-    assert check(day(12, 6), day(12), dry_run=True, active=None) == 0
-    (tmp_path / 'STOP').touch()
-    assert check(day(12, 6), day(12)) == 1 and started == ['dmk-day-close.service']
-    assert check(day(12, 11), day(12)) == 1           # asked for already, closed or not
-    assert check(day(22, 30), day(22, 25)) == 1       # the second sleep of the day
-    assert check(day(2, 30, of=31), day(2, 25, of=31)) == 1  # still the same day
-    (tmp_path / 'closed.json').write_text(json.dumps(dict(day='2026-12-31')))
-    assert check(day(10, of=31), day(9, of=31)) == 1  # it was closed by the timer
-    (tmp_path / 'closed.json').unlink()
-    assert check(day(10, 5, of=31), day(9, of=31)) == 2
-    cfg.pop('day')
-    assert check(day(10, of=28), day(9, of=28)) == 2  # not configured
+@pytest.mark.parametrize('interval', [1, 43200])
+def test_a_backup_that_was_cut_does_not_pass_for_the_one_of_before(being, monkeypatch, capsys, interval):
+    del being.day['we_config']
+    being.worker['snapshots']['routine_backup']['interval_seconds'] = interval
+    being.save()
+    being.pool = Baselines(being.worker['database'], being.worker['snapshots'])
+    interrupted(being, monkeypatch)
+    time.sleep(1.1 if interval == 1 else 0)
+    assert being.close() == 1 and not being.file.exists()
+    assert 'not closed' in capsys.readouterr().err
 
 
-def test_what_systemd_says_is_read(monkeypatch):
-    def answer(text):
-        monkeypatch.setattr(day_close.subprocess, 'run', lambda *a, **k: type('R', (), dict(stdout=text)))
-        return day_close.ran('x.service')
-    assert answer('ExecMainStartTimestamp=@1798700000\nExecMainExitTimestamp=@1798700060\nResult=success\n') == (
-        dt.datetime.fromtimestamp(1798700000, UTC), dt.datetime.fromtimestamp(1798700060, UTC), True)
-    assert answer('ExecMainStartTimestamp=\nExecMainExitTimestamp=\nResult=exit-code\n') == (None, None, False)
+def test_a_copy_inside_the_interval_serves_only_if_nothing_changed(being, capsys):
+    del being.day['we_config']
+    being.worker['snapshots']['routine_backup']['interval_seconds'] = 43200
+    being.save()
+    being.pool = Baselines(being.worker['database'], being.worker['snapshots'])
+    being.pool.refresh()
+    being.lives()  # in the same second as the copy
+    assert being.close() == 1 and not being.file.exists()
+    assert 'may have changed' in capsys.readouterr().err
 
 
-def test_the_units_keep_the_order():
-    def unit(name):
-        return (ROOT / 'templates/systemd' / name).read_text()
-    service, timer = unit('dmk-day-close.service'), unit('dmk-day-close.timer')
-    steps = {day_close.EXCHANGE, 'hmk-memory-worker.service'}
-    for key in ('Wants', 'After'):
-        assert set(re.search(f'^{key}=(.*)$', service, re.M)[1].split()) == steps
-    assert 'Before=hmk-memory-worker.service' in unit(day_close.EXCHANGE)
-    hour = re.search(r'^OnCalendar=\*-\*-\* (\d\d):00:00 UTC$', timer, re.M)[1]
-    # From one close to the next there are more than the 12 hours that docs/day-close.md gives to the backup's interval.
-    assert 24 - int(hour) + day_close.DAY_STARTS.total_seconds() / 3600 > 12
+def test_the_same_copy_serves_when_nothing_changed(being):
+    del being.day['we_config']
+    being.save()
+    being.lives()
+    being.pool.refresh()
+    assert being.close() == 0 and being.rows() == (1, 1)
+
+
+@pytest.mark.parametrize('worker', [
+    lambda b: 0,  # it did nothing
+    lambda b: 1,
+    lambda b: sueno_watch.write_json(b.path / 'worker/worker-status.json', dict(
+        updated_ns=time.time_ns(), phase='backup', backup=dict(state='current'))) or 0,  # still at it
+    lambda b: sueno_watch.write_json(b.path / 'worker/worker-status.json', dict(updated_ns=time.time_ns(), phase=None)) or 0])
+def test_without_the_backups_own_word_the_day_is_not_closed(being, worker):
+    being.copies()
+    being.units[day_close.WORKER] = lambda: worker(being)
+    assert being.close() == 1 and not being.file.exists()
+
+
+def test_what_the_first_sleep_did_not_close_is_left_to_the_latest_hour(being):
+    being.watch(MIN)
+    being.units[day_close.WORKER] = lambda: 1
+    assert being.check() == [day_close.UNIT]
+    assert being.close() == 1
+    assert being.check() == [] and being.check() == []
+    being.latest_in = -MIN
+    assert being.check() == [day_close.UNIT]
+    assert being.close() == 1
+    assert being.check() == []  # and it is not tried for ever
+    assert set(sueno_watch.read_json(being.path / 'watch/day.json', {})['asked']) == {'sleep', 'latest'}
+
+
+@pytest.mark.parametrize('cut', [False, True])
+def test_a_start_that_was_refused_or_cut_is_asked_once_and_is_not_of_the_sleep(being, capsys, cut):
+    being.watch(MIN)
+
+    def refused():
+        if cut:
+            raise KeyboardInterrupt  # the watcher dies there: nobody knows if the unit started
+        return 1
+    being.units[day_close.UNIT] = refused
+    if cut:
+        with pytest.raises(KeyboardInterrupt):
+            being.check()
+    else:
+        assert being.check() == [day_close.UNIT]
+        assert '"error": "CalledProcessError"' in capsys.readouterr().out
+    assert being.check() == []
+    being.latest_in = -MIN
+    being.units[day_close.UNIT] = lambda: 0
+    assert being.check() == [day_close.UNIT]
+
+
+def test_a_wrong_configuration_is_said_and_holds_no_sleep(being, capsys):
+    being.cfg['day'] = dict(file='/x')
+    assert sueno_watch.being_closed(being.cfg) is False
+    assert being.check() == []
+    assert 'could not be asked for' in capsys.readouterr().out
+    being.cfg.pop('day')
+    assert being.check() == [] and capsys.readouterr().out == ''
+
+
+def test_a_dry_run_writes_and_starts_nothing(being, capsys):
+    being.watch(MIN)
+    sueno_watch.close_day(being.cfg, True)
+    assert 'dry_run' in capsys.readouterr().out and being.started == []
+    assert not (being.path / 'watch/day.json').exists()
+
+
+def test_the_day_and_its_latest_hour():
+    def at(hour, minute=0, of=30):
+        return dt.datetime(2026, 12, of, hour, minute, tzinfo=UTC)
+    assert [day_close.day_of(moment) for moment in (at(5, 59), at(6), at(23), at(5, of=31))] == [
+        '2026-12-29', '2026-12-30', '2026-12-30', '2026-12-30']
+    assert day_close.latest_of('2026-12-30') == at(17)
+
+
+def test_only_the_watcher_starts_it_and_it_starts_the_steps():
+    unit = (ROOT / 'templates/systemd/dmk-day-close.service').read_text()
+    assert not re.search('^(Wants|Requires|After|WantedBy)=', unit, re.M)
+    assert not (ROOT / 'templates/systemd/dmk-day-close.timer').exists()

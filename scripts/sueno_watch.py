@@ -571,6 +571,8 @@ def check(cfg, dry_run):
     if stop_present(cfg):  # before a wake is spent or a pipeline started: STOP holds everything
         return report('hold: STOP is present; remove it after review', stop=str(stop_file(cfg)),
                       wake=str(wake_path) if wake else None, **told)
+    if being_closed(cfg):
+        return report('hold: the day is being closed', wake=str(wake_path) if wake else None, **told)
     if wake is not None:
         return start_pipeline(cfg, dry_run, 'sleep in progress', wake_path, **told)
     if watch.get('canary_once') and state.get('canary_woken'):
@@ -636,24 +638,34 @@ def start_pipeline(cfg, dry_run, what, wake_path, **fields):
     return report(what, wake=str(wake_path), started=unit, **fields)
 
 
-def close_day(cfg, dry_run):
-    """Start the close of the day (day_close) once its first sleep ended. Not under STOP's hold: a copy is no sleep."""
-    if cfg.get('day') is None:
-        return
+def day_close():
+    """The close of the day (docs/day-close.md), imported only for a being that has it."""
     if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
         sys.path.insert(0, str(Path(__file__).resolve().parent))
     import day_close
-    state = read_json(state_path(cfg), {})
-    today = day_close.due(cfg, state)
-    if today is None:
+    return day_close
+
+
+def being_closed(cfg):
+    if cfg.get('day') is None:
+        return False
+    try:
+        return day_close().closing(cfg)
+    except Exception:  # noqa: BLE001 - what is wrong with it is told by `close_day`, and holds no sleep
+        return False
+
+
+def close_day(cfg, dry_run):
+    """Ask for the close of the day when it is due. Nothing that goes wrong with it is of the sleep."""
+    if cfg.get('day') is None:
         return
-    command = ['systemctl', '--user', 'start', '--no-block', day_close.UNIT]
-    if dry_run:
-        report('would close the day', day=today, would_run=command)
+    try:
+        asked = day_close().ask(cfg, read_json(state_path(cfg), {}), dry_run)
+    except Exception as error:  # noqa: BLE001
+        report('the close of the day could not be asked for', error=type(error).__name__)
         return
-    subprocess.run(command, check=True)
-    write_json(state_path(cfg), dict(state, day_asked=today))
-    report('the first sleep of the day ended: closing the day', day=today, started=day_close.UNIT)
+    if asked:
+        report('the day is asked to be closed', **asked)
 
 
 def report(state, **fields):

@@ -1,8 +1,6 @@
 [Unit]
 Description=DMK: bring what the other bodies of this being lived (model-free)
 Documentation=https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/we-exchange.md
-# When both are asked for together (dmk-day-close.service), the backup has what this brings.
-Before=hmk-memory-worker.service
 
 [Service]
 Type=oneshot

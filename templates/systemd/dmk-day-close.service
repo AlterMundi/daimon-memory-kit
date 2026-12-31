@@ -1,14 +1,11 @@
 [Unit]
 Description=DMK: close the day: the exchange with the other bodies, the backup, and the file that says so (model-free)
+# No timer: only dmk-sueno-watch.service starts this unit. It starts the steps itself, one after another.
 Documentation=https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/day-close.md
-# The steps are these units. A step that fails holds no other back: `record` reads what each one did. Another machine may
-# name its backup otherwise: add it in a drop-in, in both lines and in the Before= of dmk-we-exchange.service.
-Wants=dmk-we-exchange.service hmk-memory-worker.service
-After=dmk-we-exchange.service hmk-memory-worker.service
 
 [Service]
 Type=oneshot
 UMask=0077
 Nice=10
-TimeoutStartSec=5min
-ExecStart=/usr/bin/python3 -B -I %h/.local/share/daimon-memory-kit/runtime/current/scripts/day_close.py record --config %h/.config/daimon-memory-kit/sueno.json
+TimeoutStartSec=6h
+ExecStart=/usr/bin/python3 -B -I %h/.local/share/daimon-memory-kit/runtime/current/scripts/day_close.py run --config %h/.config/daimon-memory-kit/sueno.json

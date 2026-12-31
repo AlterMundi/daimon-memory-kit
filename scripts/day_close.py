@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""The close of a being's day: what the sleep wrote, the exchange with its other bodies, the backup, and one file that says so.
+"""The close of a being's day: after the sleep, the exchange with its other bodies, the backup, and one file that says so.
 
-  day_close.py record --config sueno.json    after the steps ran: write the file, or say why the day is not closed (exit 1)
-  day_close.py status --config sueno.json    the file as it is
+  day_close.py run    --config sueno.json    the steps, one after another, and the file (dmk-day-close.service)
+  day_close.py status --config sueno.json    the file as it is, and what was asked today
 
-The steps are the units that already do them. dmk-day-close.service pulls them in and waits for each in its order, and then
-runs `record`. It has no model and copies nothing. Two things start that unit: the silence watcher, when the first sleep of the
-day ends (`due`), and its own timer, at the latest hour. Documented in docs/day-close.md.
+Only the silence watcher asks for it (`ask`), when the first sleep of the day ends or at the latest hour. The steps are the units
+that already do them: each is started, waited for, and judged by what that run left written. It has no model and copies nothing.
+Documented in docs/day-close.md.
 """
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import subprocess
@@ -21,13 +23,21 @@ import sueno_watch  # noqa: E402
 from sueno_watch import absolute_path, iso_time, now, read_json, write_json  # noqa: E402
 
 SCHEMA = 'dmk.day-close/v1'
-UNIT, EXCHANGE = 'dmk-day-close.service', 'dmk-we-exchange.service'
-DAY_STARTS = dt.timedelta(hours=6)  # UTC. One number of the kit: a sleep that ends before is of the day before
-RAN_WITHIN = dt.timedelta(hours=3)  # the exchange may take two hours; one that ended before that is not of this run
+UNIT, EXCHANGE, WORKER = 'dmk-day-close.service', 'dmk-we-exchange.service', 'hmk-memory-worker.service'
+# UTC, and the same for every being. A sleep that ends before the day starts is of the day before.
+DAY_STARTS, LATEST = dt.timedelta(hours=6), dt.timedelta(hours=17)
+SLEEP_WAITED = dt.timedelta(hours=3)  # after the latest hour, for a sleep that does not end: a copy a day comes first
+STEP_SECONDS = 2.5 * 3600  # the exchange may take two hours, and says so by its own limit
 
+
+# --- the day, and when it is asked for
 
 def day_of(at):
     return (at.astimezone(dt.timezone.utc) - DAY_STARTS).date().isoformat()
+
+
+def latest_of(day):
+    return dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), dt.timezone.utc) + LATEST
 
 
 def settings(cfg):
@@ -35,8 +45,8 @@ def settings(cfg):
     day = cfg.get('day')
     if day is None:
         return None
-    if not isinstance(day, dict) or not {'file', 'backup_config'} <= set(day) <= {'file', 'backup_config', 'we_config'}:
-        raise ValueError('day takes file, backup_config and, if it has other bodies, we_config')
+    if not isinstance(day, dict) or not {'file', 'worker_profile'} <= set(day) <= {'file', 'worker_profile', 'we_config'}:
+        raise ValueError('day takes file, worker_profile and, if it has other bodies, we_config')
     for key, value in day.items():
         absolute_path(value, f'config day.{key}')
     return day
@@ -47,91 +57,202 @@ def closed(day):
     return read_json(Path(day['file']), {}).get('day')
 
 
+def asked_file(cfg):
+    return Path(cfg['watch']['state_dir']) / 'day.json'
+
+
+def asked(cfg, today):
+    """What was asked for today: {'sleep', 'latest' or 'by_hand': {asked_at, and how it went}}."""
+    kept = read_json(asked_file(cfg), {})
+    return kept.get('asked', {}) if kept.get('day') == today else {}
+
+
+def note(cfg, today, trigger, **fields):
+    """Keep how an asking went; with no fields it is taken back, so that it is asked again."""
+    every = asked(cfg, today)
+    every[trigger] = dict(every.get(trigger, {}), **fields)
+    if not fields:
+        del every[trigger]
+    write_json(asked_file(cfg), dict(day=today, asked=every))
+
+
+@contextlib.contextmanager
+def alone(cfg):
+    """True for the one that closes the day; False when another is closing it."""
+    path = Path(cfg['watch']['state_dir']) / 'day.lock'
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(path, 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def closing(cfg):
+    """Whether the day is being closed now: no sleep starts or goes on meanwhile."""
+    if settings(cfg) is None:
+        return False
+    with alone(cfg) as free:
+        return not free
+
+
+def sleeping(cfg, state, at):
+    """Whether a sleep in progress is waited for. Under STOP it writes nothing more, and one that does not end is waited for
+    until SLEEP_WAITED after the latest hour."""
+    return bool(state.get('active')) and not sueno_watch.stop_present(cfg) and at < latest_of(day_of(at)) + SLEEP_WAITED
+
+
 def due(cfg, state):
-    """The day that has to be closed now because its first sleep ended, or None. It is asked for once in a day: if that
-    did not close it, the timer does at the latest hour."""
-    day, slept, today = settings(cfg), sueno_watch.last_sleep(state), day_of(now())
-    if day is None or state.get('active') or slept is None or day_of(slept) != today:
-        return None
-    return None if today in (state.get('day_asked'), closed(day)) else today
-
-
-def ran(unit):
-    """(when the last run of a unit began, when it ended, whether it ended well); None in what it does not have."""
-    shown = subprocess.run(['systemctl', '--user', 'show', unit, '--timestamp=unix', '-p',
-                            'ExecMainStartTimestamp,ExecMainExitTimestamp,Result'],
-                           capture_output=True, text=True, timeout=10, check=True).stdout
-    values = dict(line.split('=', 1) for line in shown.splitlines() if '=' in line)
-    began, ended = (dt.datetime.fromtimestamp(int(text[1:]), dt.timezone.utc) if text.startswith('@') else None
-                    for text in (values.get('ExecMainStartTimestamp', ''), values.get('ExecMainExitTimestamp', '')))
-    return began, ended, values.get('Result') == 'success'
-
-
-def exchange(day, at):
-    """What the exchange with the other bodies did in this run, and when it ended."""
-    if 'we_config' not in day:
-        return dict(state='no_other_bodies'), None
-    began, ended, well = ran(EXCHANGE)
-    if not began or not ended or ended < began or at - ended > RAN_WITHIN:
-        return dict(state='not_run'), None
-    import we_exchange
-    we = we_exchange.load(day['we_config'])
-    kept = we_exchange.load_state(we)
-    missing = [name for name, body in we['bodies'].items() if not we_exchange.left(kept, body)
-               and iso_time(kept['bodies'].get(name, {}).get('good_at', '1970-01-01T00:00:00+00:00')) < began]
-    return dict(state='failed' if not well else 'not_whole' if missing else 'whole', ended_at=ended.isoformat(),
-                missing=missing), ended
-
-
-def backup(day, after):
-    """The newest verified copy, if it has what was written until `after`; otherwise ValueError."""
-    from periodic_backups import Baselines
-    profile = json.loads(Path(day['backup_config']).read_text())
-    pool = Baselines(profile['database'], profile['snapshots'])
-    if pool.status()['state'] == 'failed':
-        raise ValueError('the backup failed')
-    ready = [entry for entry in pool.read()['entries'].values() if entry['state'] == 'ready']
-    if not ready:
-        raise ValueError('there is no verified backup')
-    newest = max(ready, key=lambda entry: entry['created_ns'])
-    made = dt.datetime.fromtimestamp(newest['created_ns'] / 1e9, dt.timezone.utc)
-    unchanged = newest.get('source_fingerprint') is not None and newest['source_fingerprint'] == pool.fingerprint()
-    if after and made < after and not unchanged:
-        raise ValueError(f'the newest backup is of {made:%Y-%m-%d %H:%M} UTC, before what this day wrote')
-    return dict(state='verified', name=Path(newest['path']).name, sha256=newest['sha256'], bytes=newest['bytes'],
-                created_at=made.isoformat())
-
-
-def record(cfg):
+    """(the day, why) that has to be closed now, or None: its first sleep ended, or the latest hour came. Each reason asks
+    once in a day, whatever came of it: what the first did not close is left to the second."""
     day, at = settings(cfg), now()
     if day is None:
+        return None
+    today, slept = day_of(at), sueno_watch.last_sleep(state)
+    if closed(day) == today or sleeping(cfg, state, at):
+        return None
+    before = asked(cfg, today)
+    if at >= latest_of(today):
+        return None if 'latest' in before else (today, 'latest')
+    return (today, 'sleep') if slept and day_of(slept) == today and 'sleep' not in before else None
+
+
+def ask(cfg, state, dry_run=False):
+    """What the watcher does at the end of each check. It is kept before the unit is started: one that was refused, or that
+    nobody knows if it started, is not asked for again by the same reason."""
+    found = due(cfg, state)
+    if found is None or closing(cfg):
+        return None
+    today, trigger = found
+    said = dict(day=today, trigger=trigger, started=UNIT)
+    if dry_run:
+        return dict(said, dry_run=True)
+    note(cfg, today, trigger, asked_at=now().isoformat())
+    try:
+        subprocess.run(['systemctl', '--user', 'start', '--no-block', UNIT], check=True, timeout=30, capture_output=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        note(cfg, today, trigger, result='not_started')
+        return dict(said, started=None, error=type(error).__name__)
+    return said
+
+
+# --- the steps
+
+def step(unit):
+    """Start a unit, wait for its end, and say whether systemd saw it end well. What it did is judged by what it left."""
+    return subprocess.run(['systemctl', '--user', 'start', unit], capture_output=True, timeout=STEP_SECONDS).returncode == 0
+
+
+def exchange(day):
+    """What the exchange with the other bodies did now. Whatever goes wrong with it, or with reading it, holds nothing."""
+    if 'we_config' not in day:
+        return dict(state='no_other_bodies')
+    began = now()
+    try:
+        well, ended = step(EXCHANGE), now()
+        if not well:
+            return dict(state='failed', ended_at=ended.isoformat())
+        import we_exchange
+        we = we_exchange.load(day['we_config'])
+        kept = we_exchange.load_state(we)
+
+        def now_(name, key):  # in this run: a try that was not whole keeps the good one of before
+            at = kept['bodies'].get(name, {}).get(key)
+            return at is not None and began <= iso_time(at) <= ended
+        names = [name for name, body in we['bodies'].items() if not we_exchange.left(kept, body)]
+        if not any(now_(name, 'tried_at') for name in names):  # a unit held by a condition also ends well
+            return dict(state='not_run', ended_at=ended.isoformat())
+        missing = [name for name in names if not (now_(name, 'tried_at') and now_(name, 'good_at'))]
+        return dict(state='not_whole' if missing else 'whole', ended_at=ended.isoformat(), missing=missing)
+    except Exception as error:  # noqa: BLE001 - said in the file, which is about the backup too
+        return dict(state='unknown', ended_at=now().isoformat(), error=type(error).__name__)
+
+
+def backup(day):
+    """The copy that has all that was written before this step, proved by what the worker's run left; or ValueError."""
+    from periodic_backups import Baselines
+    profile = json.loads(Path(day['worker_profile']).read_text())
+    began = int(now().timestamp() * 1e6) * 1000
+    step(WORKER)  # its unit can fail for another of its phases: the backup's own word is the one read
+    status = json.loads((Path(profile['state_dir']) / 'worker-status.json').read_text())
+    done = status.get('backup') or {}
+    if status['updated_ns'] < began:
+        raise ValueError('the backup did not run')
+    if status.get('phase') is not None or done.get('state') != 'current':
+        raise ValueError(f"the backup did not end well ({done.get('reason_code') or done.get('state') or 'nothing said'})")
+    pool = Baselines(profile['database'], profile['snapshots'])
+    kept = pool.read()
+    if kept.get('attempt') or kept.get('failure'):
+        raise ValueError('the backup has an attempt that did not end')
+    newest = max((entry for entry in kept['entries'].values() if entry['state'] == 'ready'),
+                 key=lambda entry: entry['created_ns'], default=None)
+    if newest is None or newest['created_ns'] != done.get('last_verified_ns') or not Path(newest['path']).is_file():
+        raise ValueError('the copy that the backup names is not there')
+    # `created_ns` is from before the copy is taken. One from before this step serves only if the memory is known to be as it
+    # was then.
+    known = newest.get('source_fingerprint')
+    if newest['created_ns'] < began and (known is None or known != pool.fingerprint()):
+        raise ValueError('no copy was made, and the memory may have changed since the newest one')
+    return dict(state='verified', name=Path(newest['path']).name, sha256=newest['sha256'], bytes=newest['bytes'],
+                created_at=dt.datetime.fromtimestamp(newest['created_ns'] / 1e9, dt.timezone.utc).isoformat())
+
+
+def run(cfg):
+    day = settings(cfg)
+    if day is None:
         raise ValueError('sueno.json has no day block')
-    today = day_of(at)
-    if closed(day) == today:
-        return f'{today} was closed already'
-    slept = sueno_watch.last_sleep(read_json(sueno_watch.state_path(cfg), {}))
-    here = slept is not None and day_of(slept) == today
-    we, ended = exchange(day, at)
-    copy = backup(day, max((moment for moment in (slept, ended) if moment), default=None))
-    write_json(Path(day['file']), dict(
-        schema=SCHEMA, day=today, state='closed', closed_at=at.isoformat(),
-        sleep=dict(state='done' if here else 'none_this_day', ended_at=slept.isoformat() if slept else None),
-        we=we, tribe=dict(state='no_automatic_step'), backup=copy))
-    return f"{today} is closed: sleep {'done' if here else 'none'}, /we {we['state']}, backup {copy['created_at'][:16]}"
+    with alone(cfg) as free:
+        if not free:
+            return 'the day is being closed already'
+        at = now()
+        today, state = day_of(at), read_json(sueno_watch.state_path(cfg), {})
+        if closed(day) == today:
+            return f'{today} was closed already'
+        trigger = next((why for why in ('latest', 'sleep') if why in asked(cfg, today)), 'by_hand')
+        if sleeping(cfg, state, at):  # it began after this was asked for: it is asked again when that ends
+            note(cfg, today, trigger)
+            return 'a sleep is in progress; the day is closed after it'
+        slept = sueno_watch.last_sleep(state)
+        here = slept is not None and day_of(slept) == today
+        note(cfg, today, trigger, began_at=at.isoformat())
+        try:
+            we = exchange(day)
+            copy = backup(day)
+        except Exception as error:
+            note(cfg, today, trigger, result='not_closed', reason=said(error))
+            raise
+        write_json(Path(day['file']), dict(
+            schema=SCHEMA, day=today, state='closed', trigger=trigger, closed_at=now().isoformat(),
+            sleep=dict(state='in_progress' if state.get('active') else 'done' if here else 'none_this_day',
+                       ended_at=slept.isoformat() if slept else None),
+            we=we, tribe=dict(state='no_automatic_step'), backup=copy))
+        note(cfg, today, trigger, result='closed')
+        return f"{today} is closed ({trigger}): /we {we['state']}, backup {copy['created_at'][:16]}"
+
+
+def said(error):
+    """What went wrong, with nothing that a memory or a private path could be in."""
+    return str(error) if type(error) is ValueError else type(error).__name__
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('action', choices=('record', 'status'))
+    p.add_argument('action', choices=('run', 'status'))
     p.add_argument('--config', required=True)
     a = p.parse_args(argv)
     os.umask(0o077)
     try:
         cfg = sueno_watch.load(a.config)
-        print(record(cfg) if a.action == 'record' else json.dumps(read_json(Path((settings(cfg) or {})['file']), None)))
+        if a.action == 'run':
+            print(run(cfg))
+        else:
+            day = settings(cfg)
+            print(json.dumps(day and dict(file=read_json(Path(day['file']), None), asked=read_json(asked_file(cfg), None))))
         return 0
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        print(f"day_close: not closed: {error if type(error) is ValueError else type(error).__name__}", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - said by its kind, and the unit fails
+        print(f'day_close: not closed: {said(error)}', file=sys.stderr)
         return 1
 
 
