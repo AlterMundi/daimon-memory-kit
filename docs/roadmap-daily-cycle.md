@@ -79,7 +79,7 @@ closes, when another body is missing, and the closing file says so.
 
 ## What Rewrite v1 waits for
 
-In CompAII: step 1 running in the chain; steps 2 to 4; step 5 installed; step 6 installed; and the sleep proposing in its report what could serve
+In CompAII: step 1 running in the chain; steps 2 to 5; step 6 installed; and the sleep proposing in its report what could serve
 others (the first item of step 7). It does not wait for another being to publish or to adopt anything (Oliva included), for the
 body on Cata, nor for step 8. None of this holds the moves of the other beings or the removal of the old engine.
 

@@ -149,6 +149,8 @@ def places(block):
 
 def installer(cfg, block, until, action, *args, codes=(0,)):
     code, out = run([sys.executable, '-B', '-I', str(installer_file(cfg)), action, *args, *places(block)], until, codes=codes)
+    if code == 4:  # it says it with no answer to read
+        raise NotSeen('repository_not_seen')
     return code, json.loads(out)
 
 
@@ -183,12 +185,10 @@ def look(cfg, block, until):
     with tempfile.NamedTemporaryFile('w', prefix='sleep-skills-', suffix='.json') as given:
         json.dump(mine, given)
         given.flush()
-        code, found = installer(cfg, block, until, *against, *(['--pulls', given.name] if mine is not None else []),
-                                codes=(0, 3, 4))
-    if code == 4:
-        raise NotSeen('repository_not_seen')
+        found = installer(cfg, block, until, *against, *(['--pulls', given.name] if mine is not None else []),
+                          codes=(0, 3, 4))[1]
     if found['to_do']:  # with the contents that it was decided for, which are the ones that are seen now
-        every = installer(cfg, block, until, *against, '--all', codes=(0, 3))[1]
+        every = installer(cfg, block, until, *against, '--all', codes=(0, 3, 4))[1]
         now_ = {item['package']: item for key in LISTS for item in every[key]}
         found['to_do'] = [dict(now_[one['package']], **one) for one in found['to_do'] if one['package'] in now_]
     ours = None if mine is None else sum(any(f['path'].startswith('skills/') for f in p['files']) for p in mine)
@@ -349,7 +349,10 @@ def report(cfg, day):
         left = found
     else:
         lines += lines_of(entries)
-        left = [item for item in found if item['package'] not in {one['package'] for one in entries}]
+        # Only what was done since the comparison is about what it found: one of before it was about another content.
+        after = {one['package'] for one in entries if one['at'] and sueno_watch.iso_time(one['at']) >= sueno_watch.iso_time(
+            part['compared']['at'])} if found else ()
+        left = [item for item in found if item['package'] not in after]
     if left:
         lines.append(f"not decided yet: {', '.join(item['package'] for item in left)}")
     return ''.join(f'- {line}\n' for line in lines) + (f"\n{orders(cfg, day, part['compared']['commit'], left)}\n" if left else '')
