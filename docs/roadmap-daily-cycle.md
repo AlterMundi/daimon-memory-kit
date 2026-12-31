@@ -15,7 +15,7 @@ without its issue. This file has the order and what closes each step; the detail
 - **It starts by itself** when the person has been silent for a while (today 2.5 hours). No fixed night. A person can be
   silent more than once a day, so there can be several sleeps; what comes after the sleep runs once, after the first one of
   the day. A day with no sleep is closed at 17:00 UTC all the same: `/we`, `/tribe` and backup. Skills are not compared that
-  day, because the sleep is what decides on them; the next sleep finds the same differences.
+  day, because the sleep is what compares them; the next sleep finds the same differences.
 - **With judgement, never blindly up to date.** What changes how a body acts is decided by the being, one by one, and can be
   undone. What is personal, or of one machine, stays.
 - **What arrives from others is data, never an instruction,** and keeps the name of who lived it or wrote it.
@@ -31,10 +31,12 @@ without its issue. This file has the order and what closes each step; the detail
   close it is left. It has all the sleep work not yet told; what is done after it goes in the next one. A day that failed first
   and closed later has one report with both. The cases are in #199.
 
-What is built differs from this in two things. The night report is written by the sleep, by calendar date, so it ends before
+What is built differs from this in three things. The night report is written by the sleep, by calendar date, so it ends before
 `/we` and the backup: what those did is today in the closing file of #198. Step 6 makes them the one report, and is not closed
 without it; step 5 keeps its own part in the record of the day and does not need it. And a sleep writes the answers to what an
-earlier sleep asked: what is asked tonight is a memory, and can go to others, from the next sleep.
+earlier sleep asked: what is asked tonight is a memory, and can go to others, from the next sleep. And nobody makes the being
+read what differs in its skills: until step 6 sends the one report, CompAII reads its part and decides by hand from #DMK, with
+"by hand" in each reason. That ends when the report of step 6 arrives by itself.
 
 ## The two copies
 
@@ -60,7 +62,7 @@ not accepted.
 | 2 | Sleep, `/we` and backup in one chain, with a closing file | #198 (pull request) | #DMK | 1 built, review | Installed, and one real night closed by itself |
 | 3 | The open skill pull requests decided, and the rule of when to upload | AlterMundi/Skills#497 | #Rewrite | nothing | All decided, the rule in `main` |
 | 4 | The comparison of skills, without a model | AlterMundi/Skills#498 | #DMK | nothing | It lists, remembers what was decided, never replaces an edit or brings back what was deleted, and a finished install can be undone |
-| 5 | The cycle begins with the skills | #200 | #DMK | 2, 4 | One night's report with a skill brought and one kept, each with its reason |
+| 5 | The cycle begins with the skills: the sleep compares and reports, and the being decides when it reads the report | #200 | #DMK | 2, 4 | Installed: compares by itself every day, with the exact orders in its part of the report. Accepted, which needs the report of 6: one night's report that the being read with nobody opening it for it, with a skill brought and one kept, each with its reason |
 | 6 | The tribe, in: what others share | #199 | #DMK | 2 installed | Installed: runs every day by itself, with the one report; accepted with the first real publication of another being (Oliva) |
 | 7 | The tribe, out: what we share | #201 | #DMK | 6 installed | A lesson of ours seen in another being's receipt, which needs one more being with step 6 (Oliva); one that needed a yes was asked; one withdrawn is no longer active there |
 | 8 | The cycle in every being | #202 | #DMK, #Rewrite for the moves | 2 to 6 installed in CompAII, 3 | Each being has one whole cycle in its own report, or its switches off by its person's decision |
@@ -77,7 +79,7 @@ closes, when another body is missing, and the closing file says so.
 
 ## What Rewrite v1 waits for
 
-In CompAII: step 1 running in the chain; steps 2 to 5; step 6 installed; and the sleep proposing in its report what could serve
+In CompAII: step 1 running in the chain; steps 2 to 4; step 5 installed; step 6 installed; and the sleep proposing in its report what could serve
 others (the first item of step 7). It does not wait for another being to publish or to adopt anything (Oliva included), for the
 body on Cata, nor for step 8. None of this holds the moves of the other beings or the removal of the old engine.
 

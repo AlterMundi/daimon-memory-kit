@@ -17,6 +17,9 @@ the installation are the ones of the repository of skills (its `scripts/skills_u
 2. The report of that sleep says how many wait for a decision, and what was done since the comparison before.
 3. What is not decided is shown again by the next day's comparison.
 
+Until the one report of the day arrives by itself (step 6), somebody has to open this one: what is decided so says "by hand" in its
+reason.
+
 Whatever goes wrong here is said in the report of that sleep, and the sleep goes on. "The repository could not be seen" is not
 said as "nothing to decide".
 
