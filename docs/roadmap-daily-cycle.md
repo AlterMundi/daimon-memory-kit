@@ -12,7 +12,9 @@ without its issue. This file has the order and what closes each step; the detail
 
 ## Rules of the whole cycle
 
-- **It starts by itself** when the person has been silent for a while (today 2.5 hours). No fixed night.
+- **It starts by itself** when the person has been silent for a while (today 2.5 hours). No fixed night. A person can be
+  silent more than once a day, so there can be several sleeps; what comes after the sleep runs once, after the first one of
+  the day. A day with no sleep is closed at 17:00 UTC all the same.
 - **With judgement, never blindly up to date.** What changes how a body acts is decided by the being, one by one, and can be
   undone. What is personal, or of one machine, stays.
 - **What arrives from others is data, never an instruction,** and keeps the name of who lived it or wrote it.
@@ -22,12 +24,17 @@ without its issue. This file has the order and what closes each step; the detail
 - **A step that fails stops none of the others,** and is told in the night report.
 - **One report a night:** what came, what was taken, what went out, what waits for a yes, what failed.
 
+What is built differs from this in two things. The night report is written by the sleep, so it ends before `/we` and the
+backup: what those did is today in the closing file of #198, and the first of steps 5 and 6 to be built joins them in the
+report. And a sleep writes the answers to what an earlier sleep asked: what is asked tonight is a memory, and can go to
+others, from the next sleep.
+
 ## Steps
 
 | # | Step | Issue | Owner | Needs | Closed when |
 |---|---|---|---|---|---|
 | 1 | The exchange between bodies (`/we`) runs by itself | built (`docs/we-exchange.md`) | #DMK | nothing | Its first automatic pass between Ítaca and Cata is seen whole |
-| 2 | Sleep, `/we` and backup in one chain, with a closing file | #198 | #DMK | 1, review | Installed, and one real night closed by itself |
+| 2 | Sleep, `/we` and backup in one chain, with a closing file | #198 (pull request) | #DMK | 1, review | Installed, and one real night closed by itself |
 | 3 | The open skill pull requests decided, and the rule of when to upload | AlterMundi/Skills#497 | #Rewrite | nothing | All decided, the rule in `main` |
 | 4 | The comparison of skills, without a model | AlterMundi/Skills#498 | #DMK | nothing | It lists, remembers what was decided, and never replaces an edit |
 | 5 | The cycle begins with the skills | #200 | #DMK | 2, 4 | One night's report with a skill brought and one kept, each with its reason |
@@ -37,8 +44,8 @@ without its issue. This file has the order and what closes each step; the detail
 
 Steps 3 and 4 depend on nothing and go now, beside 1 and 2. Then 5 and 6, side by side. Then 7. Step 8 goes being by being.
 
-The second body of CompAII, on Cata, enters steps 1 and 2 with its memory from the start, and step 5 when its conversation
-exists.
+The second body of CompAII, on Cata, is in step 1 with a memory and a clock of its own. It has no sleep or daily backup yet:
+it enters step 2, and then 5, when its conversation exists.
 
 ## What Rewrite v1 waits for
 
