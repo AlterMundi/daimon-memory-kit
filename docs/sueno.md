@@ -326,6 +326,7 @@ empty values exit 2, as in `session_harvest`:
 
 - `recovery` (optional) turns on what the next section says.
 - `day` (optional) closes the day after its first sleep: [day-close.md](day-close.md).
+- `report` (optional) sends the one report of the day: [daily-report.md](daily-report.md).
 - `skills` (optional) compares the being's skills with their repository in the first sleep of the day:
   [sleep-skills.md](sleep-skills.md).
 

@@ -68,7 +68,7 @@ wait for it. It has no text of a memory.
 
 If that cannot be proved the file is not written, the unit fails and says why in its journal. The monitor of units cannot watch
 `dmk-day-close.service`: it has no timer of its own, and systemd forgets one that ended. That a day was not closed is said by the
-report of the day (step 6 of the [daily cycle](roadmap-daily-cycle.md)); the backup has its own alert.
+[report of the day](daily-report.md); the backup has its own alert.
 
 ## Configuration
 
