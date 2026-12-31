@@ -106,6 +106,9 @@ def compare(everything):
 
 
 if a.action == 'compare':
+    if subprocess.call(['git', '-C', a.repository, 'cat-file', '-e', a.commit], stderr=subprocess.DEVNULL):
+        print(json.dumps(dict(outcome='failed', code='repository_not_seen')), file=sys.stderr)
+        sys.exit(4)
     found = compare(a.all)
     print(json.dumps(found))
     sys.exit(3 if found['mine'] + found['newer'] + found['absent'] else 0)
@@ -328,6 +331,22 @@ def test_what_is_decided_leaves_the_orders_of_the_rest(skills):
     assert '- not decided yet: beta, delta\n' in report and '--skill beta' in report and '--skill alpha' not in report
 
 
+def test_what_was_decided_before_the_comparison_does_not_hide_a_newer_one(skills, monkeypatch):
+    differs(skills)
+    skills.sleep()
+    text = skills.report()
+    at = NOW + 24 * HOUR
+    monkeypatch.setenv('SUENO_NOW', (at - HOUR / 2).isoformat())  # already the next day of DMK
+    assert skills.does(text, 'keep', 'alpha', 'the second one').returncode == 0
+    skills.publish('alpha', 'three')
+    skills.next_sleep(monkeypatch)
+    report = skills.report(later(1))
+    assert '- alpha: left as it is. the second one\n' in report
+    assert 'not decided yet: beta, delta, alpha' in report and '--skill alpha' in report
+    assert skills.does(report, 'bring', 'alpha').returncode == 0 and skills.text('alpha') == 'three'
+    assert 'not decided yet: beta, delta\n' in skills.report(later(1))
+
+
 def test_going_back_from_one_that_was_brought(skills):
     differs(skills)
     skills.sleep()
@@ -400,6 +419,12 @@ def test_a_comparison_that_fails_or_gets_stuck_and_the_sleep_does_the_same(skill
     assert skills.s.current_wake()['state'] == 'done' and len(skills.s.pending()) == 1
     skills.s.owner_collects()
     assert len(skills.s.rows()) == 1
+
+
+def test_a_commit_that_the_installer_cannot_see_is_told_as_such(skills, monkeypatch):
+    differs(skills)
+    monkeypatch.setattr(sleep_skills, 'fetched', lambda block, until: 'f' * 40)
+    assert skills.sleep()[0] == 'skills: the repository could not be seen, so nothing was compared'
 
 
 def test_all_that_is_done_before_the_sleep_collects_has_one_limit(skills, monkeypatch):

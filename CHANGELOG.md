@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.32.0] — 2026-12-31
+
 - The first sleep of the day compares the being's skills with the repository of skills, with no model ([docs](docs/sleep-skills.md)).
   If they differ, the report says it with the exact orders of the installer, and the being decides one by one: bring, keep, share,
   or not for it. The next report says what it did and why. A comparison that fails or gets stuck is said and holds no sleep.
