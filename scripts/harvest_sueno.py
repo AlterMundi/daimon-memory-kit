@@ -40,7 +40,7 @@ pending request, then its answer), and every step can run again without duplicat
   engine-flag command failed for every conversation it was called for.
 
 With a `skills` block in sueno.json, the first sleep of the day compares the being's skills with their repository before it
-collects, and puts a question of its own if there is something to decide (sleep_skills.py).
+collects, and says what it found (sleep_skills.py).
 With a `recovery` block in sueno.json, a Topic is also asked about what it lived before (harvest_recovery.py).
 
 The question is a routine `harvest` module original with an internal return address, written by
@@ -203,8 +203,6 @@ def admit(cfg, harvest, profile, rid, wake):
     except Exception as error:  # noqa: BLE001 - whatever its own records raise is about this request only
         return refuse('unfit', f'request {rid} was not admitted ({error}); it stays pending for review')
     key = ingress['conversation']
-    if key in asked_by_the_sleep(cfg, []):
-        return refuse('unfit', f'the sleep itself asked in {key}, so the harvest does not')
     try:
         code, owner, err = flag(cfg, 'owner', key)
     except (OSError, subprocess.SubprocessError) as error:
@@ -459,36 +457,6 @@ def compare_skills(cfg, log):
         log.append(f'skills: they could not be compared ({type(error).__name__})')
 
 
-def ask_skills(cfg, profile, harvest, log):
-    """Ask the being about what today's comparison left, if it left something (sleep_question.py). The sleep does not wait for
-    the answer, and nothing that goes wrong here stops it."""
-    if cfg.get('skills') is None:
-        return
-    try:
-        import sleep_question
-        import sleep_skills
-        asking = sleep_skills.to_ask(cfg)
-        if asking is None:
-            return
-        day, text = asking
-        state, why = sleep_question.put(cfg, harvest, profile, sleep_skills.dedup(day), text, flag, guard)
-        sleep_skills.note_question(cfg, day, state, why)
-        log.append('skills: the question was put; its answer is not waited for' if state == 'put' else
-                   f"skills: {'it is not known whether the question was put' if state == 'unknown' else 'the question was not put'} ({why})")
-    except Exception as error:  # noqa: BLE001 - said, and the sleep goes on
-        log.append(f'skills: the question could not be put ({type(error).__name__})')
-
-
-def asked_by_the_sleep(cfg, log):
-    """Where the harvest never asks, because the sleep's own questions went there once (sleep_question.py)."""
-    try:
-        import sleep_question
-        return sleep_question.asked_here(cfg)
-    except Exception as error:  # noqa: BLE001
-        log.append(f"where the sleep asked could not be told ({type(error).__name__})")
-        return set()
-
-
 def night(cfg, profile, harvest):
     _, wake = wake_of(cfg)
     run = SimpleNamespace(  # what the report needs of this run and no record keeps
@@ -533,7 +501,6 @@ def sleep(cfg, profile, harvest, run):
             return report('held', reason=held)
         # After the writing, which writes a held one whose duplicate is gone.
         log.extend(harvest.held_duplicates(profile, now=sueno_watch.now()))
-    ask_skills(cfg, profile, harvest, log)
     budget = min(cfg['max_requests_per_sleep'], profile['budget']['max_sessions_per_night'])
     run.not_asked = f'no place left in this sleep ({budget} at most)'
     pending = harvest.pending_requests(profile)
@@ -559,7 +526,7 @@ def sleep(cfg, profile, harvest, run):
         # question is still in its core waits.
         scoped = json.loads(json.dumps(profile))
         run.excluded = not_yet | harvest.expired_in(profile, wake['id'])
-        carried = {record.get('destination') for record in mine.values()} | run.excluded | asked_by_the_sleep(cfg, log)
+        carried = {record.get('destination') for record in mine.values()} | run.excluded
         parts, give_way = askable_parts(cfg, profile, carried, wake, log)
         # What a Topic lived before takes one place of a sleep that has several, and then the ones that nobody needs. One
         # Topic with several parts is asked by turns about a part and about what it lives now.

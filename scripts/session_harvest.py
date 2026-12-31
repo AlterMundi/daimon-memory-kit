@@ -344,7 +344,6 @@ def state_paths(profile):
 
 
 def load_cursors(path):
-    # Not only how far each session was asked: also where the harvest asked, for good (sleep_question.py). No entry is pruned.
     if not path.exists():
         return {'schema': CURSOR_SCHEMA, 'sessions': {}}
     value = json.loads(path.read_text())

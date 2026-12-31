@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """The skills in the sleep: once a day the first sleep looks what the being has that the repository of skills does not, and the
-other way round, asks the being, and reports what it did.
+other way round, and the report of the day says it with the exact orders for each thing to decide.
 
   sleep_skills.py show    --config sueno.json [--day YYYY-MM-DD]   what that day's comparison found, whole
   sleep_skills.py report  --config sueno.json [--day YYYY-MM-DD]
 
-It only compares, asks and reports. What the being decides, the being does, in its own conversation and with the installer of
-AlterMundi/Skills (`scripts/skills_update.py`), by the exact order that the question gives; the report reads what the installer
-kept. Nothing here installs, uploads, goes back or repeats any of it.
+It only compares and reports: it asks nothing and no model runs. What the being decides when it reads the report, the being does,
+with the installer of AlterMundi/Skills (`scripts/skills_update.py`); the next report reads what the installer kept. Nothing here
+installs, uploads, goes back or repeats any of it.
 Documented in docs/sleep-skills.md.
 """
 import argparse
 import contextlib
 import datetime as dt
-import fcntl
 import json
 import os
 import re
@@ -72,29 +71,18 @@ def record_file(cfg):
     return Path(cfg['watch']['state_dir']) / 'skills.json'
 
 
-@contextlib.contextmanager
-def locked(cfg, name):
-    path = Path(cfg['watch']['state_dir']) / name
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(path, 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
 def days(cfg):
     return read_json(record_file(cfg), {}).get('days', {})
 
 
-def keep(cfg, day, change):
-    """Change the record of a day and write it whole. `change` gets that day's part."""
-    with locked(cfg, 'skills-record.lock'):
-        every = days(cfg)
-        part = every.setdefault(day, {})
-        result = change(part)
-        for old in sorted(every)[:-DAYS]:
-            del every[old]
-        write_json(record_file(cfg), dict(days=every))
-    return result
+def keep(cfg, day, **values):
+    """Change the part of a day in the record, and write it whole. Only the comparison does, and one sleep runs at a time:
+    there is nobody to wait for, and it does not wait."""
+    every = days(cfg)
+    every.setdefault(day, {}).update(values)
+    for old in sorted(every)[:-DAYS]:
+        del every[old]
+    write_json(record_file(cfg), dict(days=every))
 
 
 # --- commands with a limit
@@ -218,24 +206,20 @@ def compare_today(cfg):
     block, day = settings(cfg), day_close.day_of(now())
     if block is None:
         return []
-    last = max((part['compared']['at'] for part in days(cfg).values() if 'compared' in part), default=None)
-
-    def begin(part):
-        if 'compared' in part:
-            return False
-        part['compared'] = dict(state='begun', at=now().isoformat())
-        return True
-
-    if not keep(cfg, day, begin):
-        return []
     until = time.monotonic() + SECONDS
+    every = days(cfg)
+    if 'compared' in every.get(day, {}):
+        return []
+    last = max((part['compared']['at'] for part in every.values() if 'compared' in part), default=None)
+    at = now().isoformat()
+    keep(cfg, day, compared=dict(state='begun', at=at))
     try:
         found = dict(look(cfg, block, until), state='compared')
     except NotSeen:
         found = dict(state='not_seen')
     except Exception as error:  # noqa: BLE001 - said by its kind, and the sleep goes on
         found = dict(state='failed', reason=error_code(error))
-    keep(cfg, day, lambda part: part['compared'].update(found))
+    keep(cfg, day, compared=dict(found, at=at))
     lines = ['skills: ' + said_compared(days(cfg)[day])]
     try:
         return lines + [f'skills, since the last time: {line}' for line in (
@@ -244,26 +228,7 @@ def compare_today(cfg):
         return [*lines, f'skills: what was done with them could not be read ({error_code(error)})']
 
 
-# --- the question
-
-def dedup(day):
-    return f'skills:{day}'
-
-
-def to_ask(cfg):
-    """(the day, the text) of the question that today's comparison leaves, or None: then no model runs for the skills."""
-    block, day = settings(cfg), day_close.day_of(now())
-    part = days(cfg).get(day, {})
-    if block is None or part.get('compared', {}).get('state') != 'compared' or \
-            part.get('question', {}).get('state') == 'put':
-        return None
-    return (day, question(cfg, day, part['compared'])) if waiting(part['compared']) else None
-
-
-def note_question(cfg, day, state, reason=None):
-    keep(cfg, day, lambda part: part.update(question=dict(state=state, at=now().isoformat(),
-                                                          **({'reason': reason} if reason else {}))))
-
+# --- what there is to decide, and the orders for it
 
 STATES = dict(
     new_here='only you have it', edited_here='you changed it since it was installed',
@@ -292,18 +257,19 @@ def order(cfg, action, *args):
     return ' '.join(map(shlex.quote, [sys.executable, '-B', '-I', str(installer_file(cfg)), action, *args, *places(block)]))
 
 
-def question(cfg, day, compared):
-    items, repository = waiting(compared), settings(cfg)['repository']
+def orders(cfg, day, commit, items):
+    """What the being needs to decide about these and to do it: both contents of each, and each order whole."""
+    repository = settings(cfg)['repository']
     this = f"{sys.executable} -B -I {cfg['runtime']}/sleep_skills.py show --config {cfg['_config_path']} --day {day}"
     of, tail = ('--repository', repository), "--commit $C --reason '...' [the line of the skill]"
     return '\n'.join([
         f"Your skills and the repository of skills ({REPOSITORY}) are not the same in {len(items)}. Decide one by one, with your "
         'own judgement: take what serves you, keep what is personal, and bring nothing only to be up to date. What you do not '
-        'decide now waits for the next day. Nobody waits for this answer and it goes to no person; do not ask anybody.', '',
+        'decide is shown again another day.', '',
         *map(line_of, items), '',
         f"Look at the two before you decide. Yours is in `{settings(cfg).get('root', '~/.agents/skills')}`. The other: "
-        f"`git -C {repository} show {compared['commit']}:skills/NAME/SKILL.md`. Which files differ: `{this}`.", '',
-        'Then run the order yourself, with the reason in a few words (the report of the night says it). First, once:',
+        f"`git -C {repository} show {commit}:skills/NAME/SKILL.md`. Which files differ: `{this}`.", '',
+        'Then run the order yourself, with the reason in a few words (the report says it). First, once:',
         f"`git -C {repository} fetch -q origin {BRANCH} && C=$(git -C {repository} rev-parse FETCH_HEAD)`",
         f"- Install the one of the repository: `{order(cfg, 'bring', *of)} {tail}`",
         f"- Stay with yours: `{order(cfg, 'decide', *of, '--decision', 'keep')} {tail}`",
@@ -312,12 +278,11 @@ def question(cfg, day, compared):
         'Not what is personal, of one machine, or has a key or somebody\'s data.', '',
         'It is done only over the two contents that this shows: if one changed since, it is refused and it is shown again '
         'another day. What is refused says why; do not go around it. If you do not know how one ended, do not repeat it: look '
-        f"with `{order(cfg, 'log', '--since', now().isoformat(timespec='seconds'))}`, and what is installed now with "
+        f"with `{order(cfg, 'log', '--since', start_of(day).isoformat())}`, and what is installed now with "
         f"`{order(cfg, 'status')} --skill NAME`. "
         'Files that only you have are taken to their place first; a `__pycache__` is just deleted.', '',
         f"If one that you brought does not serve: `{order(cfg, 'undo', *of)} --skill NAME --reason '...' --transaction "
-        'TRANSACTION`, with the one that `bring` or `log` said.', '',
-        'End with one line that says what you decided.'])
+        'TRANSACTION`, with the one that `bring` or `log` said.'])
 
 
 # --- its own part of the report
@@ -365,33 +330,36 @@ def rises(every, day):
     return None not in counts and counts[0] < counts[1] < counts[2]
 
 
+def start_of(day):
+    return dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), dt.timezone.utc) + day_close.DAY_STARTS
+
+
 def report(cfg, day):
-    """What the day did with the skills, in lines."""
+    """What the day did with the skills, and what is left to decide with its orders."""
     every = days(cfg)
     part = every.get(day, {})
-    lines = [said_compared(part)]
+    lines, found = [said_compared(part)], waiting(part.get('compared', {}))
     if rises(every, day):
         lines.append('the open pull requests went up two nights in a row: some wait to be read')
-    asked = part.get('question')
-    if asked and asked['state'] != 'put':
-        what = 'it is not known whether the question was put' if asked['state'] == 'unknown' else 'the question was not put'
-        lines.append(f"{what} ({asked['reason']}); the next sleep looks at it again")
-    start = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), dt.timezone.utc) + day_close.DAY_STARTS
+    start = start_of(day)
     try:
         entries = log(cfg, start, start + dt.timedelta(days=1))
     except Exception as error:  # noqa: BLE001 - said; the rest of the report stands
-        return [*lines, f'what was done with them could not be read ({error_code(error)})']
-    decided = {one['package'] for one in entries}
-    left = [item['package'] for item in waiting(part.get('compared', {})) if item['package'] not in decided]
-    return lines + lines_of(entries) + ([f"not decided yet: {', '.join(left)}"] if left else [])
+        lines.append(f'what was done with them could not be read ({error_code(error)})')
+        left = found
+    else:
+        lines += lines_of(entries)
+        left = [item for item in found if item['package'] not in {one['package'] for one in entries}]
+    if left:
+        lines.append(f"not decided yet: {', '.join(item['package'] for item in left)}")
+    return ''.join(f'- {line}\n' for line in lines) + (f"\n{orders(cfg, day, part['compared']['commit'], left)}\n" if left else '')
 
 
 def write_part(cfg, day):
     """This step's own part of the report, beside its record. The close writes it; the sleep does not
     wait for the installer again."""
     path = Path(cfg['watch']['state_dir']) / 'skills-report.md'
-    text = f'# Skills · {day}\n\n' + ''.join(f'- {line}\n' for line in report(cfg, day))
-    path.write_text(text)
+    path.write_text(f'# Skills · {day}\n\n{report(cfg, day)}')
     path.chmod(0o600)
 
 
@@ -426,7 +394,7 @@ def main(argv=None):
     try:
         cfg = sueno_watch.load(a.config)
         day = a.day or day_close.day_of(now())
-        print(json.dumps(show(cfg, day), ensure_ascii=False, indent=1) if a.action == 'show' else '\n'.join(report(cfg, day)))
+        print(json.dumps(show(cfg, day), ensure_ascii=False, indent=1) if a.action == 'show' else report(cfg, day).rstrip())
         return 0
     except Refused as error:
         print(f'sleep_skills: {error}', file=sys.stderr)
