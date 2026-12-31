@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+- The first sleep of the day compares the being's skills with the repository of skills, with no model ([docs](docs/sleep-skills.md)).
+  If they differ, the being gets a question of its own and decides one by one: bring, keep, upload in a pull request, or not for it.
+  What it did and why is in this step's part of the report. A comparison that fails or gets stuck is said and holds no sleep.
+  Nothing runs until `sueno.json` has its `skills` block.
+- A run of the sleep can no longer take the turn from a close of the day that is just beginning.
+
 ## [3.31.0] — 2026-12-31
 
 - The day is closed in one chain ([docs](docs/day-close.md)): when the first sleep of the day ends, the silence watcher asks for

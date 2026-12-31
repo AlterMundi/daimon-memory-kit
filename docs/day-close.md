@@ -63,8 +63,12 @@ wait for it. It has no text of a memory.
 - `backup`: always `verified`. The worker says that this run's backup phase ended well, no attempt is left open, and the copy was
   begun after the exchange; or it is of before and the memory is known to be as it was then.
 
-If that cannot be proved the file is not written, the unit fails and says why in its journal. Whoever watches the units of that
-machine looks at `dmk-day-close.service` with the watcher's timer, `dmk-sueno-watch.timer`; the backup has its own alert.
+- `skills`, only if that step is configured: `compared`, `not_compared` (the day had no sleep), `not_seen`, `failed`, `begun` (it was
+  cut) or `unknown`. What was decided is in [its own part of the report](sleep-skills.md#the-report).
+
+If that cannot be proved the file is not written, the unit fails and says why in its journal. The monitor of units cannot watch
+`dmk-day-close.service`: it has no timer of its own, and systemd forgets one that ended. That a day was not closed is said by the
+report of the day (step 6 of the [daily cycle](roadmap-daily-cycle.md)); the backup has its own alert.
 
 ## Configuration
 

@@ -78,6 +78,7 @@ DMK can maintain attributed retrieval views. Native DMK records remain distinct.
 | `session_harvest.py` | Sleep-window learning harvest from the being's own conversations ([docs](docs/session-harvest.md)) |
 | `we_exchange.py` | The bodies of one being bring what is new from each other once a day ([docs](docs/we-exchange.md)) |
 | `day_close.py` | After the first sleep of the day: the exchange, the backup and one file that says so ([docs](docs/day-close.md)) |
+| `sleep_skills.py` | In the first sleep of the day: the skills against their repository, and what the being decides ([docs](docs/sleep-skills.md)) |
 
 The Obsidian exporter and generated vault templates have been retired. Existing
 local notes are preserved; the independently authored LLM Wiki is separate.

@@ -91,10 +91,11 @@ def reserved(cfg):
     """Whether a close was asked for and has not ended, so that no run of the sleep takes the turn before it. One that waits for
     the turn is given the time that it has for that; one that began has it for as long as it holds the turn."""
     at = now()
-    return sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE or any(
-        one.get('result') in (None, 'unknown') and 'began_at' not in one
-        and at < iso_time(one['asked_at']) + dt.timedelta(seconds=PIPELINE_SECONDS + 60)
-        for one in read_json(asked_file(cfg), {}).get('asked', {}).values())
+    # Read before the turn is: the close keeps that it began after it has the turn, so one of the two always says it.
+    waited = any(one.get('result') in (None, 'unknown') and 'began_at' not in one
+                 and at < iso_time(one['asked_at']) + dt.timedelta(seconds=PIPELINE_SECONDS + 60)
+                 for one in read_json(asked_file(cfg), {}).get('asked', {}).values())
+    return waited or sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE
 
 
 def due(cfg, state):
@@ -226,9 +227,19 @@ def run(cfg):
             schema=SCHEMA, day=today, state='closed', trigger=trigger, closed_at=now().isoformat(),
             sleep=dict(state='in_progress' if wake and wake.get('state') == 'sleeping' else 'done' if here else 'none_this_day',
                        ended_at=slept.isoformat() if slept else None),
-            we=we, tribe=dict(state='no_automatic_step'), backup=copy))
+            we=we, tribe=dict(state='no_automatic_step'), backup=copy, **skills(cfg)))
         note(cfg, today, trigger, result='closed')
         return f"{today} is closed ({trigger}): /we {we['state']}, backup {copy['created_at'][:16]}"
+
+
+def skills(cfg):
+    """What the day did with the skills is of the sleep (sleep_skills.py); here it is only said, and holds nothing."""
+    try:
+        import sleep_skills
+        state = sleep_skills.at_close(cfg)
+    except Exception as error:  # noqa: BLE001
+        state = dict(state='unknown', reason=type(error).__name__)
+    return dict(skills=state) if state else {}
 
 
 def said(error):
