@@ -578,7 +578,14 @@ def main(argv=None):
         print(f'harvest_sueno: {refused}', file=sys.stderr)
         return 2
     if a.action == 'night':
-        night(cfg, profile, harvest)
+        if cfg.get('day') is None:
+            night(cfg, profile, harvest)
+            return 0
+        with sueno_watch.turn(cfg, sueno_watch.SLEEP) as mine:  # the close of the day writes its copy with nobody beside it
+            if mine:
+                night(cfg, profile, harvest)
+            else:
+                report('held', reason='the day is being closed; the next check goes on with this sleep')
         return 0
     try:
         _, wake = sueno_watch.active_wake(watch_cfg(cfg))

@@ -325,6 +325,7 @@ empty values exit 2, as in `session_harvest`:
 `sueno_watch.py check --dry-run` and both `status` commands write nothing.
 
 - `recovery` (optional) turns on what the next section says.
+- `day` (optional) closes the day after its first sleep: [day-close.md](day-close.md).
 
 `harvest_recovery.py export` without `--apply`, and its `status`, write nothing either.
 
