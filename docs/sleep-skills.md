@@ -12,21 +12,17 @@ the installation are the ones of the repository of skills (its `scripts/skills_u
 1. After the checks of the sleep (STOP, its wake, the human's return) and before it collects anything, the repository is fetched
    and compared with what is installed. It has three minutes in all, and what it started ends with it. It runs once in a day
    (from 06:00 UTC to 06:00 UTC), whatever comes of it, also if the sleep is resumed.
-2. After the writing, if something waits for a decision, the question goes to the conversation that the configuration names. The
-   sleep does not wait for the answer. No differences, no question: no model runs.
-3. What is not decided waits for the next day's question. While one may still wait for its turn no other is put: where it went
-   is kept, and its journal and its core are read there. One whose sending nobody acknowledged counts as put until they say that
-   it never arrived. STOP and the human's return are looked at right before it is sent.
+2. After the writing, if something waits for a decision, the question goes to [the sleep's own
+   conversation](sueno.md#the-sleeps-own-conversation). The sleep does not wait for the answer. No differences, no question: no
+   model runs. Without that conversation nothing is asked, and it is said.
+3. What is not decided waits for the next day's question.
 
 Whatever goes wrong here is said in the report of that sleep, and the sleep goes on. "The repository could not be seen" is not
 said as "nothing to decide".
 
-The checkout has to be of that repository, or nothing is run. The fetch writes one ref of its own in the checkout (`refs/dmk/sleep-skills`); its branches and files stay as they are.
-`skills_update.py` is run as the compared commit has it: `main` of the repository of skills is reviewed code, and what decides
-and installs is then never older than what is compared.
-
-The question goes as a routine of the `harvest` module, so its answer reaches no person. No harvest question is put in the same
-conversation while this one waits there: two in the queue would share a turn, and the harvest's answer would be held.
+The checkout has to be of that repository, or nothing is run. The fetch writes one ref of its own in it (`refs/dmk/sleep-skills`);
+its branches and files stay as they are. `skills_update.py` is run from one reviewed commit (`INSTALLER` in `sleep_skills.py`),
+whatever the compared one has: a newer installer comes with a change here.
 
 ## What the being decides
 
@@ -38,17 +34,18 @@ conversation while this one waits there: two in the queue would share a turn, an
     sleep_skills.py undo        --config sueno.json --skill NAME --reason WHY             go back from the last installation
 
 - `DAY` is the one of the comparison, and the question gives the commands with it. A decision is for the two contents that that
-  comparison showed: a question answered late brings the version that it showed, and not a newer one. If what is here changed
-  since, it is refused, and the next day shows it again. What is uploaded is a copy checked against what was shown.
-- `undo` takes back the installation that the skill has now, by its receipt. If one was cut and there has been another
-  installation since, it is said and nothing is taken back until it is asked again.
+  comparison showed. If what is here changed since, or the repository has another version by now, nothing is touched and it says
+  which: the next day shows it again. What is uploaded is a copy checked against what was shown.
+- Who installs is who guarantees it: the installer decides and installs in one step, under its own lock, only over those two
+  contents, and `undo` takes back only the installation that it is told, never another that somebody made meanwhile.
+- `undo` is of the installation that the skill has now.
 - `upload` starts from the version that the being changed, so what the repository changed since then is joined and not taken
   back. If there is already an open pull request of its account for that skill, it is that one. What was never installed from the
   repository and is different there (`not_managed`) is joined by hand. The checks of the pull request may ask for more, as a
   version or the catalog: the being completes it.
 - `upload` needs GitHub access. A being without it says so in the report; who uploads for it is step 8 of the daily cycle.
-- Each one is in the record before it is done. One that was cut is looked up at the next try: is it installed, is there a pull
-  request, was it taken back. It is not repeated.
+- Each effect is one intent, in the record before it is done with all that its call needs. One that was cut is the same intent
+  and the same call again: the installer, or the pull request that is found, says that it was done.
 
 ## The report
 
@@ -61,10 +58,9 @@ says that nothing was compared, and the next sleep finds the same differences.
 
 In [`sueno.json`](sueno.md#configuration); without the block nothing of this runs:
 
-    "skills": {"repository": "/abs/checkout/of/Skills", "conversation": "<chat>:<thread>"}
+    "skills": {"repository": "/abs/checkout/of/Skills"}
 
-`conversation` is one of the new core where the being can run commands, and its entry has to be in `watch.entries`: that is
-where it is read whether the question is over. `root` and `state` are only for skills that are not in `~/.agents/skills`, or
-receipts that are not in `~/.local/state/altermundi-skill-updates`.
+It asks in `conversation`, of the same file. `root` and `state` are only for skills that are not in `~/.agents/skills`, or
+receipts that are not in `~/.local/state/altermundi-skill-updates`; `installer`, for another commit of the installer.
 
 To go back, take the block out. What was decided stays with the installer.

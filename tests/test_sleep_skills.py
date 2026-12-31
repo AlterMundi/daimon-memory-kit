@@ -5,8 +5,11 @@ DMK_SKILLS_TOOL runs all this on the real `skills_update.py`."""
 import json
 import os
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -14,11 +17,11 @@ import pytest
 
 import day_close
 import harvest_sueno
-import session_harvest as harvest
+import sleep_question
 import sleep_skills
 import sueno_watch
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    NOW, answering_turn, core_profile, core_store, harvest_original, profile, put_docs)
+    NOW, core_profile, harvest_original, profile, put_docs)
 from tests.test_sueno import HOUR, build, human_turn, next_silence
 
 REAL = os.environ.get('DMK_SKILLS_TOOL')
@@ -30,7 +33,7 @@ import argparse, hashlib, json, shutil, subprocess, sys, uuid
 from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument('action')
-for x in 'repository commit skill decision reason here there out descriptor plan plan-sha256 pulls root state'.split():
+for x in 'repository commit skill decision reason here there transaction pulls root state'.split():
     p.add_argument('--' + x)
 p.add_argument('--all', action='store_true')
 a = p.parse_args()
@@ -67,12 +70,6 @@ def put(name, files):
         (top / rel).write_text(text)
 
 
-if a.action == 'apply':
-    plan = json.loads(Path(a.plan).read_text())
-    a.root, a.state = plan['root'], plan['state']
-if a.action == 'describe':
-    Path(a.out).write_text(json.dumps(dict(commit=a.commit, name=a.skill)))
-    sys.exit(print('{}'))
 box = Path(a.state) / 'box.json'
 kept = json.loads(box.read_text()) if box.exists() else dict(installed={}, decisions={})
 if kept.get('cut') and a.action != 'recover':
@@ -85,11 +82,18 @@ def save():
 
 
 def install(name, commit):
+    box.parent.mkdir(exist_ok=True, parents=True)
     receipt, one = box.parent / f'{name}.json', uuid.uuid4().hex
     before = json.loads(receipt.read_text()) if receipt.exists() else None
     (box.parent / f'transaction-{one}.json').write_text(json.dumps(dict(previous_records={name: before})))
     receipt.write_text(json.dumps(dict(transaction=one)))
     kept['installed'].setdefault(name, []).append(commit)
+    return one
+
+
+def has(name):
+    receipt = box.parent / f'{name}.json'
+    return json.loads(receipt.read_text())['transaction'] if receipt.exists() else None
 
 
 def take_back(name):
@@ -145,18 +149,27 @@ elif a.action == 'decide':
     kept['decisions'][a.skill] = [a.decision, a.here, a.there]
     save()
     print('{}')
-elif a.action == 'prepare':
-    d = json.loads(Path(a.descriptor).read_text())
-    Path(a.out).write_text(json.dumps(dict(d, root=a.root, state=a.state)))
-    print(json.dumps(dict(plan_sha256='x', conflicts=[])))
-elif a.action == 'apply':
-    put(plan['name'], there(plan['name'], plan['commit']))
-    save()
-    install(plan['name'], plan['commit'])
-    save()
-    print('{}')
+elif a.action == 'status':
+    print(json.dumps(dict(packages=[dict(package=a.skill, transaction=has(a.skill))])))
+elif a.action == 'bring':
+    x, y = here(a.skill), there(a.skill, a.commit)
+    if digest(y) != a.there:
+        fail('repository_changed_since_compared')
+    if digest(x) != digest(y):
+        if digest(x) != a.here:
+            fail('content_changed_since_compared')
+        kept['decisions'][a.skill] = ['bring', a.here, a.there]
+        put(a.skill, y)
+        install(a.skill, a.commit)
+        save()
+    print(json.dumps(dict(transaction=has(a.skill))))
 elif a.action == 'undo':
     commits = kept['installed'].get(a.skill)
+    if has(a.skill) != a.transaction:
+        if a.transaction not in kept.get('undone', []):
+            fail('another_installation')
+        sys.exit(print('{}'))
+    kept.setdefault('undone', []).append(a.transaction)
     if not commits:
         fail('nothing_to_undo')
     now = here(a.skill)
@@ -222,21 +235,41 @@ class Skills:
         gh.write_text(GH.format(python=sys.executable, origin=self.origin))
         gh.chmod(0o755)
         self.gh()
-        self.block = dict(repository=str(self.checkout), conversation=HOME, root=str(self.root), state=str(self.tmp / 'state'))
-        self.configure(self.block)
+        self.block = dict(repository=str(self.checkout), root=str(self.root), state=str(self.tmp / 'state'),
+                          installer=sh('git', '-C', str(self.origin), 'rev-parse', 'HEAD'))
+        states = s.tmp / 'state'
+        shutil.copytree(states / 'daimon-corecodex', states / 'daimon-sleep')
+        self.entry = states / 'daimon-sleep/entry.json'
+        entry = json.loads(self.entry.read_text())
+        self.entry.write_text(json.dumps(dict(entry, dir=str(states / 'daimon-sleep/core'),
+                                              conversation=dict(entry['conversation'], id=HOME))))
+        self.core_file = states / 'daimon-sleep/core/core.sqlite'
+        with sqlite3.connect(self.core_file) as con:
+            con.execute('DELETE FROM docs')
+        self.configure(self.block, HOME, [str(self.entry)])
         self.cfg = sueno_watch.load(s.cfg)
         self.cfg['_config_path'] = s.cfg
-        with_all = sleep_skills.look(self.block, time.monotonic() + 60)
-        folder = self.tmp / 'first'
-        folder.mkdir()
-        for name in ('alpha', 'beta', 'gamma'):  # installed as the repository has them
-            tool = sleep_skills.Tool(self.block, with_all['commit'], time.monotonic() + 60, folder)
-            tool.bring(name)
+        for item in sleep_skills.look(self.block, time.monotonic() + 60)['absent']:  # installed as the repository has them
+            self.installs(item['package'])
 
-    def configure(self, block):
+    def configure(self, block, conversation=None, entries=()):
         config = json.loads(Path(self.s.cfg).read_text())
         config['skills'] = block
+        config['conversation'] = conversation or config.get('conversation')
+        config['watch']['entries'] += entries
         Path(self.s.cfg).write_text(json.dumps(config))
+
+    def installs(self, name):
+        """Somebody else brings what the repository has now, with the same installer."""
+        found = sleep_skills.look(self.block, time.monotonic() + 60)
+        [item] = [i for key in sleep_skills.LISTS for i in found[key] if i['package'] == name]
+        with tempfile.TemporaryDirectory(dir=self.tmp) as folder:
+            sleep_skills.Tool(self.block, found['commit'], time.monotonic() + 60, folder).of(
+                'bring', '--skill', name, '--reason', 'another one', '--here', item['here'], '--there', item['there'])
+
+    def core(self, dedup, phase):
+        put_docs(self.core_file, ('original', dict(harvest_original('x', oid=f'o-{dedup}')[1], dedup=dedup, conversation=HOME,
+                                                   phase=dict(phase=phase))))
 
     def gh(self, pulls=(), **control):
         (self.bin / 'gh.json').write_text(json.dumps(dict(control, pulls=list(pulls))))
@@ -359,7 +392,8 @@ def test_a_sleep_resumed_does_nothing_twice(skills):
     assert len(skills.asked()) == 1 and len(skills.s.calls('admit')) == 3  # the harvest's own twice, as ever
     more = [json.loads(c)[1] for c in (skills.bin / 'gh-calls.jsonl').read_text().splitlines()[calls:]]
     assert more == ['list', 'create'] and len(skills.pulls()) == 1  # of the upload, and none of a comparison
-    assert skills.act('bring', 'alpha')['outcome'] == 'already_the_same'
+    installed = skills.day()['acts'][0]['transaction']
+    assert skills.act('bring', 'alpha')['transaction'] == installed
     assert skills.act('upload', 'delta')['outcome'] == 'already_in_a_pull' and len(skills.pulls()) == 1
 
 
@@ -367,7 +401,8 @@ def test_a_sleep_resumed_does_nothing_twice(skills):
     ('fails', 'skills: the repository could not be seen, so nothing was compared'),
     ('stuck', 'skills: the comparison failed (out_of_time); nothing was compared'),
     ('breaks', 'skills: the comparison failed (TypeError); nothing was compared'),
-    ('wrong_block', 'skills: they could not be compared (PathRejected)')])
+    ('wrong_block', 'skills: they could not be compared (PathRejected)'),
+    ('no_block', 'skills: they could not be compared (ValueError)')])
 def test_a_comparison_that_fails_or_gets_stuck_and_the_sleep_does_the_same(skills, monkeypatch, goes_wrong, says):
     differs(skills)
     if goes_wrong == 'fails':
@@ -378,7 +413,7 @@ def test_a_comparison_that_fails_or_gets_stuck_and_the_sleep_does_the_same(skill
     elif goes_wrong == 'breaks':
         monkeypatch.setattr(sleep_skills, 'Tool', None)
     else:
-        skills.configure(dict(skills.block, repository='~/Skills'))
+        skills.configure(dict(skills.block, repository='~/Skills') if goes_wrong == 'wrong_block' else ['x'])
     began = time.monotonic()
     said = skills.sleep()
     assert said[0] == says and skills.asked() == [] and time.monotonic() - began < 30
@@ -422,29 +457,58 @@ def test_an_upload_joins_what_the_repository_changed_and_does_not_take_it_back(s
     assert sh('git', '-C', str(skills.checkout), 'status', '--porcelain') == ''  # the checkout is as it was
 
 
-def test_an_installation_that_was_cut_is_looked_up_and_ends(skills, monkeypatch):
-    differs(skills)
-    skills.sleep()
-    real = sleep_skills.Tool.bring
+def cut(skills, monkeypatch, action, when='after', name='alpha'):
+    """The process dies right before or after the installer did it."""
+    real = sleep_skills.Tool.__call__
 
-    def brings_and_dies(tool, name):
-        real(tool, name)
-        raise KeyboardInterrupt
-    monkeypatch.setattr(sleep_skills.Tool, 'bring', brings_and_dies)
+    def dies(tool, this, *args, **how):
+        if this == action and when == 'before':
+            raise KeyboardInterrupt
+        result = real(tool, this, *args, **how)
+        if this == action:
+            raise KeyboardInterrupt
+        return result
+    monkeypatch.setattr(sleep_skills.Tool, '__call__', dies)
     with pytest.raises(KeyboardInterrupt):
-        skills.act('bring', 'alpha')
-    assert 'it is not known how it ended' in skills.report()
-    assert skills.act('bring', 'alpha')['outcome'] == 'already_the_same'
-    assert [act['state'] for act in skills.day()['acts']] == ['looked_up', 'done'] and skills.text('alpha') == 'two'
+        skills.act(action, name)
+    monkeypatch.setattr(sleep_skills.Tool, '__call__', real)
 
 
-def test_going_back_is_done_once(skills, monkeypatch):
+def test_what_was_cut_is_the_same_intent_again(skills, monkeypatch):
     differs(skills)
     skills.sleep()
-    skills.act('bring', 'alpha')
-    cut_undo(skills, monkeypatch)
-    assert skills.act('undo', 'alpha', 'it did not serve')['outcome'] == 'undone' and skills.text('alpha') == 'one'
-    assert 'alpha: went back from it. it did not serve' in skills.report()
+    cut(skills, monkeypatch, 'bring')
+    assert 'alpha: bring: it is not known how it ended' in skills.report()
+    cut(skills, monkeypatch, 'bring')  # as many times as it is cut
+    assert skills.act('bring', 'alpha')['outcome'] == 'brought' and skills.text('alpha') == 'two'
+    for _ in range(3):
+        cut(skills, monkeypatch, 'undo')
+    skills.publish('alpha', 'one')  # what the repository has meanwhile says nothing of which installation is here
+    assert skills.act('undo', 'alpha')['outcome'] == 'undone' and skills.text('alpha') == 'one'
+    assert [(one['action'], one['state']) for one in skills.day()['acts']] == [('bring', 'done'), ('undo', 'done')]
+    assert 'alpha: went back from it. because' in skills.report()
+
+
+@pytest.mark.parametrize('action, refused', [('bring', 'content_changed_since_compared'), ('undo', 'another_installation')])
+def test_an_installation_of_somebody_else_is_not_touched(skills, monkeypatch, action, refused):
+    """The one that somebody makes with the same installer in the last moment, after all that is read here."""
+    differs(skills)
+    skills.sleep()
+    if action == 'undo':
+        skills.act('bring', 'alpha')
+    real = sleep_skills.Tool.__call__
+
+    def another_first(tool, this, *args, **how):
+        if this == action:
+            monkeypatch.setattr(sleep_skills.Tool, '__call__', real)
+            skills.publish('alpha', 'three')
+            skills.installs('alpha')
+        return real(tool, this, *args, **how)
+    monkeypatch.setattr(sleep_skills.Tool, '__call__', another_first)
+    with pytest.raises(sleep_skills.Refused, match=refused):
+        skills.act(action, 'alpha')
+    assert skills.text('alpha') == 'three'
+    assert f'alpha: {action}: not done ({refused})' in skills.report()
 
 
 def test_what_changed_since_it_was_shown_is_not_decided(skills):
@@ -459,95 +523,99 @@ def test_what_changed_since_it_was_shown_is_not_decided(skills):
         skills.act('upload', 'alpha')
 
 
-def test_a_question_that_nobody_can_say_is_over_is_not_put_again(skills, monkeypatch):
+def later(days):
+    return day_close.day_of(NOW + days * 24 * HOUR)
+
+
+def test_one_question_at_a_time(skills, monkeypatch):
     differs(skills)
     skills.sleep()
-    later = day_close.day_of(NOW + 24 * HOUR)
-    # No entry names its conversation, so nobody can say whether its core still has the one of the day before.
+    one = f'skills:{DAY}'
+    # In the journal, then in its core, and then nobody can say.
+    assert 'the one before it still waits for its turn' in skills.next_sleep(monkeypatch)[-1]
     (skills.s.tmp / 'flagcli/flag-journal.json').write_text('[]')
-    assert skills.next_sleep(monkeypatch)[-1].startswith('skills: the question was not put (nobody could tell')
-    assert skills.asked() == [] and 'the question was not put' in skills.report(later)
+    skills.core(one, 'waiting')
+    assert 'the one before it still waits for its turn' in skills.next_sleep(monkeypatch, 2)[-1]
+    kept = skills.entry.read_text()
+    skills.entry.write_text('{}')
+    monkeypatch.setattr(sueno_watch, 'human_since', lambda cfg, after: None)
+    monkeypatch.setattr(sueno_watch, 'read_sources', lambda cfg, since, real=sueno_watch.read_sources: real(
+        dict(cfg, watch=dict(cfg['watch'], entries=cfg['watch']['entries'][:-1])), since))
+    assert 'nobody could tell whether the one before it is over' in skills.next_sleep(monkeypatch, 3)[-1]
+    assert skills.asked() == [] and 'the question was not put' in skills.report(later(3))
+    skills.entry.write_text(kept)
+    skills.core(one, 'answered')
+    skills.next_sleep(monkeypatch, 4)
+    assert [e['dedup'] for e in skills.asked()] == [f'skills:{later(4)}']
 
 
-THERE = '100:2'  # a conversation that the harvest asks as well
-
-
-@pytest.fixture
-def shared(skills):
-    skills.configure(dict(skills.block, conversation=THERE))
-    differs(skills)
-    skills.there = lambda: [e['dedup'] for e in skills.s.journal() if e['conversation'] == THERE]
-    skills.core = lambda dedup, phase: put_docs(core_store(skills.s.profile), ('original', dict(
-        harvest_original('x', oid=f'o-{dedup}')[1], dedup=dedup, phase=dict(phase=phase))))
-    return skills
-
-
-def test_its_conversation_may_be_one_that_the_harvest_asks(shared, monkeypatch):
-    """Two questions in the queue would share a turn, and the harvest's answer would be held."""
-    shared.sleep()
-    assert shared.there() == [f'skills:{DAY}']
-    shared.core(f'skills:{DAY}', 'waiting')
-    shared.next_sleep(monkeypatch)
-    assert shared.there() == [f'skills:{DAY}']
-    assert 'the one before it still waits' in shared.report(day_close.day_of(NOW + 24 * HOUR))
-    shared.core(f'skills:{DAY}', 'answered')
-    shared.next_sleep(monkeypatch, 2)
-    assert shared.there() == [f'skills:{DAY}', f'skills:{day_close.day_of(NOW + 48 * HOUR)}']
-
-
-def test_a_harvest_question_that_the_sleep_expires_and_its_core_still_has_leaves_no_place(shared, monkeypatch):
-    config = json.loads(Path(shared.s.cfg).read_text())
-    shared.configure(None)
-    shared.sleep()
-    days = 0
-    while not shared.there():  # until one of the sleeps asks there
-        days += 1
-        assert days < 5
-        shared.next_sleep(monkeypatch, days)
-    [asked] = shared.there()
-    shared.core(asked, 'waiting')
-    Path(shared.s.cfg).write_text(json.dumps(config))
-    for more in range(1, 5):
-        shared.next_sleep(monkeypatch, days + more)
-        assert shared.there() == [asked]
-    assert harvest.expired_requests(shared.s.profile)
-
-
-def test_an_admission_whose_acknowledgement_was_lost_is_not_followed_by_another(shared, monkeypatch):
+def test_an_admission_that_nobody_acknowledged_is_not_sent_again(skills, monkeypatch):
     real = harvest_sueno.flag
 
     def loses_it(cfg, *args, **how):
         result = real(cfg, *args, **how)
-        return (1, None, '') if args[0] == 'admit' and 'skills:' in args[5] else result
+        return (1, None, '') if args[0] == 'journal' or args[0] == 'admit' and 'skills:' in args[5] else result
+    differs(skills)
     monkeypatch.setattr(harvest_sueno, 'flag', loses_it)
-    assert shared.sleep()[-1] == 'skills: it is not known whether the question was put; the next sleep looks'
+    assert 'it is not known whether the question was put' in skills.sleep()[-1]
+
+    def again(hours):  # another silence of the same day
+        monkeypatch.setenv('SUENO_NOW', (NOW + hours * HOUR).isoformat())
+        human_turn(skills.s.gateway, NOW + (hours - 3) * HOUR)
+        skills.s.wake()
+        assert skills.s.wake() == 'woke (silence)'
+        return skills.sleep()[-1]
+    assert 'it is not known whether the question was put' in again(4)
+    sent = [call for call in skills.s.calls('admit') if 'skills:' in call[5]]
+    assert len(sent) == 1
     monkeypatch.setattr(harvest_sueno, 'flag', real)
-    # Its conversation may be another one by then: the question is looked for where it went.
-    shared.configure(dict(shared.block, conversation=HOME))
-    shared.next_sleep(monkeypatch)
-    assert shared.there() == [f'skills:{DAY}'] == [e['dedup'] for e in shared.asked()]
-    # One that never arrived, by its journal and its core, does not hold the next.
-    (shared.s.tmp / 'flagcli/flag-journal.json').write_text('[]')
-    shared.next_sleep(monkeypatch, 2)
-    assert [e['conversation'] for e in shared.asked()] == [HOME]
+    again(8)
+    assert skills.day()['question']['state'] == 'put' and len([c for c in skills.s.calls('admit') if 'skills:' in c[5]]) == 1
+    # And one that its journal and its core say that never arrived does not hold the next.
+    (skills.s.tmp / 'flagcli/flag-journal.json').write_text('[]')
+    skills.next_sleep(monkeypatch)
+    assert [e['dedup'] for e in skills.asked()] == [f'skills:{later(1)}']
+
+
+@pytest.mark.parametrize('conversation, why', [
+    (None, 'the sleep has no conversation of its own'), (['x'], 'is not the key of one'),
+    ('100:2', 'the harvest asks in its conversation'), ('100:7', 'no entry of the watcher says where')])
+def test_without_a_conversation_only_of_the_sleep_nothing_is_asked(skills, conversation, why):
+    differs(skills)
+    config = json.loads(Path(skills.s.cfg).read_text())
+    Path(skills.s.cfg).write_text(json.dumps(dict(config, conversation=conversation)))
+    said = skills.sleep()
+    assert said[0].startswith('skills: 3 to decide') and why in said[1] and skills.asked() == []
+    assert why in skills.report() and skills.s.current_wake()['state'] == 'done' and len(skills.s.pending()) == 1
+
+
+def test_the_harvest_does_not_ask_where_the_sleep_asks_itself(skills):
+    question = dict(dedup='x', to='100:2', state='put')
+    sueno_watch.write_json(sleep_question.file(skills.cfg), question)
+    assert sleep_question.not_for_the_harvest(skills.cfg) == {HOME, '100:2'}
+    skills.configure(None)  # also with the block of the skills taken out
+    skills.sleep()
+    assert '100:2' not in {e['conversation'] for e in skills.s.journal()}
+    sueno_watch.write_json(sleep_question.file(skills.cfg), dict(question, state='over'))
+    assert sleep_question.not_for_the_harvest(skills.cfg) == {HOME}
 
 
 @pytest.mark.parametrize('comes', ['STOP', 'the person'])
 def test_stop_or_the_person_right_before_the_sending_leave_nothing_sent(skills, monkeypatch, comes):
     differs(skills)
-    real = sleep_skills.note_question
+    real = sleep_question.write_json
 
-    def then(cfg, day, state, *args, **how):
-        real(cfg, day, state, *args, **how)
-        if state == 'sending' and comes == 'STOP':
+    def then(path, value):
+        real(path, value)
+        if value.get('state') == 'sending' and comes == 'STOP':
             skills.s.outbox.mkdir(exist_ok=True)
             skills.s.stop.write_text('{}')
-        elif state == 'sending':
+        elif value.get('state') == 'sending':
             human_turn(skills.s.gateway, NOW - HOUR / 60)
-    monkeypatch.setattr(sleep_skills, 'note_question', then)
+    monkeypatch.setattr(sleep_question, 'write_json', then)
     skills.sleep()
     assert skills.asked() == [] and skills.s.journal() == [] and skills.day()['question']['state'] == 'not_put'
-    monkeypatch.setattr(sleep_skills, 'note_question', real)
+    monkeypatch.setattr(sleep_question, 'write_json', real)
     if comes == 'STOP':
         skills.s.stop.unlink()
         skills.sleep()
@@ -566,9 +634,9 @@ def test_a_decision_is_for_what_its_question_showed(skills, monkeypatch):
     [asked] = skills.asked()
     skills.publish('alpha', 'three')
     skills.next_sleep(monkeypatch)
-    assert skills.types(skills.commands(asked)['bring'], 'alpha').returncode == 0 and skills.text('alpha') == 'two'
-    assert 'alpha' in sleep_skills.waiting(skills.day(day_close.day_of(NOW + 24 * HOUR))['compared'],
-                                           sleep_skills.every_act(skills.cfg))  # the third one is still to decide
+    done = skills.types(skills.commands(asked)['bring'], 'alpha')
+    assert done.returncode == 1 and 'repository_changed_since_compared' in done.stderr and skills.text('alpha') == 'one'
+    assert skills.act('bring', 'alpha', day=later(1))['outcome'] == 'brought' and skills.text('alpha') == 'three'
 
 
 def test_what_was_decided_and_not_done_is_done_only_for_what_was_shown(skills, monkeypatch):
@@ -579,10 +647,10 @@ def test_what_was_decided_and_not_done_is_done_only_for_what_was_shown(skills, m
         skills.act('upload', 'delta')
     skills.gh()
     skills.next_sleep(monkeypatch)
-    later = day_close.day_of(NOW + 24 * HOUR)
-    assert [one['package'] for one in skills.day(later)['compared']['to_do']] == ['delta']
+    next_day = later(1)
+    assert [one['package'] for one in skills.day(next_day)['compared']['to_do']] == ['delta']
     skills.edit('delta', 'edited later')
-    for day in (DAY, later):
+    for day in (DAY, next_day):
         with pytest.raises(sleep_skills.Refused, match='content_changed_since_compared'):
             skills.act('upload', 'delta', day=day)
     assert skills.pulls() == [] and 'skill/' not in sh('git', '-C', str(skills.origin), 'branch')
@@ -595,48 +663,10 @@ def test_what_was_decided_and_not_done_is_done_only_for_what_was_shown(skills, m
         return real(source, *args, **how)
     monkeypatch.setattr(sleep_skills.shutil, 'copytree', edited_first)
     with pytest.raises(sleep_skills.Refused, match='content_changed_since_compared'):
-        skills.act('upload', 'delta', day=later)
+        skills.act('upload', 'delta', day=next_day)
     monkeypatch.setattr(sleep_skills.shutil, 'copytree', real)
     skills.edit('delta', 'made here')
-    assert skills.act('upload', 'delta', day=later)['outcome'] == 'uploaded'
-
-
-def test_a_going_back_that_was_cut_takes_back_one_installation(skills, monkeypatch):
-    """What the repository has meanwhile says nothing of which installation is here."""
-    first = skills.text('alpha')
-    differs(skills)
-    skills.sleep()
-    skills.act('bring', 'alpha')
-    cut_undo(skills, monkeypatch)
-    skills.publish('alpha', first)  # the repository goes back too: the two are the same again
-    skills.next_sleep(monkeypatch)
-    assert skills.act('undo', 'alpha')['outcome'] == 'undone' and skills.text('alpha') == first
-    # And with another installation since then, that one is not taken for it.
-    cut_undo(skills, monkeypatch, 'before')
-    skills.publish('alpha', 'four')
-    skills.next_sleep(monkeypatch, 2)
-    later = day_close.day_of(NOW + 48 * HOUR)
-    skills.act('bring', 'alpha', day=later)
-    with pytest.raises(sleep_skills.Refused, match='installed_again_since_the_last_try'):
-        skills.act('undo', 'alpha')
-    assert skills.text('alpha') == 'four'
-    assert skills.act('undo', 'alpha')['outcome'] == 'undone' and skills.text('alpha') == first
-
-
-def cut_undo(skills, monkeypatch, when='after'):
-    real = sleep_skills.Tool.__call__
-
-    def cut(tool, action, *args, **how):
-        if action == 'undo' and when == 'before':
-            raise KeyboardInterrupt
-        result = real(tool, action, *args, **how)
-        if action == 'undo':
-            raise KeyboardInterrupt
-        return result
-    monkeypatch.setattr(sleep_skills.Tool, '__call__', cut)
-    with pytest.raises(KeyboardInterrupt):
-        skills.act('undo', 'alpha', 'it did not serve')
-    monkeypatch.setattr(sleep_skills.Tool, '__call__', real)
+    assert skills.act('upload', 'delta', day=next_day)['outcome'] == 'uploaded'
 
 
 def test_a_checkout_of_another_repository_runs_nothing_of_it(skills):
@@ -679,7 +709,6 @@ def test_pull_requests_that_go_up_two_nights_in_a_row_are_told(skills):
 
 def test_the_record_does_not_grow_and_forgets_nothing_uncertain(skills):
     sleep_skills.keep(skills.cfg, '2020-01-01', lambda part: part.update(acts=[dict(state='begun')]))
-    sleep_skills.note_question(skills.cfg, '2020-01-02', 'sending', to=HOME)
     for n in range(1, 25):
         sleep_skills.keep(skills.cfg, f'2021-01-{n:02}', lambda part: None)
-    assert len(sleep_skills.days(skills.cfg)) == sleep_skills.DAYS + 2 and '2020-01-01' in sleep_skills.days(skills.cfg)
+    assert len(sleep_skills.days(skills.cfg)) == sleep_skills.DAYS + 1 and '2020-01-01' in sleep_skills.days(skills.cfg)

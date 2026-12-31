@@ -326,10 +326,23 @@ empty values exit 2, as in `session_harvest`:
 
 - `recovery` (optional) turns on what the next section says.
 - `day` (optional) closes the day after its first sleep: [day-close.md](day-close.md).
+- `conversation` (optional) is the sleep's own: [below](#the-sleeps-own-conversation).
 - `skills` (optional) compares the being's skills with their repository in the first sleep of the day:
   [sleep-skills.md](sleep-skills.md).
 
 `harvest_recovery.py export` without `--apply`, and its `status`, write nothing either.
+
+## The sleep's own conversation
+
+What the daily cycle has to ask the being about itself, as what to do with its [skills](sleep-skills.md), goes to one
+conversation that is only for that: `"conversation": "<chat>:<thread>"` in `sueno.json`. It is one of the new core where the
+being can run commands, its entry is in `watch.entries`, and no profile of the harvest names it. If one of these is missing
+nothing is asked, it goes nowhere else, and the report says so.
+
+One function puts the questions there (`sleep_question.py`), one at a time: two in the queue would share a turn. While one may
+still wait for its turn no other is sent, nor the same again. One that nobody acknowledged counts as sent until its journal and
+its core, read where it went, say that it never arrived. STOP and the human's return are looked at right before it is sent. It
+goes as a routine of the `harvest` module, so its answer reaches no person.
 
 ## Recovery: what was lived before
 
