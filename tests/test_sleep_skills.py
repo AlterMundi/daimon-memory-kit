@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,7 @@ import argparse, hashlib, json, shutil, subprocess, sys, uuid
 from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument('action')
-for x in 'repository commit skill decision reason here there transaction pulls root state'.split():
+for x in 'repository commit skill decision reason here there transaction operation pulls root state'.split():
     p.add_argument('--' + x)
 p.add_argument('--all', action='store_true')
 a = p.parse_args()
@@ -152,6 +153,9 @@ elif a.action == 'decide':
 elif a.action == 'status':
     print(json.dumps(dict(packages=[dict(package=a.skill, transaction=has(a.skill))])))
 elif a.action == 'bring':
+    did = kept.setdefault('operations', {})
+    if a.operation in did:
+        sys.exit(print(json.dumps(dict(transaction=did[a.operation], undone_by=did[a.operation] in kept.get('undone', [])))))
     x, y = here(a.skill), there(a.skill, a.commit)
     if digest(y) != a.there:
         fail('repository_changed_since_compared')
@@ -160,9 +164,9 @@ elif a.action == 'bring':
             fail('content_changed_since_compared')
         kept['decisions'][a.skill] = ['bring', a.here, a.there]
         put(a.skill, y)
-        install(a.skill, a.commit)
+        did[a.operation] = install(a.skill, a.commit)
         save()
-    print(json.dumps(dict(transaction=has(a.skill))))
+    print(json.dumps(dict(transaction=did.get(a.operation))))
 elif a.action == 'undo':
     commits = kept['installed'].get(a.skill)
     if has(a.skill) != a.transaction:
@@ -265,7 +269,7 @@ class Skills:
         [item] = [i for key in sleep_skills.LISTS for i in found[key] if i['package'] == name]
         with tempfile.TemporaryDirectory(dir=self.tmp) as folder:
             sleep_skills.Tool(self.block, found['commit'], time.monotonic() + 60, folder).of(
-                'bring', '--skill', name, '--reason', 'another one', '--here', item['here'], '--there', item['there'])
+                'bring', '--skill', name, '--reason', 'another one', '--operation', uuid.uuid4().hex, '--here', item['here'], '--there', item['there'])
 
     def core(self, dedup, phase):
         put_docs(self.core_file, ('original', dict(harvest_original('x', oid=f'o-{dedup}')[1], dedup=dedup, conversation=HOME,
@@ -392,8 +396,7 @@ def test_a_sleep_resumed_does_nothing_twice(skills):
     assert len(skills.asked()) == 1 and len(skills.s.calls('admit')) == 3  # the harvest's own twice, as ever
     more = [json.loads(c)[1] for c in (skills.bin / 'gh-calls.jsonl').read_text().splitlines()[calls:]]
     assert more == ['list', 'create'] and len(skills.pulls()) == 1  # of the upload, and none of a comparison
-    installed = skills.day()['acts'][0]['transaction']
-    assert skills.act('bring', 'alpha')['transaction'] == installed
+    assert skills.act('bring', 'alpha')['outcome'] == 'already_the_same'
     assert skills.act('upload', 'delta')['outcome'] == 'already_in_a_pull' and len(skills.pulls()) == 1
 
 
@@ -487,6 +490,15 @@ def test_what_was_cut_is_the_same_intent_again(skills, monkeypatch):
     assert skills.act('undo', 'alpha')['outcome'] == 'undone' and skills.text('alpha') == 'one'
     assert [(one['action'], one['state']) for one in skills.day()['acts']] == [('bring', 'done'), ('undo', 'done')]
     assert 'alpha: went back from it. because' in skills.report()
+
+
+def test_a_bringing_that_was_cut_and_somebody_undid_is_not_done_again(skills, monkeypatch):
+    differs(skills)
+    skills.sleep()
+    cut(skills, monkeypatch, 'bring')
+    skills.act('undo', 'alpha')  # by the being itself or by anybody
+    assert skills.act('bring', 'alpha')['outcome'] == 'brought_and_undone' and skills.text('alpha') == 'one'
+    assert 'alpha: went back from it' in skills.report()
 
 
 @pytest.mark.parametrize('action, refused', [('bring', 'content_changed_since_compared'), ('undo', 'another_installation')])

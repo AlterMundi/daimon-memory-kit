@@ -398,7 +398,9 @@ def done(block, tool, intent):
         return dict(outcome='undone')
     over = (*what, '--commit', tool.commit, '--here', intent['here'], '--there', intent['there'])
     if action == 'bring':
-        return dict(outcome='brought', transaction=installer('bring', *over)['transaction'])
+        said = installer('bring', *over, '--operation', intent['id'])
+        return dict(transaction=said['transaction'], outcome='already_the_same' if said['transaction'] is None else
+                    'brought_and_undone' if said.get('undone_by') else 'brought')
     installer('decide', '--decision', action, *over)
     return upload(block, tool, intent) if action == 'upload' else dict(outcome='kept')
 
@@ -457,7 +459,8 @@ def upload(block, tool, intent):
 
 # --- its own part of the report
 
-DONE = dict(brought='brought', uploaded='uploaded', undone='went back from it', kept='left as it is')
+DONE = dict(brought='brought', brought_and_undone='brought, and undone since', uploaded='uploaded',
+            undone='went back from it', kept='left as it is')
 
 
 def said_compared(part):
