@@ -189,6 +189,10 @@ def own_body(lane):
         return None
 
 
+def lanes(we):
+    return [lane for body in we['bodies'].values() for lane in body.get('events', [])]
+
+
 def client_of(lane):
     return lane['command'][lane['command'].index('--client-config') + 1]
 
@@ -359,6 +363,11 @@ def exchange(we, names):
         for rest in Path(we['state_dir']).glob('packet-*.tmp'):  # of a run that was killed: it is asked for again
             rest.unlink()
         state = load_state(we)
+        seen = dict(state['clients'])
+        for lane in lanes(we):
+            known_body(state, lane)
+        if state['clients'] != seen:  # kept also when nothing is asked: its client may not be there the next time
+            write_json(state_file(we), state)
         for name in names:
             body, whole, brought = we['bodies'][name], True, []
             if left(state, body):
@@ -447,7 +456,7 @@ def tell_bodies(we, state):
     """Which bodies here were retired, and which changes of the being's list were not applied: at once, and once for each
     body here however many others it pulls from."""
     here = {}
-    for lane in (lane for body in we['bodies'].values() for lane in body.get('events', [])):
+    for lane in lanes(we):
         mine = known_body(state, lane)
         refused = state['refused'].get(lane_key(mine, lane))
         if mine in state['retired']:

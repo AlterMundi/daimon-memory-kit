@@ -507,6 +507,22 @@ def test_what_is_known_of_a_body_stays_while_its_client_cannot_be_read(two, peer
     assert two.here.rows() == ['by the river']
 
 
+def test_a_retired_body_stays_so_when_its_client_moves_and_then_goes_away(two, peer, worker, capsys):
+    two.cata.add('A walk', 'by the river')
+    use = lambda lane: two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[lane])), alerts_worker_profile=worker)
+    use(peer.lane)
+    peer.pages('embodiment_retired')
+    in_process(two, capsys)
+    [before] = told(two)
+    use(peer.another('embodiment:here'))
+    in_process(two, capsys)
+    record = json.loads((two.here.root / 'we/we.json').read_text())
+    assert len(record['clients']) == 2 and 'cata' not in record['bodies']  # known, and it does not count as an exchange
+    (two.tmp / 'peer/other.json').unlink()
+    in_process(two, capsys)
+    assert told(two) == [before] and before[2] == 'open' and two.here.rows() == [] and len(peer.calls()) == 1
+
+
 def test_what_the_list_of_bodies_did_is_told_before_the_next_try(two, peer, worker, monkeypatch, capsys):
     two.here.configure(dict(cata=dict(events=[peer.lane]), gone=dict(memory=['/nowhere/ssh'])), alerts_worker_profile=worker)
     seen = []
