@@ -112,6 +112,7 @@ def test_a_sleep_after_the_close_is_told_the_next_day(being):
     being.at(25).closes(day_close.day_of(being.now))
     [text] = being.check()
     assert 'the second' in text and 'the first' not in text
+    assert f'One ended at 12:00 ({DAY}).' in text  # of the day before, so with its date
 
 
 def test_a_day_that_failed_first_and_closed_later_has_one_with_both(being):
@@ -421,6 +422,37 @@ def test_it_wakes_only_when_there_is_something_to_judge_and_the_orders_come_with
     box.next_sleep(monkeypatch, days=2)
     being.closes(day_close.day_of(being.now))
     assert 'why-' not in being.check()[0]  # said once
+
+
+@pytest.mark.parametrize('fraction', [0, 1, 500_000, 999_999])
+@pytest.mark.parametrize('seconds', [-1, 0, 1])
+def test_a_decision_at_the_edge_of_what_is_kept_as_told_is_told_once(being, monkeypatch, fraction, seconds):
+    box = Skills(being.s, monkeypatch)
+    being.configure(json.loads(Path(being.s.cfg).read_text()))
+    box.cfg = being.cfg
+    (being.watch / 'daily-report.json').unlink()
+    being.at(1).closes()
+    assert len(being.check()) == 1
+    decided = being.now + HOUR
+    monkeypatch.setenv('SUENO_NOW', decided.isoformat())
+    box.publish('alpha', 'two')
+    sleep_skills.subprocess.run(['git', '-C', str(box.checkout), 'fetch', '-q', 'origin', 'main'], check=True)
+    commit = sleep_skills.subprocess.run(['git', '-C', str(box.checkout), 'rev-parse', 'FETCH_HEAD'], check=True,
+                                         capture_output=True, text=True).stdout.strip()
+    until = sleep_skills.time.monotonic() + 60
+    seen = sleep_skills.installer(box.cfg, box.block, until, 'compare', '--repository', str(box.checkout), '--commit', commit,
+                                  codes=(0, 3, 4))[1]
+    [item] = seen['newer']
+    sleep_skills.installer(box.cfg, box.block, until, 'bring', '--repository', str(box.checkout), '--commit', commit, '--skill',
+                           'alpha', '--reason', 'why-alpha', '--here', item['here'], '--there', item['there'])
+    counts = []
+    for days in (1, 2, 3):  # a day after the decision, to the fraction: the edge of the margin
+        being.now = decided + days * 24 * HOUR + dt.timedelta(seconds=seconds, microseconds=fraction)
+        being.env.setenv('SUENO_NOW', being.now.isoformat())
+        being.closes(day_close.day_of(being.now))
+        [text] = being.check()
+        counts.append(text.count('why-alpha'))
+    assert counts == [1, 0, 0]
 
 
 @pytest.mark.parametrize('broken', ['log', 'undecided'])

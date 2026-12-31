@@ -373,6 +373,33 @@ def test_what_the_first_sleep_did_not_close_is_left_to_the_latest_hour(being):
         sleep=('not_closed', 'whole'), latest=('not_closed', 'whole'), by_hand=('closed', 'whole'))
 
 
+def test_a_close_that_was_cut_after_its_file_is_kept_before_the_next_day_writes_it_over(being, monkeypatch):
+    being.watch(MIN)
+    assert being.check() == [day_close.UNIT]
+    with monkeypatch.context() as cut:
+        real = sueno_watch.write_json
+        cut.setattr(day_close, 'write_json', lambda path, value: (
+            real(path, value), (_ for _ in ()).throw(KeyboardInterrupt) if path == being.file else None))
+        with pytest.raises(KeyboardInterrupt):
+            being.close()
+    first = being.said()
+    assert 'closed_at' not in day_close.asked(being.cfg, first['day'])['sleep']
+    monkeypatch.setattr(day_close, 'DAY_STARTS', day_close.DAY_STARTS - dt.timedelta(days=1))  # the next day
+    time.sleep(1.1)  # the interval of the copies
+    assert being.close() == 0 and being.said()['day'] != first['day']
+    kept = day_close.outcomes(being.cfg, first['day'])['sleep']
+    assert (kept['how'], kept['closed_at'], kept['backup']['bytes']) == (
+        'closed', first['closed_at'], first['backup']['bytes'])
+
+
+def test_a_close_by_hand_does_not_say_how_an_older_asking_went(being, monkeypatch):
+    today = day_close.day_of(being.now)
+    day_close.note(being.cfg, today, 'latest', asked_at=(being.now - 60 * MIN).isoformat(), result='unknown')
+    assert being.close() == 0
+    assert {when: one['how'] for when, one in day_close.outcomes(being.cfg, today).items()} == dict(
+        latest='unknown', by_hand='closed')
+
+
 def test_how_the_days_went_is_kept_for_some_and_no_more(being):
     for n in range(20):
         day_close.note(being.cfg, f'2026-01-{n + 1:02}', 'latest', result='closed')

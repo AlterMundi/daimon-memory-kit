@@ -175,6 +175,11 @@ def clock(at):
     return at.astimezone(sueno_watch.ART).strftime('%H:%M')
 
 
+def dated(say, at, known):
+    """The hour, with its date when it is not `known` by where it is said."""
+    return clock(at) + ('' if known else f" ({at.astimezone(sueno_watch.ART).strftime(say['date'])})")
+
+
 def date(say, day):
     return dt.date.fromisoformat(day).strftime(say['date'])
 
@@ -253,8 +258,7 @@ def closing_lines(tries, say, late=False):
              for when, one in tries.items() if one['how'] != 'closed']
     if done:
         at = iso_time(done['closed_at'])
-        of = f" ({at.astimezone(sueno_watch.ART).strftime(say['date'])})" if late else ''
-        lines.append(say['closed'].format(at=clock(at) + of))
+        lines.append(say['closed'].format(at=dated(say, at, not late)))
     elif not late:
         lines = [say['open'], *(lines or [say['no_try']])]
     not_seen = 'going' if 'going' in hows else 'unsure' if hows & {'cut', 'unknown'} else 'none'
@@ -289,7 +293,8 @@ def skill_lines(cfg, day, say, before):
         return [f"{say['skill_states']['unknown']} ({type(error).__name__})"], None, before
     if done is None:
         return lines, orders, before  # not read: the next report looks from the same moment
-    since = max(iso_time(before['since']), at - MARGIN)
+    # Of a whole second, as the installer writes them and as it is asked: what is found from there is what is kept as told.
+    since = max(iso_time(before['since']), (at - MARGIN).replace(microsecond=0))
     return lines, orders, dict(since=since.isoformat(), told=[one for one in done if iso_time(one['at']) >= since])
 
 
@@ -326,8 +331,8 @@ def compose(cfg, kept, day):
     ended, going = wakes(cfg, kept['told'])
     block = [say['sleep']]
     for wake in ended:
-        at = clock(iso_time(wake.get('ended_at') or wake['at']))
-        block.append(say['ended'].get(wake['state'], say['slept']).format(at=at))
+        at = iso_time(wake.get('ended_at') or wake['at'])
+        block.append(say['ended'].get(wake['state'], say['slept']).format(at=dated(say, at, day_close.day_of(at) == day)))
         try:
             lines = told_by(nights, wake)
             whole = wake.get('report') == 'written' or bool(lines) and wake.get('report') is None  # one of an earlier version
