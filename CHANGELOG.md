@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.30.0] — 2026-12-31
+
 - The bodies of one being keep up to date by themselves (`we_exchange.py`, `dmk-we-exchange.timer`,
   [docs](docs/we-exchange.md)). Once a day each body brings what is new from the others and writes it, with the body that
   lived it and its date: the signed events with daimon-matrix's `sync peer-pull`, then the memory with `same_being_sync.py`,
@@ -7,8 +9,8 @@
   Skills, instructions and settings are not applied. Nothing runs until `we.json` is written and the timer enabled.
 - The alerts tell when a body has had no whole exchange with another for seven days. A try that fails is only in the journal.
 - An exchange tells a refusal from a body that does not answer: it waits for a body that restarts to apply its being's new
-  signed list of bodies, and a body that was retired asks nothing more. The
-  alerts tell a retirement, and a change of that list that could not be applied.
+  signed list of bodies, and a body that was retired asks nothing more. The alerts tell at once a retirement, and a change
+  of that list that could not be applied.
 - `same_being_sync.py serve` answers one page of a memory over a pipe, read-only.
 - A memory that was restored gets back, in the same record, the later versions it had given to another body; if it was changed
   again since, both versions stay. Before, `same_being_sync.py apply` refused them.
