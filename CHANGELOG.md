@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.31.0] — 2026-12-31
+
 - The day is closed in one chain ([docs](docs/day-close.md)): when the first sleep of the day ends, the silence watcher asks for
   the exchange with the other bodies, then the backup, and then one file that says that the day is closed and what each step did.
   Without a sleep it asks at 17:00 UTC. An exchange that fails is said and does not hold the backup; without a verified copy of
