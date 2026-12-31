@@ -36,7 +36,7 @@ LOG_SECONDS = 30       # to read what the installer kept
 DAYS = 14              # that the record keeps
 LISTS = ('mine', 'newer', 'absent')
 # The commit of AlterMundi/Skills whose skills_update.py is run, whatever is compared: the one that was reviewed with this.
-INSTALLER = '8a00dda0136475c7d37387e70fde3a300ad3c1ae'
+INSTALLER = '4940e1025cc7b98e594ebefc3ad1fae3d448db58'
 ORIGIN = re.compile(r'(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])AlterMundi/Skills(?:\.git)?')
 
 
@@ -311,10 +311,10 @@ def question(cfg, day, compared):
         '- You do not need it: the same with `--decision not-for-me`.',
         '- Share yours: the same with `--decision upload`, and then open the pull request as you always do, unless there is one. '
         'Not what is personal, of one machine, or has a key or somebody\'s data.', '',
-        'It is done only over the two contents that this shows: if one changed since, it is refused and it is shown again another '
-        'day. What is refused says why; do not go around it. If you do not know how one ended, do not repeat it: look with '
-        f"`{order(cfg, 'log', '--since', now().isoformat())}`. Files that only you have are taken to their place first; "
-        'a `__pycache__` is just deleted.', '',
+        'It is done only over the two contents that this shows: if one changed since, it is refused and it is shown again '
+        'another day. What is refused says why; do not go around it. If you do not know how one ended, do not repeat it: look with '
+        f"`{order(cfg, 'log', '--since', now().isoformat(timespec='seconds'))}`, and `status` in its place says what is installed "
+        'now. Files that only you have are taken to their place first; a `__pycache__` is just deleted.', '',
         f"If one that you brought does not serve: `{order(cfg, 'undo', *of)} --skill NAME --reason '...' --transaction "
         'TRANSACTION`, with the one that `bring` or `log` said.', '',
         'End with one line that says what you decided.'])
@@ -328,10 +328,11 @@ DONE = {'brought': 'brought', 'undone': 'went back from it', 'keep': 'left as it
 
 
 def log(cfg, start, end):
-    """What the installer kept between two moments. Raises Refused when it cannot be read."""
+    """What the installer kept between two moments, in whole seconds as it writes them. Raises Refused when it cannot be read."""
     if not installer_file(cfg).exists():
         return []  # nothing has been compared, so nothing was asked
-    entries = installer(cfg, settings(cfg), time.monotonic() + LOG_SECONDS, 'log', '--since', start.isoformat())[1]['entries']
+    entries = installer(cfg, settings(cfg), time.monotonic() + LOG_SECONDS, 'log', '--since',
+                        start.isoformat(timespec='seconds'))[1]['entries']
     return [one for one in entries if sueno_watch.iso_time(one['at']) < end]
 
 
