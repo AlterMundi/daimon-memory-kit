@@ -37,9 +37,10 @@ They are one after the other, not two of the same thing:
 
 - **The backup of the cycle** is DMK's periodic one: a verified copy of the memory, on the being's own host. It is the last
   thing the chain does. Owner: #DMK.
-- **The cold copy** is made from that verified one, encrypted, and kept outside the host. It starts when the closing file
-  appears, so it never carries a day half done. The chain does not wait for it, and it tells its own failures. Owner:
-  #Security audit.
+- **The cold copy** is made from that verified one and kept outside the host, in a private place. It starts when the
+  closing file appears, so it never carries a day half done; a clock of its own stays as a fallback, and the same backup is
+  not uploaded twice. Who can read it, and whether it is encrypted, is each being's and its person's decision: CompAII's goes
+  whole and not encrypted. The chain does not wait for it, and it tells its own failures. Owner: #Security audit.
 
 ## Steps
 
