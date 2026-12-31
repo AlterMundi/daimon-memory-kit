@@ -573,7 +573,7 @@ def check(cfg, dry_run, close_asked=False):
     if stop_present(cfg):  # before a wake is spent or a pipeline started: STOP holds everything
         return report('hold: STOP is present; remove it after review', stop=str(stop_file(cfg)),
                       wake=str(wake_path) if wake else None, **told)
-    if close_asked or whose_turn(cfg) == CLOSE:
+    if close_asked or close_reserved(cfg):
         return report('hold: the day is being closed', wake=str(wake_path) if wake else None, **told)
     if wake is not None:
         return start_pipeline(cfg, dry_run, 'sleep in progress', wake_path, **told)
@@ -679,16 +679,30 @@ def whose_turn(cfg):
     return None
 
 
+def close_reserved(cfg):
+    """Whether the close of the day was asked for and has not ended: no sleep starts or goes on until then."""
+    if cfg.get('day') is None:
+        return False
+    try:
+        return day_close().reserved(cfg)
+    except Exception:  # noqa: BLE001 - what is wrong with it is told by `close_day`, and holds no sleep
+        return False
+
+
+def day_close():
+    if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import day_close
+    return day_close
+
+
 def close_day(cfg, dry_run):
     """Ask for the close of the day (docs/day-close.md) when it is due, and say whether it was. Nothing that goes wrong with
     it is of the sleep."""
     if cfg.get('day') is None:
         return False
     try:
-        if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import day_close
-        asked = day_close.ask(cfg, read_json(state_path(cfg), {}), dry_run)
+        asked = day_close().ask(cfg, read_json(state_path(cfg), {}), dry_run)
     except Exception as error:  # noqa: BLE001
         report('the close of the day could not be asked for', error=type(error).__name__)
         return False

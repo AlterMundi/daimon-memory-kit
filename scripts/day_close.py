@@ -22,12 +22,12 @@ from sueno_watch import absolute_path, iso_time, now, read_json, write_json  # n
 
 SCHEMA = 'dmk.day-close/v1'
 UNIT, EXCHANGE, WORKER = 'dmk-day-close.service', 'dmk-we-exchange.service', 'hmk-memory-worker.service'
-# UTC, and the same for every being. A sleep that ends before the day starts is of the day before.
-DAY_STARTS, LATEST = dt.timedelta(hours=6), dt.timedelta(hours=17)
+# The numbers of the day, the same for every being. The hours are UTC.
+DAY_STARTS = dt.timedelta(hours=6)  # the sleep of the dawn, 03:00 in Argentina, is of the day that begins
+LATEST = dt.timedelta(hours=17)     # the first sleep of a day has mostly ended by then: of nine mornings, all of them
 SLEEP_WAITED = dt.timedelta(hours=3)  # after the latest hour, for a sleep that does not end: a copy a day comes first
-STEP_SECONDS = 2.5 * 3600  # the exchange may take two hours, and says so by its own limit
-PIPELINE_SECONDS = 25 * 60  # a run of the sleep pipeline lives 20 minutes at most, by its unit
-
+PIPELINE_SECONDS = 25 * 60  # for the turn: a run of the sleep pipeline lives 20 minutes at most, by its unit
+STEP_SECONDS = 2.5 * 3600   # for a step: the exchange may take two hours, and says so by its own limit
 
 # --- the day, and when it is asked for
 
@@ -87,6 +87,16 @@ def waits(cfg, wake, at):
             and at < latest_of(day_of(at)) + SLEEP_WAITED)
 
 
+def reserved(cfg):
+    """Whether a close was asked for and has not ended, so that no run of the sleep takes the turn before it. One that waits for
+    the turn is given the time that it has for that; one that began has it for as long as it holds the turn."""
+    at = now()
+    return sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE or any(
+        one.get('result') in (None, 'unknown') and 'began_at' not in one
+        and at < iso_time(one['asked_at']) + dt.timedelta(seconds=PIPELINE_SECONDS + 60)
+        for one in read_json(asked_file(cfg), {}).get('asked', {}).values())
+
+
 def due(cfg, state):
     """(the day, why) that has to be closed now, or None: its first sleep ended, or the latest hour came. Each reason asks
     once in a day, whatever came of it: what the first did not close is left to the second."""
@@ -106,7 +116,7 @@ def ask(cfg, state, dry_run=False):
     """What the watcher does at the end of each check. It is kept before the unit is started: one that was refused, or that
     nobody knows if it started, is not asked for again by the same reason."""
     found = due(cfg, state)
-    if found is None or sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE:
+    if found is None or reserved(cfg):
         return None
     today, trigger = found
     said = dict(day=today, trigger=trigger, started=UNIT)
@@ -188,14 +198,16 @@ def run(cfg):
     if day is None:
         raise ValueError('sueno.json has no day block')
     with sueno_watch.turn(cfg, sueno_watch.CLOSE, wait=PIPELINE_SECONDS) as mine:
-        if not mine:
-            raise ValueError('another run did not end')
         at = now()  # and everything is read after the wait: a sleep may have ended in it
         today, state = day_of(at), read_json(sueno_watch.state_path(cfg), {})
+        trigger = next((why for why in ('latest', 'sleep') if why in asked(cfg, today)), 'by_hand')
+        if not mine:  # without the turn there is no copy and no file
+            reason = 'a run of the sleep did not leave the turn'
+            note(cfg, today, trigger, result='not_closed', reason=reason)
+            raise ValueError(reason)
         if closed(day) == today:
             return f'{today} was closed already'
         wake = sleep_now(cfg, state)
-        trigger = next((why for why in ('latest', 'sleep') if why in asked(cfg, today)), 'by_hand')
         if waits(cfg, wake, at):  # it began after this was asked for: it is asked again when that ends
             note(cfg, today, trigger)
             return 'a sleep is in progress; the day is closed after it'

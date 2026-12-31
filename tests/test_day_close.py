@@ -231,10 +231,43 @@ def test_the_close_waits_for_the_run_that_is_writing(being, monkeypatch):
 
 
 def test_a_run_that_never_ends_leaves_the_day_open(being, monkeypatch, capsys):
+    being.sleeps()
+    being.latest_in = -day_close.SLEEP_WAITED - MIN
+    assert being.check() == [day_close.UNIT]
     monkeypatch.setattr(day_close, 'PIPELINE_SECONDS', 0)
     with sueno_watch.turn(being.cfg, sueno_watch.SLEEP):
         assert being.close() == 1 and being.started == [] and not being.file.exists()
-    assert 'another run did not end' in capsys.readouterr().err
+    assert 'did not leave the turn' in capsys.readouterr().err
+    assert being.check() == [HARVEST]  # it ended, not well: the sleep goes on
+
+
+def test_the_checks_after_the_asking_start_no_sleep_until_the_close_ends(being, monkeypatch):
+    being.sleeps()
+    being.latest_in = -day_close.SLEEP_WAITED - MIN
+    assert being.check() == [day_close.UNIT]
+    assert being.check() == [] and being.check() == []  # it is waiting for its turn
+    being.watch(dt.timedelta(days=2))
+    monkeypatch.setattr(sueno_watch, 'read_sources', lambda cfg, since: [  # nor one that would begin now
+        ('core', 'core', ([dict(at=being.now - dt.timedelta(hours=4), source='core', id='1', conversation='c')], False), None)])
+    assert being.check() == []
+    assert being.close() == 0
+    assert being.check() == [HARVEST]
+
+
+@pytest.mark.parametrize('began', [False, True])
+def test_a_close_that_died_does_not_hold_the_sleeps_for_ever(being, monkeypatch, began):
+    being.sleeps()
+    being.latest_in = -day_close.SLEEP_WAITED - MIN
+    assert being.check() == [day_close.UNIT]
+    if began:  # and its process is gone, and the turn with it
+        being.units[day_close.EXCHANGE] = lambda: 0
+        being.units[day_close.WORKER] = lambda: (_ for _ in ()).throw(KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            being.close()
+    else:
+        assert being.check() == []
+        monkeypatch.setenv('SUENO_NOW', (being.now + 30 * MIN).isoformat())
+    assert being.check() == [HARVEST]
 
 
 def old(being):
@@ -335,7 +368,7 @@ def test_what_the_first_sleep_did_not_close_is_left_to_the_latest_hour(being):
 
 
 @pytest.mark.parametrize('cut', [False, True])
-def test_a_start_that_was_refused_or_cut_is_asked_once_and_is_not_of_the_sleep(being, capsys, cut):
+def test_a_start_that_was_refused_or_cut_is_asked_once_and_is_not_of_the_sleep(being, capsys, monkeypatch, cut):
     being.watch(MIN)
 
     def refused():
@@ -352,6 +385,9 @@ def test_a_start_that_was_refused_or_cut_is_asked_once_and_is_not_of_the_sleep(b
     assert being.check() == []
     being.latest_in = -MIN
     being.units[day_close.UNIT] = lambda: 0
+    if cut:  # it may be waiting for its turn: the latest hour asks when that cannot be any more
+        assert being.check() == []
+        monkeypatch.setenv('SUENO_NOW', (being.now + 30 * MIN).isoformat())
     assert being.check() == [day_close.UNIT]
 
 

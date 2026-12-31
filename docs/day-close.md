@@ -26,9 +26,13 @@ it is not waited for. One that does not end is waited for until 20:00 UTC; then 
 after the close.
 
 **One writes at a time.** A run of the sleep pipeline and the close share one turn (`turn.lock`, beside the watcher's state), and
-each holds it for as long as its process lives. The close waits for a run that is writing, at most the time that its unit gives
-it; a run that finds the close at work does nothing, and the next check goes on with that sleep. A check that asks for the close
-starts no sleep.
+each holds it for as long as its process lives. From when the close is asked for until it ends, well or not, no check starts a
+sleep or goes on with one. The close waits for a run that is writing, 25 minutes at most (its unit gives that run 20). Without the
+turn there is no copy and no file: the unit fails and says so. A run that finds the close at work does nothing, and its sleep goes
+on later.
+
+What the file promises is this: no run of the sleep wrote during the copy, and the copy was begun after the last one that ended.
+The live conversations of the being write memories too, outside this turn; what they write after the copy began is in the next one.
 
 `interval_seconds` of the backup has to be 43200 (12 hours): with 24 the worker would find that no copy is due, since a sleep can
 close the next day earlier than this one. After a close as late as 20:00 UTC, one of the first hours of the next day may still
