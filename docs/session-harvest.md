@@ -574,7 +574,9 @@ Entry names default to the entry directory without its `daimon-` prefix; set
 `name` to choose another. Names must be unique and simple.
 
 Keep `cursors.json` and `answers/`, including expired requests, through any
-runtime downgrade. A profile that shared its `state_dir` with an earlier
+runtime downgrade, and prune neither: the cursors also say where the harvest asked,
+and the sleep asks nothing of its own there
+([one origin of questions](sueno.md#the-sleeps-own-conversation)). A profile that shared its `state_dir` with an earlier
 Gateway harvest keeps that harvest's pending Gateway requests as
 `unmapped_pending`; use a new `state_dir`, or expire them first.
 

@@ -16,11 +16,12 @@ import pytest
 
 import day_close
 import harvest_sueno
+import session_harvest as harvest
 import sleep_question
 import sleep_skills
 import sueno_watch
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    NOW, core_profile, harvest_original, profile, put_docs)
+    NOW, core_profile, core_store, harvest_original, profile, put_docs)
 from tests.test_sueno import HOUR, build, human_turn, next_silence
 
 REAL = os.environ.get('DMK_SKILLS_TOOL')
@@ -505,15 +506,82 @@ def test_without_a_conversation_only_of_the_sleep_nothing_is_asked(skills, conve
     assert why in skills.report() and skills.s.current_wake()['state'] == 'done' and len(skills.s.pending()) == 1
 
 
-def test_the_harvest_does_not_ask_where_the_sleep_asks_itself(skills):
-    question = dict(dedup='x', to='100:2', state='put')
-    sueno_watch.write_json(sleep_question.file(skills.cfg), question)
-    assert sleep_question.not_for_the_harvest(skills.cfg) == {HOME, '100:2'}
-    skills.configure(None)  # also with the block of the skills taken out
+def roles(skills, *, harvest, sleep):
+    """Write who asks in 100:2: whether the harvest names it, and whether it is the sleep's (or both fields are gone)."""
+    path = Path(json.loads(Path(skills.s.cfg).read_text())['profile'])
+    kept = path.with_suffix('.whole')
+    if not kept.exists():
+        kept.write_text(path.read_text())
+    value = json.loads(kept.read_text())
+    for source in [] if harvest else value['inventory']:
+        source['entries'] = [e for e in source.get('entries', []) if e.get('conversation') != '100:2']
+    path.write_text(json.dumps(value))
+    config = json.loads(Path(skills.s.cfg).read_text())
+    config = {key: value for key, value in config.items() if key not in ('skills', 'conversation')}
+    Path(skills.s.cfg).write_text(json.dumps(dict(config, **(dict(skills=skills.block, conversation='100:2') if sleep else {}))))
+
+
+def in_100_2(skills):
+    return [e['dedup'].partition(':')[0] for e in skills.s.journal() if e['conversation'] == '100:2']
+
+
+@pytest.mark.parametrize('then', ['it waits in the journal', 'it waits in the core', 'it was answered'])
+def test_where_the_harvest_asked_the_sleep_never_asks(skills, monkeypatch, then):
+    differs(skills)
+    roles(skills, harvest=True, sleep=False)
     skills.sleep()
-    assert '100:2' not in {e['conversation'] for e in skills.s.journal()}
-    sueno_watch.write_json(sleep_question.file(skills.cfg), dict(question, state='over'))
-    assert sleep_question.not_for_the_harvest(skills.cfg) == {HOME}
+    assert in_100_2(skills) == ['harvest']
+    [rid] = skills.s.pending()
+    if then != 'it waits in the journal':
+        (skills.s.tmp / 'flagcli/flag-journal.json').write_text('[]')
+    if then == 'it waits in the core':
+        put_docs(core_store(skills.s.profile), ('original', dict(harvest_original(rid)[1], phase=dict(phase='queued'))))
+    if then == 'it was answered':
+        skills.s.owner_collects()
+    roles(skills, harvest=False, sleep=True)
+    before = in_100_2(skills)
+    for days in (1, 2):
+        assert 'the harvest asked in its conversation once' in skills.next_sleep(monkeypatch, days)[-1]
+        assert in_100_2(skills) == before and 'skills' not in before
+
+
+@pytest.mark.parametrize('then', ['it waits', 'it was answered'])
+def test_where_the_sleep_asked_the_harvest_never_asks(skills, monkeypatch, then):
+    differs(skills)
+    roles(skills, harvest=False, sleep=True)
+    skills.sleep()
+    assert in_100_2(skills) == ['skills']
+    if then == 'it was answered':
+        (skills.s.tmp / 'flagcli/flag-journal.json').write_text('[]')
+    before = in_100_2(skills)
+    roles(skills, harvest=True, sleep=False)  # both fields gone
+    for days in (1, 2):
+        skills.next_sleep(monkeypatch, days)
+        assert in_100_2(skills) == before and '100:2' not in {r['destination'] for _, r in skills.s.pending().values()}
+
+
+def test_a_harvest_question_planned_before_is_not_admitted_where_the_sleep_asked(skills, monkeypatch):
+    skills.configure(None)
+    skills.sleep()
+    [rid] = skills.s.pending()
+    (skills.s.tmp / 'flagcli/flag-journal.json').write_text('[]')
+    sueno_watch.write_json(sleep_question.file(skills.cfg), dict(asked=['100:2']))
+    skills.next_sleep(monkeypatch)
+    assert skills.s.journal() == [] and rid in skills.s.pending()
+    assert 'the sleep itself asked in 100:2' in json.dumps(skills.s.pending()[rid][1])
+
+
+def test_the_two_records_that_say_who_asks_where_are_not_pruned(skills, monkeypatch):
+    differs(skills)
+    sueno_watch.write_json(sleep_question.file(skills.cfg), dict(asked=['100:8'], state='over', dedup='x', to='100:8'))
+    skills.sleep()
+    assert sleep_question.asked_here(skills.cfg) == {'100:8', HOME}
+    # And the cursor of a conversation stays when its question is answered, written and followed by others.
+    skills.s.owner_collects()
+    for days in (1, 2, 3):
+        skills.next_sleep(monkeypatch, days)
+        assert sleep_question.harvest_asked(harvest, skills.s.profile, '100:2')
+        assert sleep_question.asked_here(skills.cfg) == {'100:8', HOME}
 
 
 @pytest.mark.parametrize('comes', ['STOP', 'the person'])

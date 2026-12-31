@@ -336,8 +336,24 @@ empty values exit 2, as in `session_harvest`:
 
 What the daily cycle has to ask the being about itself, as what to do with its [skills](sleep-skills.md), goes to one
 conversation that is only for that: `"conversation": "<chat>:<thread>"` in `sueno.json`. It is one of the new core where the
-being can run commands, its entry is in `watch.entries`, and no profile of the harvest names it. If one of these is missing
-nothing is asked, it goes nowhere else, and the report says so.
+being can run commands, its entry is in `watch.entries`, and no profile of the harvest names it. It is also in `not_harvested`,
+with the reason, so that nobody takes it for a Topic that was forgotten. If one of the first three is missing nothing is asked, it
+goes nowhere else, and the report says so.
+
+**A conversation has one origin of questions, for life**, and what was asked there says which, not the configuration, because a
+question can still wait there when the configuration has changed. Where the harvest asked once, the sleep does not ask; where the
+sleep asked once, the harvest does not, also with `conversation` and `skills` taken out. So the conversation of the sleep is a new
+one, never one of work, and to change it another new one is made. Two records say it: the harvest's `cursors.json`, in the
+`state_dir` of its profile, and `asked` in `question.json`, in the `state_dir` of the watcher. Nothing prunes them, and a
+`state_dir` that moves takes them with it.
+
+It is taken back by hand only, by the being whose sleep it is or by whoever operates its machine:
+
+1. Stop the timers of the sleep, and wait until no run is left.
+2. See that no question waits there: not in the journal of the conversation, nor in its core.
+3. Keep a copy of the record, and take the conversation out of it: in `question.json`, from `asked`; in `cursors.json`, its
+   `core:<entry>:<conversation>~…` entries, and the harvest forgets how far it had asked there.
+4. Start the timers.
 
 One function puts the questions there (`sleep_question.py`), one at a time: two in the queue would share a turn. While one may
 still wait for its turn no other is sent, nor the same again. One that nobody acknowledged counts as sent until its journal and

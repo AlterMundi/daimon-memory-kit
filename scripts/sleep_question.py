@@ -1,9 +1,12 @@
 """The one queue of questions to the being's own conversation for the sleep (`conversation` in sueno.json).
 
 Whatever the cycle has to ask the being about itself goes through `put`: one question at a time, by one function. While one may
-still wait for its turn no other is sent, nor the same again: two in the queue of a conversation would share a turn. The harvest
-does not ask in that conversation. Without it nothing is asked, and whoever wanted to ask says so.
-Documented in docs/sueno.md.
+still wait for its turn no other is sent, nor the same again: two in the queue of a conversation would share a turn. Without that
+conversation nothing is asked, and whoever wanted to ask says so.
+
+A conversation has one origin of questions for life, the harvest or the sleep, and what was asked there says which, not the
+configuration: a question can still wait there after the configuration changed. Two records say it, and nothing prunes them: the
+cursors of the harvest and `asked` in question.json. Whoever takes a conversation out of one does it by hand, as docs/sueno.md says.
 """
 import json
 from contextlib import closing
@@ -23,11 +26,16 @@ def file(cfg):
     return Path(cfg['watch']['state_dir']) / 'question.json'
 
 
-def not_for_the_harvest(cfg):
-    """The conversations that no harvest question goes to: the sleep's own, and where the last question of here went if it may
-    still wait there."""
-    own, last = cfg.get('conversation'), read_json(file(cfg), {})
-    return {to for to in (own, last.get('to') if last.get('state') in OPEN else None) if isinstance(to, str) and to}
+def asked_here(cfg):
+    """The conversations where the sleep asked, ever: no harvest question goes to them, whatever the configuration says now."""
+    return set(read_json(file(cfg), {}).get('asked', []))
+
+
+def harvest_asked(harvest, profile, conversation):
+    """Whether the harvest ever planned a question for this conversation: its cursors keep one of each session, for good."""
+    sessions = harvest.load_cursors(harvest.state_paths(profile)[1])['sessions']
+    return any(conversation in (harvest.core_conversation_of(key), *(one.get('destination') for one in (
+        entry.get('pending_request') or {}, *entry.get('expired_requests', [])))) for key, entry in sessions.items())
 
 
 def put(cfg, harvest, profile, dedup, text, flag, guard):
@@ -40,6 +48,8 @@ def put(cfg, harvest, profile, dedup, text, flag, guard):
         return 'not_put', 'conversation in sueno.json is not the key of one'
     if any(spec.get('conversation') == where for _, spec, _ in harvest.named_entries(profile)):
         return 'not_put', 'the harvest asks in its conversation, and it has to be only of the sleep'
+    if harvest_asked(harvest, profile, where):
+        return 'not_put', 'the harvest asked in its conversation once, and it has to be one that was only of the sleep'
     last = read_json(file(cfg), {})
     if last.get('state') in OPEN:
         found = state_of(cfg, harvest, last['to'], last['dedup'], flag)
@@ -59,7 +69,11 @@ def put(cfg, harvest, profile, dedup, text, flag, guard):
     code, owner, _ = flag(cfg, 'owner', where)
     if code != 0 or not isinstance(owner, dict) or owner.get('engine') != 'new':
         return 'not_put', 'its conversation is not of the new core'
-    write_json(file(cfg), dict(dedup=dedup, to=where, state='sending', at=now().isoformat()))
+    before = last.get('asked', [])
+
+    def keep(state, asked):
+        write_json(file(cfg), dict(dedup=dedup, to=where, state=state, at=now().isoformat(), asked=asked))
+    keep('sending', sorted({*before, where}))
 
     def send(do):  # the last thing before the effect: what is written first can take a while
         held = guard(cfg, 'question to itself')
@@ -70,10 +84,10 @@ def put(cfg, harvest, profile, dedup, text, flag, guard):
         code, said, _ = flag(cfg, 'admit', where, 'old', 'owner_socket', 'return', dedup, json.dumps(
             dict(module=harvest.HARVEST_MODULE, dedup=dedup, text=text), ensure_ascii=False), send=send)
     except Held as held:
-        write_json(file(cfg), dict(dedup=dedup, to=where, state='not_put', at=now().isoformat()))
+        keep('not_put', before)
         return 'not_put', str(held)
     if code == 0 and isinstance(said, dict) and said.get('admission') == 'journaled' and said.get('owner') == 'new':
-        write_json(file(cfg), dict(dedup=dedup, to=where, state='put', at=now().isoformat()))
+        keep('put', sorted({*before, where}))
         return 'put', None
     return 'unknown', 'nobody acknowledged it'  # it may be in the journal all the same
 

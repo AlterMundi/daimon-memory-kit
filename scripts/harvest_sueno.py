@@ -203,6 +203,8 @@ def admit(cfg, harvest, profile, rid, wake):
     except Exception as error:  # noqa: BLE001 - whatever its own records raise is about this request only
         return refuse('unfit', f'request {rid} was not admitted ({error}); it stays pending for review')
     key = ingress['conversation']
+    if key in asked_by_the_sleep(cfg, []):
+        return refuse('unfit', f'the sleep itself asked in {key}, so the harvest does not')
     try:
         code, owner, err = flag(cfg, 'owner', key)
     except (OSError, subprocess.SubprocessError) as error:
@@ -477,15 +479,13 @@ def ask_skills(cfg, profile, harvest, log):
         log.append(f'skills: the question could not be put ({type(error).__name__})')
 
 
-def own_conversations(cfg, log):
-    """Where the harvest does not ask, because the sleep's own questions go there."""
-    if cfg.get('conversation') is None and cfg.get('skills') is None:
-        return set()
+def asked_by_the_sleep(cfg, log):
+    """Where the harvest never asks, because the sleep's own questions went there once (sleep_question.py)."""
     try:
         import sleep_question
-        return sleep_question.not_for_the_harvest(cfg)
+        return sleep_question.asked_here(cfg)
     except Exception as error:  # noqa: BLE001
-        log.append(f"the sleep's own conversation could not be told ({type(error).__name__})")
+        log.append(f"where the sleep asked could not be told ({type(error).__name__})")
         return set()
 
 
@@ -559,7 +559,7 @@ def sleep(cfg, profile, harvest, run):
         # question is still in its core waits.
         scoped = json.loads(json.dumps(profile))
         run.excluded = not_yet | harvest.expired_in(profile, wake['id'])
-        carried = {record.get('destination') for record in mine.values()} | run.excluded | own_conversations(cfg, log)
+        carried = {record.get('destination') for record in mine.values()} | run.excluded | asked_by_the_sleep(cfg, log)
         parts, give_way = askable_parts(cfg, profile, carried, wake, log)
         # What a Topic lived before takes one place of a sleep that has several, and then the ones that nobody needs. One
         # Topic with several parts is asked by turns about a part and about what it lives now.
