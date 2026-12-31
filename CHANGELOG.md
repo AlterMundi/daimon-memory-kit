@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+## [3.33.0] — 2026-12-31
+
+- The one report of the day ([docs](docs/daily-report.md)): how the day closed, its sleeps, skills, exchange, tribe and backup, in one
+  message to a conversation of the being that the harvest does not ask. It is sent once, when the day closes or when nothing more
+  is waited for, and wakes a turn only when there is something to judge. It needs a core that knows `daily_report`. Nothing runs
+  until `sueno.json` has its `report` block.
+- The report of the skills can say what is left to decide: 3.32.0 failed there (`KeyError`), and the close of the day said
+  `unknown`. What is left is worked out by the contents of now, no longer by the hour of each decision. When that cannot be
+  checked, it gives no orders.
+- The close of the day keeps how each of its tries went for 14 days, with the exchange before the backup begins; one by hand no
+  longer takes the place of the one that failed before it. The record of a sleep says when its run wrote its report.
+
 ## [3.32.0] — 2026-12-31
 
 - The first sleep of the day compares the being's skills with the repository of skills, with no model ([docs](docs/sleep-skills.md)).

@@ -334,28 +334,51 @@ def start_of(day):
     return dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), dt.timezone.utc) + day_close.DAY_STARTS
 
 
-def report(cfg, day):
-    """What the day did with the skills, and what is left to decide with its orders."""
+def undecided(cfg, compared):
+    """What of a comparison still waits for the being, by the two contents as they are now and not by the hour: a decision
+    taken before the comparison ended, or in its same second, was about what it was about."""
+    found = {item['package']: item for item in waiting(compared)}
+    if not found:
+        return []
+    block, until = settings(cfg), time.monotonic() + LOG_SECONDS
+    seen = installer(cfg, block, until, 'compare', '--repository', block['repository'], '--commit', compared['commit'],
+                     codes=(0, 3, 4))[1]
+    now_ = {item['package']: item for key in LISTS for item in seen[key]}
+    to_do = {item['package'] for item in seen['to_do']}
+    # Decided to be shared since then: its pull request is not expected in the same day.
+    return [now_.get(name, item) for name, item in found.items() if name in now_ or name in to_do and 'decision' in item]
+
+
+def facts(cfg, day, start=None, end=None, told=()):
+    """What was done with the skills in a day, or between two moments without what was told: (the lines that say it, what is
+    left to decide, whether that could be checked, all that the installer kept). Each of the two is read by itself."""
     every = days(cfg)
     part = every.get(day, {})
-    lines, found = [said_compared(part)], waiting(part.get('compared', {}))
+    lines, left = [said_compared(part)], waiting(part.get('compared', {}))
     if rises(every, day):
         lines.append('the open pull requests went up two nights in a row: some wait to be read')
-    start = start_of(day)
+    start, kept, checked = start or start_of(day), None, True
     try:
-        entries = log(cfg, start, start + dt.timedelta(days=1))
-    except Exception as error:  # noqa: BLE001 - said; the rest of the report stands
+        kept = log(cfg, start, end or start + dt.timedelta(days=1))
+        lines += lines_of([one for one in kept if one not in told])
+    except Exception as error:  # noqa: BLE001 - said; the rest of the report stands, and nothing is hidden
         lines.append(f'what was done with them could not be read ({error_code(error)})')
-        left = found
-    else:
-        lines += lines_of(entries)
-        # Only what was done since the comparison is about what it found: one of before it was about another content.
-        after = {one['package'] for one in entries if one['at'] and sueno_watch.iso_time(one['at']) >= sueno_watch.iso_time(
-            part['compared']['at'])} if found else ()
-        left = [item for item in found if item['package'] not in after]
+    try:
+        left = undecided(cfg, part.get('compared', {}))
+    except Exception as error:  # noqa: BLE001
+        checked = False
+        lines.append(f'whether they are decided could not be checked ({error_code(error)})')
+    return lines, left, checked, kept
+
+
+def report(cfg, day):
+    """What the day did with the skills, and what is left to decide with its orders."""
+    lines, left, checked, _ = facts(cfg, day)
     if left:
-        lines.append(f"not decided yet: {', '.join(item['package'] for item in left)}")
-    return ''.join(f'- {line}\n' for line in lines) + (f"\n{orders(cfg, day, part['compared']['commit'], left)}\n" if left else '')
+        lines.append(f"{'not decided yet' if checked else 'perhaps not decided yet'}: "
+                     f"{', '.join(item['package'] for item in left)}")
+    return ''.join(f'- {line}\n' for line in lines) + (
+        f"\n{orders(cfg, day, days(cfg)[day]['compared']['commit'], left)}\n" if left and checked else '')
 
 
 def write_part(cfg, day):

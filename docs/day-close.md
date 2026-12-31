@@ -19,7 +19,8 @@ clock beside it:
 - **At 17:00 UTC** if the day is not closed: no sleep ended, or a step failed after the first one.
 
 Each of the two asks once in a day, whatever comes of it, also when systemd refused to start the unit. What was asked and how it
-went is in `day.json`, beside the watcher's state. Nothing that goes wrong here is of the sleep: the watcher says it and goes on.
+went is in `day.json`, beside the watcher's state, for the last 14 days.
+Nothing that goes wrong here is of the sleep: the watcher says it and goes on.
 
 A closed day starts nothing. Neither does a sleep in progress: the day is closed when it ends. Under STOP a sleep writes nothing, so
 it is not waited for. One that does not end is waited for until 20:00 UTC; then the file says `in_progress`, and the sleep goes on
@@ -68,7 +69,7 @@ wait for it. It has no text of a memory.
 
 If that cannot be proved the file is not written, the unit fails and says why in its journal. The monitor of units cannot watch
 `dmk-day-close.service`: it has no timer of its own, and systemd forgets one that ended. That a day was not closed is said by the
-report of the day (step 6 of the [daily cycle](roadmap-daily-cycle.md)); the backup has its own alert.
+[report of the day](daily-report.md); the backup has its own alert.
 
 ## Configuration
 

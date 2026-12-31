@@ -134,7 +134,8 @@ def wake_of(cfg):
 def end_wake(cfg, outcome, reason, **fields):
     path, wake = wake_of(cfg)
     if wake:
-        wake.update(state=outcome, ended_at=sueno_watch.now().isoformat(), end_reason=reason, **fields)
+        # `report` is `written` when the run that ends it has said what it did (`night`): it goes on after this.
+        wake.update(state=outcome, ended_at=sueno_watch.now().isoformat(), end_reason=reason, report='pending', **fields)
         sueno_watch.write_json(path, wake)
 
 
@@ -458,7 +459,7 @@ def compare_skills(cfg, log):
 
 
 def night(cfg, profile, harvest):
-    _, wake = wake_of(cfg)
+    path, wake = wake_of(cfg)
     run = SimpleNamespace(  # what the report needs of this run and no record keeps
         log=[], reasons={}, excluded=set(), not_asked='the sleep ended before asking',
         otherwise='the sleep ended before writing it' if cfg['consolidate_in_sleep'] else
@@ -466,6 +467,9 @@ def night(cfg, profile, harvest):
     outcome = sleep(cfg, profile, harvest, run)
     if wake and run.log:
         tell_and_report(cfg, profile, harvest, wake, run)
+    ended = sueno_watch.read_json(path, {}) if wake else {}
+    if ended.get('report') == 'pending':
+        sueno_watch.write_json(path, dict(ended, report='written'))
     return outcome
 
 

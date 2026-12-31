@@ -129,6 +129,7 @@ def check_config_paths(cfg, keys):
 def load(path):
     cfg = json.loads(Path(absolute_path(path, 'cli --config')).read_text())
     check_config_paths(cfg, ('gateway_db', 'outbox'))
+    cfg['_config_path'] = str(path)  # for the orders that name it
     watch = cfg['watch']
     hours = float(watch.get('silence_hours', 2.5))
     if not 2 <= hours <= 3:
@@ -711,6 +712,21 @@ def close_day(cfg, dry_run):
     return bool(asked and asked['started'])
 
 
+def report_day(cfg, dry_run):
+    """Send the one report of the day (docs/daily-report.md) when it is due. Nothing that goes wrong with it is of the sleep."""
+    if cfg.get('report') is None:
+        return
+    try:
+        day_close()  # the place of the scripts, for -I
+        import daily_report
+        sent = daily_report.send_due(cfg, dry_run)
+    except Exception as error:  # noqa: BLE001
+        report('the report of the day could not be sent', error=str(error) if type(error) is ValueError else type(error).__name__)
+        return
+    if sent:
+        report('the report of the day', **sent)
+
+
 def report(state, **fields):
     print(json.dumps(dict(at=now().isoformat(), state=state, **fields), ensure_ascii=False, default=str))
     return state
@@ -744,6 +760,7 @@ def run(cfg, a):
         finally:
             if not asked:  # a sleep that this check saw ending
                 close_day(cfg, a.dry_run)
+            report_day(cfg, a.dry_run)
     else:
         try:
             events, running, read = human_turns(cfg, 2)

@@ -188,7 +188,6 @@ class Skills:
                           installer=sh('git', '-C', str(self.origin), 'rev-parse', 'HEAD'))
         self.configure(self.block)
         self.cfg = sueno_watch.load(s.cfg)
-        self.cfg['_config_path'] = s.cfg
         monkeypatch.setenv('SUENO_NOW', (NOW - 72 * HOUR).isoformat())
         found = sleep_skills.look(self.cfg, self.block, time.monotonic() + 60)
         for item in found['absent']:  # installed as the repository has them
@@ -331,12 +330,13 @@ def test_what_is_decided_leaves_the_orders_of_the_rest(skills):
     assert '- not decided yet: beta, delta\n' in report and '--skill beta' in report and '--skill alpha' not in report
 
 
-def test_what_was_decided_before_the_comparison_does_not_hide_a_newer_one(skills, monkeypatch):
+@pytest.mark.parametrize('before', [HOUR / 2, HOUR * 0, -HOUR / 60])  # the last: while the comparison brings the repository
+def test_what_was_decided_about_another_content_does_not_hide_a_newer_one(skills, monkeypatch, before):
     differs(skills)
     skills.sleep()
     text = skills.report()
     at = NOW + 24 * HOUR
-    monkeypatch.setenv('SUENO_NOW', (at - HOUR / 2).isoformat())  # already the next day of DMK
+    monkeypatch.setenv('SUENO_NOW', (at - before).isoformat())  # already the next day of DMK
     assert skills.does(text, 'keep', 'alpha', 'the second one').returncode == 0
     skills.publish('alpha', 'three')
     skills.next_sleep(monkeypatch)
