@@ -31,7 +31,7 @@ import sueno_watch  # noqa: E402
 from sueno_watch import absolute_path, now, read_json, write_json  # noqa: E402
 
 REPOSITORY, BRANCH, KEPT_REF = 'AlterMundi/Skills', 'main', 'refs/dmk/sleep-skills'
-SECONDS = 180          # for the whole comparison, within the 20 minutes of a run of the sleep
+SECONDS = 180          # for all that is done before the sleep collects, within the 20 minutes of a run of the sleep
 LOG_SECONDS = 30       # to read what the installer kept
 DAYS = 14              # that the record keeps
 LISTS = ('mine', 'newer', 'absent')
@@ -214,7 +214,7 @@ def waiting(compared):
 
 def compare_today(cfg):
     """The comparison of the day, once, whatever comes of it. Returns what the report of this sleep says: what was found, and
-    what the being did since the comparison before."""
+    what the being did since the comparison before. All of it has one limit, or the sleep would wait more than that."""
     block, day = settings(cfg), day_close.day_of(now())
     if block is None:
         return []
@@ -228,18 +228,18 @@ def compare_today(cfg):
 
     if not keep(cfg, day, begin):
         return []
+    until = time.monotonic() + SECONDS
     try:
-        found = dict(look(cfg, block, time.monotonic() + SECONDS), state='compared')
+        found = dict(look(cfg, block, until), state='compared')
     except NotSeen:
         found = dict(state='not_seen')
     except Exception as error:  # noqa: BLE001 - said by its kind, and the sleep goes on
         found = dict(state='failed', reason=error_code(error))
     keep(cfg, day, lambda part: part['compared'].update(found))
-    write_part(cfg, day)
     lines = ['skills: ' + said_compared(days(cfg)[day])]
     try:
         return lines + [f'skills, since the last time: {line}' for line in (
-            lines_of(log(cfg, sueno_watch.iso_time(last), now())) if last else [])]
+            lines_of(log(cfg, sueno_watch.iso_time(last), now(), until)) if last else [])]
     except Exception as error:  # noqa: BLE001
         return [*lines, f'skills: what was done with them could not be read ({error_code(error)})']
 
@@ -263,7 +263,6 @@ def to_ask(cfg):
 def note_question(cfg, day, state, reason=None):
     keep(cfg, day, lambda part: part.update(question=dict(state=state, at=now().isoformat(),
                                                           **({'reason': reason} if reason else {}))))
-    write_part(cfg, day)
 
 
 STATES = dict(
@@ -276,7 +275,7 @@ STATES = dict(
 
 def line_of(item):
     if 'decision' in item:
-        text = f"decided before ({item['decision']}), and not done yet"
+        text = f"you had decided {item['decision']} and it is not done yet; look whether it still holds"
     else:
         text = STATES.get(item['state'], item['state'])
     for side, whose in (('mine', 'yours'), ('theirs', 'theirs')):
@@ -312,9 +311,10 @@ def question(cfg, day, compared):
         '- Share yours: the same with `--decision upload`, and then open the pull request as you always do, unless there is one. '
         'Not what is personal, of one machine, or has a key or somebody\'s data.', '',
         'It is done only over the two contents that this shows: if one changed since, it is refused and it is shown again '
-        'another day. What is refused says why; do not go around it. If you do not know how one ended, do not repeat it: look with '
-        f"`{order(cfg, 'log', '--since', now().isoformat(timespec='seconds'))}`, and `status` in its place says what is installed "
-        'now. Files that only you have are taken to their place first; a `__pycache__` is just deleted.', '',
+        'another day. What is refused says why; do not go around it. If you do not know how one ended, do not repeat it: look '
+        f"with `{order(cfg, 'log', '--since', now().isoformat(timespec='seconds'))}`, and what is installed now with "
+        f"`{order(cfg, 'status')} --skill NAME`. "
+        'Files that only you have are taken to their place first; a `__pycache__` is just deleted.', '',
         f"If one that you brought does not serve: `{order(cfg, 'undo', *of)} --skill NAME --reason '...' --transaction "
         'TRANSACTION`, with the one that `bring` or `log` said.', '',
         'End with one line that says what you decided.'])
@@ -327,11 +327,11 @@ DONE = {'brought': 'brought', 'undone': 'went back from it', 'keep': 'left as it
         'bring': 'to be brought'}
 
 
-def log(cfg, start, end):
+def log(cfg, start, end, until=None):
     """What the installer kept between two moments, in whole seconds as it writes them. Raises Refused when it cannot be read."""
     if not installer_file(cfg).exists():
         return []  # nothing has been compared, so nothing was asked
-    entries = installer(cfg, settings(cfg), time.monotonic() + LOG_SECONDS, 'log', '--since',
+    entries = installer(cfg, settings(cfg), until or time.monotonic() + LOG_SECONDS, 'log', '--since',
                         start.isoformat(timespec='seconds'))[1]['entries']
     return [one for one in entries if sueno_watch.iso_time(one['at']) < end]
 
@@ -387,7 +387,8 @@ def report(cfg, day):
 
 
 def write_part(cfg, day):
-    """This step's own part of the report, beside its record. It is written again each time that something changes."""
+    """This step's own part of the report, beside its record. The close writes it; the sleep does not
+    wait for the installer again."""
     path = Path(cfg['watch']['state_dir']) / 'skills-report.md'
     text = f'# Skills · {day}\n\n' + ''.join(f'- {line}\n' for line in report(cfg, day))
     path.write_text(text)

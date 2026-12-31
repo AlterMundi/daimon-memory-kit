@@ -110,6 +110,8 @@ if a.action == 'compare':
     found = compare(a.all)
     print(json.dumps(found))
     sys.exit(3 if found['mine'] + found['newer'] + found['absent'] else 0)
+elif a.action == 'status':
+    print(json.dumps(kept['installed'][a.skill]))
 elif a.action == 'log':
     print(json.dumps(dict(entries=[one for one in kept['log'] if one['at'] >= a.since])))
 elif a.action == 'undo':
@@ -265,6 +267,9 @@ class Skills:
         """What the being would type, from the text of the question and nothing else."""
         text = asked['payload']['text']
         [first] = re.findall(r'^`(git .*)`$', text, re.M)
+        if what == 'status':
+            [order] = re.findall(r'`(\S+ -B -I \S+ status [^`]*)`', text)
+            return subprocess.run(order.replace('NAME', name), shell=True, capture_output=True, text=True)
         if what == 'undo':
             [order] = re.findall(r'`(\S+ -B -I \S+ undo [^`]*)`', text)
             order = order.replace('NAME', name).replace('TRANSACTION', transaction or '')
@@ -332,6 +337,8 @@ def test_going_back_from_one_that_was_brought(skills):
     skills.sleep()
     [asked] = skills.asked()
     transaction = json.loads(skills.does(asked, 'bring', 'alpha').stdout)['transaction']
+    seen = skills.does(asked, 'status', 'alpha')
+    assert seen.returncode == 0 and transaction in seen.stdout, seen.stderr
     done = skills.does(asked, 'undo', 'alpha', 'it did not serve', transaction)
     assert done.returncode == 0, done.stderr
     assert skills.text('alpha') == 'one' and 'alpha: went back from it. it did not serve' in skills.report()
@@ -344,7 +351,7 @@ def test_what_was_decided_and_not_done_is_shown_again_with_its_contents(skills, 
     (skills.s.tmp / 'flagcli/flag-journal.json').write_text('[]')
     skills.next_sleep(monkeypatch)
     [asked] = skills.asked()
-    assert '`delta`: decided before (upload), and not done yet' in asked['payload']['text']
+    assert '`delta`: you had decided upload and it is not done yet' in asked['payload']['text']
     skills.edit('delta', 'edited later')
     done = skills.does(asked, 'keep', 'delta')
     assert done.returncode == 2 and 'content_changed_since_compared' in done.stderr
@@ -399,6 +406,23 @@ def test_a_comparison_that_fails_or_gets_stuck_and_the_sleep_does_the_same(skill
     assert skills.s.current_wake()['state'] == 'done' and len(skills.s.pending()) == 1
     skills.s.owner_collects()
     assert len(skills.s.rows()) == 1
+
+
+def test_all_that_is_done_before_the_sleep_collects_has_one_limit(skills, monkeypatch):
+    differs(skills)
+    skills.sleep()
+    limits, real = [], sleep_skills.run
+
+    def seen(command, until, **how):
+        limits.append(until)
+        return real(command, until, **how)
+    monkeypatch.setattr(sleep_skills, 'run', seen)
+    monkeypatch.setattr(sleep_skills, 'SECONDS', 2)
+    skills.gh(sleep=60)
+    said = skills.next_sleep(monkeypatch)
+    assert said == ['skills: the comparison failed (out_of_time); nothing was compared',
+                    'skills: what was done with them could not be read (out_of_time)']
+    assert len(limits) > 2 and len(set(limits)) == 1
 
 
 def test_pull_requests_that_cannot_be_seen_are_said_and_the_rest_is_compared(skills):

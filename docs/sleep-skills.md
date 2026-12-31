@@ -10,7 +10,8 @@ the installation are the ones of the repository of skills (its `scripts/skills_u
 ## In the sleep
 
 1. After the checks of the sleep (STOP, its wake, the human's return) and before it collects anything, the repository is fetched
-   and compared with what is installed. It has three minutes in all, and what it started ends with it. It runs once in a day
+   and compared with what is installed. All of it, also reading what was done since the last time, has three minutes in all, and
+   what it started ends with it. It runs once in a day
    (from 06:00 UTC to 06:00 UTC), whatever comes of it, also if the sleep is resumed.
 2. After the writing, if something waits for a decision, the question goes to [the sleep's own
    conversation](sueno.md#the-sleeps-own-conversation). The sleep does not wait for the answer. No differences, no question: no
@@ -43,7 +44,7 @@ looks in the installer's `log`, which says it.
 
 ## The report
 
-`skills-report.md`, in the `state_dir` of the watcher, is this step's own part of the report of the day: what was brought, left,
+`skills-report.md`, in the `state_dir` of the watcher, is this step's own part of the report of the day, written by its close: what was brought, left,
 undone and chosen to be shared, each with its reason, as the installer kept it; what was not decided; and how many pull requests are
 open, told apart if they went up two nights in a row. `sleep_skills.py report --day` says the one of any of the last 14 days: of
 each skill the installer keeps only the last decision that was not an installation. The report of each sleep also says what was done
