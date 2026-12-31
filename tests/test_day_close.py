@@ -9,15 +9,18 @@ import subprocess
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import day_close
+import harvest_sueno
 import sueno_watch
 from periodic_backups import Baselines
 
 ROOT = Path(__file__).resolve().parents[1]
 UTC, MIN = dt.timezone.utc, dt.timedelta(minutes=1)
+HARVEST = 'dmk-harvest-sueno.service'
 
 
 class Being:
@@ -37,10 +40,12 @@ class Being:
         self.we = dict(state_dir=str(path / 'we'), binding=str(path / 'b'), backup_config=str(path / 'b'),
                        bodies=dict(laptop=dict(memory=['true']), phone=dict(memory=['true'])))
         self.day = dict(file=str(self.file), worker_profile=str(path / 'worker.json'), we_config=str(path / 'we.json'))
-        self.units = {day_close.EXCHANGE: self.exchanges, day_close.WORKER: self.copies, day_close.UNIT: lambda: 0}
+        self.units = {day_close.EXCHANGE: self.exchanges, day_close.WORKER: self.copies, day_close.UNIT: lambda: 0,
+                      HARVEST: lambda: 0}
         self.pool = Baselines(self.worker['database'], self.worker['snapshots'])
         self.save()
         monkeypatch.setattr(day_close.subprocess, 'run', self.systemctl)
+        monkeypatch.setattr(sueno_watch, 'read_sources', lambda cfg, since: [])
 
     def save(self):
         for name, value in (('worker', self.worker), ('we', self.we), ('sueno', dict(
@@ -79,9 +84,18 @@ class Being:
         sueno_watch.write_json(self.path / 'watch/watch.json', dict(
             {} if ago is None else dict(last_sleep_completed_at=(self.now - ago).isoformat()), **more))
 
-    def check(self):
+    def sleeps(self, state='sleeping', **more):
+        """A wake that the watcher has as active, with no person back since."""
+        path = self.path / 'watch/wakes/w.json'
+        at = (self.now - MIN).isoformat()
+        sueno_watch.write_json(path, dict(id='w', state=state, trigger='silence', at=at, period='p',
+                                          last_human_turn=dict(at=at), **more))
+        self.watch(dt.timedelta(days=2), active=str(path))
+
+    def check(self, dry_run=False):
+        """The whole check of the watcher. Returns the units that it started."""
         self.started.clear()
-        sueno_watch.close_day(self.cfg, False)
+        sueno_watch.run(self.cfg, SimpleNamespace(action='check', dry_run=dry_run))
         return list(self.started)
 
     def close(self):
@@ -131,39 +145,96 @@ def test_a_day_with_no_sleep_is_closed_at_the_latest_hour(being):
     assert being.said()['trigger'] == 'latest' and being.said()['sleep']['state'] == 'none_this_day'
 
 
-def test_the_latest_hour_waits_for_a_sleep_in_progress(being, monkeypatch):
-    being.watch(dt.timedelta(days=2), active='/wake.json')
+def test_the_latest_hour_waits_for_a_sleep_in_progress(being):
     being.latest_in = -MIN
-    assert being.check() == []
+    being.sleeps()
+    assert being.check() == [HARVEST]
     being.watch(dt.timedelta(days=2))
     assert being.check() == [day_close.UNIT]
-    being.watch(dt.timedelta(days=2), active='/wake.json')  # one that begins before the unit does
+    being.sleeps()  # one that begins before the unit does
     assert being.close() == 0 and being.started == [] and not being.file.exists()
-    being.watch(MIN)
+    being.sleeps('done', ended_at=being.now.isoformat())
     assert being.check() == [day_close.UNIT]  # it was not spent
     assert being.close() == 0 and being.said()['sleep']['state'] == 'done'
 
 
-@pytest.mark.parametrize('how', ['STOP', 'it does not end'])
-def test_a_sleep_that_will_not_write_holds_no_day_for_ever(being, how):
-    being.watch(dt.timedelta(days=2), active='/wake.json')
+def test_after_the_wait_only_the_close_is_started_and_the_sleep_goes_on_later(being):
+    being.latest_in = -day_close.SLEEP_WAITED - MIN
+    being.sleeps()
+    assert being.check() == [day_close.UNIT]
+    assert being.close() == 0 and being.said()['sleep']['state'] == 'in_progress'
+    assert being.check() == [HARVEST]
+
+
+def test_a_sleep_that_cannot_be_started_keeps_no_due_close_from_being_asked(being):
+    being.units[HARVEST] = lambda: 1
+    being.sleeps()
     being.latest_in = -MIN
-    if how == 'STOP':
-        (being.path / 'outbox').mkdir()
-        (being.path / 'outbox/STOP').touch()
-    else:
-        being.latest_in = -day_close.SLEEP_WAITED - MIN
+    with pytest.raises(subprocess.CalledProcessError):
+        being.check()  # waited for still
+    being.latest_in = -day_close.SLEEP_WAITED - MIN
+    assert being.check() == [day_close.UNIT]
+
+
+def test_under_stop_a_sleep_is_not_waited_for(being):
+    being.sleeps()
+    being.latest_in = -MIN
+    (being.path / 'outbox').mkdir()
+    (being.path / 'outbox/STOP').touch()
     assert being.check() == [day_close.UNIT]
     assert being.close() == 0 and being.said()['sleep']['state'] == 'in_progress'
 
 
-def test_no_sleep_starts_while_the_day_is_closed(being, monkeypatch, capsys):
-    being.watch(dt.timedelta(days=2))
-    monkeypatch.setattr(sueno_watch, 'read_sources', lambda cfg, since: [])
-    with day_close.alone(being.cfg):
+def night(being, monkeypatch, does):
+    """A run of the sleep pipeline, that does this when it is its turn."""
+    ran = []
+    monkeypatch.setattr(harvest_sueno, 'load', lambda path: (being.cfg, None, None))
+    monkeypatch.setattr(harvest_sueno, 'night', lambda *_: ran.append(does()))
+    assert harvest_sueno.main(['night', '--config', '/x']) == 0
+    return len(ran)
+
+
+def test_a_run_of_the_sleep_writes_nothing_while_the_day_is_closed(being, monkeypatch):
+    """One already admitted, when the wait is over: with both at once the file named a copy without the last writing."""
+    being.latest_in = -day_close.SLEEP_WAITED - MIN
+    being.sleeps()
+    monkeypatch.setattr(sueno_watch.time, 'monotonic', lambda clock=iter(range(0, 10**6, 3)): next(clock))
+    monkeypatch.setattr(sueno_watch.time, 'sleep', lambda _: None)
+    tried = []
+
+    def copies():
+        code = being.copies()
+        tried.append((night(being, monkeypatch, being.lives), sueno_watch.whose_turn(being.cfg)))
         assert sueno_watch.check(being.cfg, False) == 'hold: the day is being closed'
-        assert being.close() == 0 and being.started == []  # nor a second close
-    assert sueno_watch.check(being.cfg, False) != 'hold: the day is being closed'
+        return code
+    being.units[day_close.WORKER] = copies
+    assert being.close() == 0
+    assert tried == [(0, 'close')] and HARVEST not in being.started and being.rows() == (1, 1)
+    assert night(being, monkeypatch, being.lives) == 1  # and its sleep is not lost
+
+
+def test_the_close_waits_for_the_run_that_is_writing(being, monkeypatch):
+    being.latest_in = -day_close.SLEEP_WAITED - MIN
+    being.sleeps()
+    holds = sueno_watch.turn(being.cfg, sueno_watch.SLEEP)
+    assert holds.__enter__()
+    assert sueno_watch.whose_turn(being.cfg) == 'sleep'
+    assert being.check() == [day_close.UNIT]  # asked all the same
+
+    def ends(_):  # the run writes its last, ends its sleep, and its process ends
+        being.lives()
+        being.sleeps('done', ended_at=dt.datetime.now(UTC).isoformat())
+        holds.__exit__(None, None, None)
+    monkeypatch.setattr(sueno_watch.time, 'sleep', ends)
+    assert being.close() == 0
+    assert being.said()['sleep']['state'] == 'done' and being.rows() == (2, 2)
+
+
+def test_a_run_that_never_ends_leaves_the_day_open(being, monkeypatch, capsys):
+    monkeypatch.setattr(day_close, 'PIPELINE_SECONDS', 0)
+    with sueno_watch.turn(being.cfg, sueno_watch.SLEEP):
+        assert being.close() == 1 and being.started == [] and not being.file.exists()
+    assert 'another run did not end' in capsys.readouterr().err
 
 
 def old(being):
@@ -284,20 +355,38 @@ def test_a_start_that_was_refused_or_cut_is_asked_once_and_is_not_of_the_sleep(b
     assert being.check() == [day_close.UNIT]
 
 
-def test_a_wrong_configuration_is_said_and_holds_no_sleep(being, capsys):
-    being.cfg['day'] = dict(file='/x')
-    assert sueno_watch.being_closed(being.cfg) is False
+def test_a_start_out_of_time_is_not_said_to_have_failed(being):
+    being.watch(MIN)
+    being.units[day_close.UNIT] = lambda: (_ for _ in ()).throw(subprocess.TimeoutExpired('systemctl', 30))
+    being.check()
     assert being.check() == []
+    assert sueno_watch.read_json(being.path / 'watch/day.json', {})['asked']['sleep']['result'] == 'unknown'
+
+
+def test_a_wrong_configuration_is_said_and_holds_no_sleep(being, capsys):
+    being.sleeps()
+    being.cfg['day'] = dict(file='/x')
+    assert being.check() == [HARVEST]
     assert 'could not be asked for' in capsys.readouterr().out
     being.cfg.pop('day')
-    assert being.check() == [] and capsys.readouterr().out == ''
+    assert being.check() == [HARVEST] and 'could not' not in capsys.readouterr().out
 
 
-def test_a_dry_run_writes_and_starts_nothing(being, capsys):
-    being.watch(MIN)
-    sueno_watch.close_day(being.cfg, True)
-    assert 'dry_run' in capsys.readouterr().out and being.started == []
-    assert not (being.path / 'watch/day.json').exists()
+def tree(path):
+    return {str(p): p.read_bytes() if p.is_file() else None for p in sorted(path.rglob('*'))}
+
+
+@pytest.mark.parametrize('how', ['nothing yet', 'due', 'in progress', 'being closed'])
+def test_a_dry_check_writes_and_starts_nothing(being, how):
+    {'nothing yet': lambda: None, 'due': lambda: being.watch(MIN), 'in progress': being.sleeps,
+     'being closed': lambda: being.watch(MIN)}[how]()
+    if how == 'being closed':
+        with sueno_watch.turn(being.cfg, sueno_watch.CLOSE):
+            before = tree(being.path)
+            assert being.check(dry_run=True) == [] and tree(being.path) == before
+        return
+    before = tree(being.path)
+    assert being.check(dry_run=True) == [] and tree(being.path) == before
 
 
 def test_the_day_and_its_latest_hour():

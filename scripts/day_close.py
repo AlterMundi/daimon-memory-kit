@@ -9,9 +9,7 @@ that already do them: each is started, waited for, and judged by what that run l
 Documented in docs/day-close.md.
 """
 import argparse
-import contextlib
 import datetime as dt
-import fcntl
 import json
 import os
 import subprocess
@@ -28,6 +26,7 @@ UNIT, EXCHANGE, WORKER = 'dmk-day-close.service', 'dmk-we-exchange.service', 'hm
 DAY_STARTS, LATEST = dt.timedelta(hours=6), dt.timedelta(hours=17)
 SLEEP_WAITED = dt.timedelta(hours=3)  # after the latest hour, for a sleep that does not end: a copy a day comes first
 STEP_SECONDS = 2.5 * 3600  # the exchange may take two hours, and says so by its own limit
+PIPELINE_SECONDS = 25 * 60  # a run of the sleep pipeline lives 20 minutes at most, by its unit
 
 
 # --- the day, and when it is asked for
@@ -76,32 +75,16 @@ def note(cfg, today, trigger, **fields):
     write_json(asked_file(cfg), dict(day=today, asked=every))
 
 
-@contextlib.contextmanager
-def alone(cfg):
-    """True for the one that closes the day; False when another is closing it."""
-    path = Path(cfg['watch']['state_dir']) / 'day.lock'
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(path, 'a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-        else:
-            yield True
+def sleep_now(cfg, state):
+    """The record of the sleep that the watcher has as active, or None. One that ended may not be taken off there yet."""
+    return read_json(Path(absolute_path(state['active'], 'state watch.json active')), {}) if state.get('active') else None
 
 
-def closing(cfg):
-    """Whether the day is being closed now: no sleep starts or goes on meanwhile."""
-    if settings(cfg) is None:
-        return False
-    with alone(cfg) as free:
-        return not free
-
-
-def sleeping(cfg, state, at):
+def waits(cfg, wake, at):
     """Whether a sleep in progress is waited for. Under STOP it writes nothing more, and one that does not end is waited for
     until SLEEP_WAITED after the latest hour."""
-    return bool(state.get('active')) and not sueno_watch.stop_present(cfg) and at < latest_of(day_of(at)) + SLEEP_WAITED
+    return (wake is not None and wake.get('state') == 'sleeping' and not sueno_watch.stop_present(cfg)
+            and at < latest_of(day_of(at)) + SLEEP_WAITED)
 
 
 def due(cfg, state):
@@ -111,7 +94,7 @@ def due(cfg, state):
     if day is None:
         return None
     today, slept = day_of(at), sueno_watch.last_sleep(state)
-    if closed(day) == today or sleeping(cfg, state, at):
+    if closed(day) == today or waits(cfg, sleep_now(cfg, state), at):
         return None
     before = asked(cfg, today)
     if at >= latest_of(today):
@@ -123,7 +106,7 @@ def ask(cfg, state, dry_run=False):
     """What the watcher does at the end of each check. It is kept before the unit is started: one that was refused, or that
     nobody knows if it started, is not asked for again by the same reason."""
     found = due(cfg, state)
-    if found is None or closing(cfg):
+    if found is None or sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE:
         return None
     today, trigger = found
     said = dict(day=today, trigger=trigger, started=UNIT)
@@ -133,7 +116,8 @@ def ask(cfg, state, dry_run=False):
     try:
         subprocess.run(['systemctl', '--user', 'start', '--no-block', UNIT], check=True, timeout=30, capture_output=True)
     except (OSError, subprocess.SubprocessError) as error:
-        note(cfg, today, trigger, result='not_started')
+        # Out of time, nobody knows whether it started; either way this reason does not ask again.
+        note(cfg, today, trigger, result='unknown' if isinstance(error, subprocess.TimeoutExpired) else 'not_started')
         return dict(said, started=None, error=type(error).__name__)
     return said
 
@@ -203,18 +187,21 @@ def run(cfg):
     day = settings(cfg)
     if day is None:
         raise ValueError('sueno.json has no day block')
-    with alone(cfg) as free:
-        if not free:
-            return 'the day is being closed already'
-        at = now()
+    with sueno_watch.turn(cfg, sueno_watch.CLOSE, wait=PIPELINE_SECONDS) as mine:
+        if not mine:
+            raise ValueError('another run did not end')
+        at = now()  # and everything is read after the wait: a sleep may have ended in it
         today, state = day_of(at), read_json(sueno_watch.state_path(cfg), {})
         if closed(day) == today:
             return f'{today} was closed already'
+        wake = sleep_now(cfg, state)
         trigger = next((why for why in ('latest', 'sleep') if why in asked(cfg, today)), 'by_hand')
-        if sleeping(cfg, state, at):  # it began after this was asked for: it is asked again when that ends
+        if waits(cfg, wake, at):  # it began after this was asked for: it is asked again when that ends
             note(cfg, today, trigger)
             return 'a sleep is in progress; the day is closed after it'
         slept = sueno_watch.last_sleep(state)
+        if wake and wake.get('state') == 'done':
+            slept = iso_time(wake['ended_at'])
         here = slept is not None and day_of(slept) == today
         note(cfg, today, trigger, began_at=at.isoformat())
         try:
@@ -225,7 +212,7 @@ def run(cfg):
             raise
         write_json(Path(day['file']), dict(
             schema=SCHEMA, day=today, state='closed', trigger=trigger, closed_at=now().isoformat(),
-            sleep=dict(state='in_progress' if state.get('active') else 'done' if here else 'none_this_day',
+            sleep=dict(state='in_progress' if wake and wake.get('state') == 'sleeping' else 'done' if here else 'none_this_day',
                        ended_at=slept.isoformat() if slept else None),
             we=we, tribe=dict(state='no_automatic_step'), backup=copy))
         note(cfg, today, trigger, result='closed')

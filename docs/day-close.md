@@ -21,12 +21,18 @@ clock beside it:
 Each of the two asks once in a day, whatever comes of it, also when systemd refused to start the unit. What was asked and how it
 went is in `day.json`, beside the watcher's state. Nothing that goes wrong here is of the sleep: the watcher says it and goes on.
 
-A closed day starts nothing. Neither does a sleep in progress: the day is closed when it ends. Meanwhile the day is being closed,
-no sleep starts or goes on. Under STOP a sleep writes nothing, so it is not waited for; one that does not end is waited for until
-20:00 UTC, and then the file says `in_progress`.
+A closed day starts nothing. Neither does a sleep in progress: the day is closed when it ends. Under STOP a sleep writes nothing, so
+it is not waited for. One that does not end is waited for until 20:00 UTC; then the file says `in_progress`, and the sleep goes on
+after the close.
 
-`interval_seconds` of the backup has to be 43200 (12 hours). From a close at the latest hour to the next one there are at least
-13, and with 24 the worker would find that no copy is due.
+**One writes at a time.** A run of the sleep pipeline and the close share one turn (`turn.lock`, beside the watcher's state), and
+each holds it for as long as its process lives. The close waits for a run that is writing, at most the time that its unit gives
+it; a run that finds the close at work does nothing, and the next check goes on with that sleep. A check that asks for the close
+starts no sleep.
+
+`interval_seconds` of the backup has to be 43200 (12 hours): with 24 the worker would find that no copy is due, since a sleep can
+close the next day earlier than this one. After a close as late as 20:00 UTC, one of the first hours of the next day may still
+find it so; that day is then closed at the latest hour.
 
 A sleep writes the answers to what an earlier sleep asked, and asks again. So what is asked tonight is written by the next
 sleep, and is in the copy after that one.

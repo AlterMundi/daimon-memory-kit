@@ -50,12 +50,14 @@ human: no wake is presented as a human's request.
 import argparse
 import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import re
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -538,7 +540,7 @@ def quiet_hour(events, at, days):
     return [h for h in range(24) if counts[h] == fewest], counts
 
 
-def check(cfg, dry_run):
+def check(cfg, dry_run, close_asked=False):
     watch, at = cfg['watch'], now()
     state = read_json(state_path(cfg), {})
     if 'created_at' not in state:  # kept from the first check: it says since when a sleep could have ended
@@ -571,7 +573,7 @@ def check(cfg, dry_run):
     if stop_present(cfg):  # before a wake is spent or a pipeline started: STOP holds everything
         return report('hold: STOP is present; remove it after review', stop=str(stop_file(cfg)),
                       wake=str(wake_path) if wake else None, **told)
-    if being_closed(cfg):
+    if close_asked or whose_turn(cfg) == CLOSE:
         return report('hold: the day is being closed', wake=str(wake_path) if wake else None, **told)
     if wake is not None:
         return start_pipeline(cfg, dry_run, 'sleep in progress', wake_path, **told)
@@ -638,34 +640,61 @@ def start_pipeline(cfg, dry_run, what, wake_path, **fields):
     return report(what, wake=str(wake_path), started=unit, **fields)
 
 
-def day_close():
-    """The close of the day (docs/day-close.md), imported only for a being that has it."""
-    if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import day_close
-    return day_close
+SLEEP, CLOSE = 'sleep', 'close'
 
 
-def being_closed(cfg):
-    if cfg.get('day') is None:
-        return False
+@contextlib.contextmanager
+def turn(cfg, who, wait=5):
+    """The one turn to write that a run of the sleep pipeline and the close of the day share, held for as long as that run
+    lives. True for who has it; False when the other did not leave it in `wait` seconds. A sleep with no run holds nothing."""
+    path = Path(cfg['watch']['state_dir']) / 'turn.lock'
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    limit = time.monotonic() + wait
+    with open(path, 'a+') as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= limit:
+                    yield False
+                    return
+                time.sleep(min(1, max(0, limit - time.monotonic())))
+        lock.truncate(0)
+        lock.write(who)
+        lock.flush()
+        yield True
+
+
+def whose_turn(cfg):
+    """SLEEP or CLOSE while one of them runs, or None. It writes nothing, not even the lock's file."""
     try:
-        return day_close().closing(cfg)
-    except Exception:  # noqa: BLE001 - what is wrong with it is told by `close_day`, and holds no sleep
-        return False
+        with open(Path(cfg['watch']['state_dir']) / 'turn.lock') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return lock.read() or None
+    except FileNotFoundError:
+        pass
+    return None
 
 
 def close_day(cfg, dry_run):
-    """Ask for the close of the day when it is due. Nothing that goes wrong with it is of the sleep."""
+    """Ask for the close of the day (docs/day-close.md) when it is due, and say whether it was. Nothing that goes wrong with
+    it is of the sleep."""
     if cfg.get('day') is None:
-        return
+        return False
     try:
-        asked = day_close().ask(cfg, read_json(state_path(cfg), {}), dry_run)
+        if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import day_close
+        asked = day_close.ask(cfg, read_json(state_path(cfg), {}), dry_run)
     except Exception as error:  # noqa: BLE001
         report('the close of the day could not be asked for', error=type(error).__name__)
-        return
+        return False
     if asked:
         report('the day is asked to be closed', **asked)
+    return bool(asked and asked['started'])
 
 
 def report(state, **fields):
@@ -695,8 +724,12 @@ def main():
 
 def run(cfg, a):
     if a.action == 'check':
-        check(cfg, a.dry_run)
-        close_day(cfg, a.dry_run)
+        asked = close_day(cfg, a.dry_run)  # first: what goes wrong with a sleep keeps no due close from being asked
+        try:
+            check(cfg, a.dry_run, close_asked=asked)
+        finally:
+            if not asked:  # a sleep that this check saw ending
+                close_day(cfg, a.dry_run)
     else:
         try:
             events, running, read = human_turns(cfg, 2)
