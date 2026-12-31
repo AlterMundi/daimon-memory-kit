@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.33.0] — 2026-12-31
+
 - The one report of the day ([docs](docs/daily-report.md)): how the day closed, its sleeps, skills, exchange, tribe and backup, in one
   message to a conversation of the being that the harvest does not ask. It is sent once, when the day closes or when nothing more
   is waited for, and wakes a turn only when there is something to judge. It needs a core that knows `daily_report`. Nothing runs
