@@ -737,10 +737,23 @@ def _import(memory, con, entry, owner, legacy=None):
             "SELECT id FROM chapters WHERE record_uid=?", (mirror["target_uid"],)
         ).fetchone()
         if (
-            native
-            and digest(record(con, native["id"])) == mirror["applied_hash"]
-            and _continues(con, doc, json.loads(mirror["document"]))
+            not native
+            or digest(record(con, native["id"])) != mirror["applied_hash"]
         ):
+            continue
+        previous = json.loads(mirror["document"])
+        if _version(previous["record"]) == _version(source):
+            # The same version, reached by another history (it was written again after a restore): it is one.
+            con.execute(
+                "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
+                (origin, doc["logical_key"], wire(doc).decode()),
+            )
+            con.execute(
+                "INSERT INTO dmk_sync_bindings VALUES(?,?,?,0)",
+                (origin, mirror["target_uid"], mirror["applied_hash"]),
+            )
+            return native["id"], False
+        if _continues(con, doc, previous):
             continuing.append(native["id"])
     if len(set(continuing)) > 1:
         raise ValueError("ambiguous receiving correction; preserve variants")

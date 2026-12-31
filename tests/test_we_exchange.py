@@ -29,7 +29,7 @@ from pathlib import Path
 here = Path(__file__).parent
 args = sys.argv[1:]
 value = lambda name: args[args.index(name) + 1]
-assert os.read(int(value('--capability-key-fd')), 99) == b'a key' and value('--target-embodiment-id') == 'embodiment:cata'
+assert os.read(int(value('--capability-key-fd')), 99) == b'a key' and value('--target-embodiment-id') in ('embodiment:cata', 'embodiment:codex')
 assert args[args.index('sync'):][:2] == ['sync', 'peer-pull']
 with open(here / 'calls', 'a') as calls:
     calls.write(value('--sync-request-id') + '\n')
@@ -37,6 +37,12 @@ pages = json.loads((here / 'pages').read_text())
 if not pages:
     print('a private text', file=sys.stderr)
     sys.exit(4)
+if isinstance(pages[0], str):
+    (here / 'pages').write_text(json.dumps(pages[1:]))
+    if pages[0] == 'down':
+        sys.exit(4)
+    print(json.dumps(dict(schema='dm.cli.result/v1', response=dict(ok=False, error=dict(code=pages[0], retryable=False)))))
+    sys.exit(3)
 (here / 'pages').write_text(json.dumps(pages[1:] or [[0, False]]))
 print(json.dumps(dict(schema='dm.cli.result/v1', response=dict(ok=True, result=dict(events=pages[0][0], more=pages[0][1])))))
 '''
@@ -121,8 +127,12 @@ def peer(two):
     (root / 'daimon').write_text(PEER.format(python=sys.executable))
     (root / 'daimon').chmod(0o755)
     (root / 'key').write_text('a key')
-    lane = dict(command=[str(root / 'daimon')], key_file=str(root / 'key'), target='embodiment:cata')
-    return SimpleNamespace(lane=lane, pages=lambda *pages: (root / 'pages').write_text(json.dumps(pages)),
+
+    def enrol(body, at='client.json'):
+        (root / at).write_text(json.dumps(dict(expected_server=dict(embodiment_id=body))))
+        return dict(command=[str(root / 'daimon'), '--client-config', str(root / at)], key_file=str(root / 'key'), target='embodiment:cata')
+    return SimpleNamespace(lane=enrol('embodiment:here'), enrol=enrol, another=lambda body: enrol(body, 'other.json'),
+                           pages=lambda *pages: (root / 'pages').write_text(json.dumps(pages)),
                            calls=lambda: (root / 'calls').read_text().split())
 
 
@@ -428,6 +438,230 @@ def test_bodies_that_share_a_memory_exchange_only_events(two, peer):
     assert two.here.exchange() == '/we codex: 2 new events\n'
 
 
+# What the being's signed list of bodies changes (SabioFable, 2026-12-30). daimon-matrix verifies and applies it.
+
+@pytest.fixture
+def waits(monkeypatch):
+    """What it slept, on a clock that only the sleeps (and a test) move."""
+    waits = type('Waits', (list,), dict(spent=0))()
+    monkeypatch.setattr(we_exchange, 'time', SimpleNamespace(
+        sleep=waits.append, monotonic=lambda: sum(waits) + waits.spent))
+    return waits
+
+
+def test_the_wait_for_a_restart_counts_what_the_asking_takes(two, peer, waits, monkeypatch, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane])))
+    peer.pages('authority_update_pending')
+    real, limits = subprocess.run, []
+
+    def hangs(command, **how):
+        if not limits:
+            limits.append(how['timeout'])
+            return real(command, **how)
+        limits.append(how['timeout'])
+        waits.spent += min(45, how['timeout'])
+        raise subprocess.TimeoutExpired(command, how['timeout'])
+    monkeypatch.setattr(subprocess, 'run', hangs)
+    assert 'did not come back' in in_process(two, capsys)
+    assert sum(waits) + waits.spent == 120 and limits == [120, 110, 55]
+
+
+@pytest.mark.parametrize('code', ['embodiment_retired', 'authority_chain_rejected'])
+def test_a_refusal_that_arrives_while_the_body_is_enrolled_again_is_not_of_the_new_one(two, peer, worker, monkeypatch, capsys, code):
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane])), alerts_worker_profile=worker)
+    peer.pages(code, [3, False])
+    real = subprocess.run
+
+    def replaced(command, **how):
+        done = real(command, **how)
+        if 'peer-pull' in command:
+            peer.enrol('embodiment:here-again')
+        return done
+    monkeypatch.setattr(subprocess, 'run', replaced)
+    assert in_process(two, capsys) == '/we cata: 3 new events, 1 new records\n'
+    state = json.loads((two.here.root / 'we/we.json').read_text())
+    assert state['retired'] == state['refused'] == {} and told(two) == []
+
+
+@pytest.mark.parametrize('client', [None, '', '{"expected_server": {}}', '{"expected_server": {"embodiment_id": null}}'])
+@pytest.mark.parametrize('code, state', [('embodiment_retired', 'retired'), ('authority_chain_rejected', 'refused')])
+def test_what_is_known_of_a_body_stays_while_its_client_cannot_be_read(two, peer, worker, capsys, client, code, state):
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane])), alerts_worker_profile=worker)
+    peer.pages(code)
+    in_process(two, capsys)
+    [before], file = told(two), two.tmp / 'peer/client.json'
+    whole = file.read_text()
+    two.cata.add('A walk', 'by the river')
+    file.unlink() if client is None else file.write_text(client)
+    peer.pages()  # nor does its service answer
+    in_process(two, capsys)
+    assert told(two) == [before] and before[2] == 'open'
+    assert two.here.rows() == ([] if state == 'retired' else ['by the river'])
+    file.write_text(whole)
+    in_process(two, capsys)
+    assert told(two) == [before]
+    peer.enrol('embodiment:here-again')
+    peer.pages([3, False])
+    assert '3 new events' in in_process(two, capsys) and [row[2] for row in told(two)] == ['resolved']
+    assert two.here.rows() == ['by the river']
+
+
+def test_a_retired_body_stays_so_when_its_client_moves_and_then_goes_away(two, peer, worker, capsys):
+    two.cata.add('A walk', 'by the river')
+    use = lambda lane: two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[lane])), alerts_worker_profile=worker)
+    use(peer.lane)
+    peer.pages('embodiment_retired')
+    in_process(two, capsys)
+    [before] = told(two)
+    use(peer.another('embodiment:here'))
+    in_process(two, capsys)
+    record = json.loads((two.here.root / 'we/we.json').read_text())
+    assert len(record['clients']) == 2 and 'cata' not in record['bodies']  # known, and it does not count as an exchange
+    (two.tmp / 'peer/other.json').unlink()
+    in_process(two, capsys)
+    assert told(two) == [before] and before[2] == 'open' and two.here.rows() == [] and len(peer.calls()) == 1
+
+
+def test_what_the_list_of_bodies_did_is_told_before_the_next_try(two, peer, worker, monkeypatch, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane]), gone=dict(memory=['/nowhere/ssh'])), alerts_worker_profile=worker)
+    seen = []
+    monkeypatch.setattr(we_exchange, 'time', SimpleNamespace(sleep=lambda _: seen.append([row[:3:2] for row in told(two)])))
+    two.at(NOW - 8 * DAY)
+    in_process(two, capsys)      # since when `gone` is waited for: its week is told after the last try, not before
+    two.at(NOW)
+    peer.pages('authority_chain_rejected', [1, False])
+    in_process(two, capsys, '--tries', '2')
+    assert seen == [[('selection', 'open')]]
+    assert sorted(row[2] for row in told(two)) == ['open', 'resolved']  # its week, and the refusal that a later try closed
+    peer.pages('embodiment_retired')
+    in_process(two, capsys, '--tries', '2')
+    assert ('embodiment_retired', 'open') in seen[1]
+
+
+def test_a_notice_that_cannot_be_given_does_not_stop_the_exchange(two, peer, worker, monkeypatch, capsys):
+    import provider_status
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane, peer.another('embodiment:other')])),
+                       alerts_worker_profile=worker)
+    peer.pages('embodiment_retired', [2, False])
+    real, calls = provider_status.tell_worker, []
+
+    def busy(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError('locked')
+        real(*args)
+    monkeypatch.setattr(provider_status, 'tell_worker', busy)
+    said = in_process(two, capsys)
+    assert 'a notice could not be given yet (OperationalError)' in said and '2 new events, 1 new records' in said
+    assert [row[0] for row in told(two)] == ['embodiment_retired']
+
+
+def test_a_body_that_was_behind_restarts_and_goes_on_in_the_same_exchange(two, peer, waits, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane])))
+    peer.pages([128, True], 'authority_update_pending', 'down', 'down', [7, False])
+    assert in_process(two, capsys) == '/we cata: 135 new events\n'
+    assert waits == [10, 10, 10] and len(set(peer.calls())) == 5
+
+
+@pytest.mark.parametrize('pages, why, slept', [
+    (['authority_update_pending', 'authority_update_pending', [7, False]], 'refused: authority_update_pending', 1),
+    (['authority_update_pending'] + ['down'] * 12 + [[7, False]], 'did not come back', 12),
+    (['authority_chain_rejected'], 'refused: authority_chain_rejected', 0),
+    (['authority_update_needs_endpoint'], 'refused: authority_update_needs_endpoint', 0),
+    (['authority_update_not_retained'], 'refused: authority_update_not_retained', 0),
+    (['peer_transport_rejected'], 'refused: peer_transport_rejected', 0)])
+def test_a_refusal_that_changes_nothing_is_said_and_asked_again_the_next_day(two, peer, waits, capsys, pages, why, slept):
+    two.here.configure(dict(cata=dict(events=[peer.lane])))
+    peer.pages(*pages)
+    said = in_process(two, capsys)
+    assert '1 of 1 not brought whole' in said and why in said and len(waits) == slept
+    peer.pages([7, False])
+    assert in_process(two, capsys) == '/we cata: 7 new events\n'
+
+
+def test_a_retired_body_asks_nothing_more_and_is_not_told_as_silent(two, peer, capsys):
+    two.cata.add('A walk', 'by the river')
+    two.here.configure(dict(cata=dict(memory=two.cata.serve, events=[peer.lane])))
+    peer.pages('embodiment_retired')
+    said = in_process(two, capsys, '--tries', '3')
+    assert 'retired by its being' in said and 'not brought whole' not in said and two.here.rows() == []
+    two.at(NOW + 30 * DAY)
+    said = in_process(two, capsys)
+    assert said.startswith('/we cata: nothing is asked, the body here that did was retired by its being\n')
+    assert '1 open' in said and len(peer.calls()) == 1  # its retirement, and not also the seven days
+    peer.enrol('embodiment:here-again')
+    peer.pages([3, False])
+    assert in_process(two, capsys) == '/we cata: 3 new events, 1 new records\n'
+
+
+def test_one_retired_body_of_several_does_not_stop_the_others(two, peer, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane, peer.another('embodiment:other')])))
+    peer.pages('embodiment_retired', [2, False])
+    assert in_process(two, capsys).startswith(
+        '/we cata: a body here was retired by its being and asks no more, 2 new events\n')
+    peer.pages([1, False])
+    assert in_process(two, capsys).startswith('/we cata: 1 new events\n') and len(peer.calls()) == 3
+    state = json.loads((two.here.root / 'we/we.json').read_text())
+    assert 'good_at' in state['bodies']['cata'] and list(state['retired']) == ['embodiment:here']
+
+
+@pytest.mark.parametrize('note, known', [
+    (dict(event='embodiment_retired', embodiment_id='embodiment:here'), True),
+    (dict(event='embodiment_retired', embodiment_id='embodiment:other'), False), ('not json', False), (None, False)])
+def test_a_body_that_learned_of_its_retirement_elsewhere_is_known_by_the_note_it_left(two, peer, capsys, note, known):
+    if note:
+        two.here.write('note.json', note)
+    two.here.configure(dict(cata=dict(events=[dict(peer.lane, retired_file=str(two.here.root / 'note.json'))])))
+    peer.pages()  # its service is not there
+    assert ('retired by its being' in in_process(two, capsys)) is known
+
+
+def told(two):
+    from capture_inbox import Inbox
+    from provider_status import safe_projection
+    return [(i['phase'], i['severity'], i['processing_state'], i['incident_id'], i['summary'])
+            for i in safe_projection(Inbox(two.tmp / 'capture.sqlite', dict(subject='fixture')))['items']]
+
+
+@pytest.fixture
+def worker(two):
+    from capture_inbox import Inbox
+    binding = dict(subject='fixture')
+    inbox = Inbox(two.tmp / 'capture.sqlite', binding)
+    return two.here.write('worker.json', dict(binding=two.here.write('worker-binding.json', binding), inbox=str(inbox.path)))
+
+
+def test_a_retirement_is_told_once_to_the_person_and_closes_when_it_leaves_the_configuration(two, peer, worker, capsys):
+    bodies = dict(cata=dict(events=[peer.lane]), codex=dict(events=[dict(peer.lane)]))
+    two.here.configure(bodies, alerts_worker_profile=worker)
+    peer.pages('embodiment_retired')
+    in_process(two, capsys)
+    two.at(NOW + 9 * DAY)
+    in_process(two, capsys)
+    [(phase, severity, state, incident, summary)] = told(two)
+    assert (phase, severity, state) == ('embodiment_retired', 'critical', 'open') and 'embodiment:here' in summary
+    peer.pages([0, False])
+    two.here.configure(dict(cata=dict(events=[peer.another('embodiment:other')])), alerts_worker_profile=worker)
+    in_process(two, capsys)
+    assert [(row[2], row[3]) for row in told(two)] == [('resolved', incident)]
+
+
+def test_a_change_that_was_not_applied_is_told_at_once_and_closes_when_that_body_pulls_again(two, peer, worker, capsys):
+    two.here.configure(dict(cata=dict(events=[peer.lane]), codex=dict(events=[dict(peer.lane, target='embodiment:codex')])),
+                       alerts_worker_profile=worker)
+    for pages, states in (((['authority_chain_rejected'] * 2), ['open']),              # both others: one notice
+                          (['authority_chain_rejected', [1, False]], ['open']),         # one of them still refuses
+                          ([[0, False], [0, False]], ['resolved']),
+                          (['peer_transport_rejected', [0, False]], ['resolved'])):     # as always: only in the journal
+        peer.pages(*pages)
+        in_process(two, capsys)
+        rows = told(two)
+        assert [row[2] for row in rows] == states
+    assert rows[0][:2] == ('selection', 'info') and len({row[3] for row in rows}) == 1
+
+
 def test_a_body_that_does_not_answer_is_tried_again_and_the_others_are_not(two, monkeypatch, capsys):
     two.cata.add('A walk', 'by the river')
     two.here.configure(dict(gone=dict(memory=['/nowhere/ssh', 'gone']), cata=dict(memory=two.cata.serve)))
@@ -487,7 +721,8 @@ def test_one_that_is_due_and_has_nowhere_to_be_told_says_so(two):
     dict(bodies={}), dict(bodies={'Cata/..': dict(memory=['x'])}), dict(bodies=dict(cata={})), dict(state_dir='~/we'),
     dict(binding='binding.json'), dict(backup_config=None), dict(bodies=dict(cata=dict(memory='ssh cata'))), dict(other=1),
     dict(legacy='x'), dict(bodies=dict(cata=dict(events=[]))), dict(bodies={'codex@cata': dict(memory=['x'])}),
-    dict(bodies=dict(cata=dict(memory=['x'], events=[]))), dict(bodies=dict(cata=dict(events=[dict(command=['x'])])))])
+    dict(bodies=dict(cata=dict(memory=['x'], events=[]))), dict(bodies=dict(cata=dict(events=[dict(command=['x'])]))),
+    dict(bodies=dict(cata=dict(events=[dict(command=['x'], key_file='/k', target='t')])))])
 def test_a_wrong_configuration_is_refused(two, wrong, capsys):
     two.here.write('we.json', dict(json.loads(Path(two.here.config).read_text()), **wrong))
     assert we_exchange.main(['run', '--config', two.here.config]) == 1

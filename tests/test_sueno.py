@@ -1132,7 +1132,9 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
         for cause in HARVEST_CAUSES if state in ('waiting', 'expired') else [None]:
             summary, action = harvest_notice(dict(good, state=state, cause=cause, until='2026-12-27T00:00:00Z',
                                                   **(dict(source='s' * 80, error='E' * 64) if state == 'unread' else {}),
-                                                  **(dict(source='s' * 80) if state == 'no_exchange' else {})))
+                                                  **(dict(source='s' * 80) if state in ('no_exchange', 'retired') else {}),
+                                                  **(dict(source='s' * 80, error='authority_update_needs_endpoint')
+                                                     if state == 'not_applied' else {})))
             assert len(summary) <= 280 and len(action) <= 500, (state, cause, len(summary))
     assert {code for _, code in HARVEST_PROBLEMS.values()} <= ALERTS_PROBLEM_CODES
     # A reader refuses its whole page for one code it does not know: these are what the first one knew.
@@ -1145,6 +1147,8 @@ def test_a_harvest_notice_is_built_only_from_checked_fields():
                 dict(state='edge', cause=None, until='a title'),
                 dict(state='unread', cause=None), dict(state='unread', cause=None, source='/a/path', error='OSError'),
                 dict(state='unread', cause=None, source='core:one', error='any text'),
+                dict(state='retired', cause=None, source='a title'), dict(state='retired', cause=None),
+                dict(state='not_applied', cause=None, source='embodiment:x', error='any'),
                 dict(state='no_exchange', cause=None), dict(state='no_exchange', cause=None, source='a title')):
         assert harvest_notice(dict(good, **bad)) is None
 

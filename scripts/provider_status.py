@@ -107,7 +107,15 @@ HARVEST_PROBLEMS = {'waiting': ('selection', 'dispatch_unresolved'), 'expired': 
                     'unread': ('selection', 'service_unavailable'),
                     'no_sleep': ('selection', 'service_unavailable'),
                     'no_exchange': ('selection', 'service_unavailable'),
-                    'open_checkpoint': ('selection', 'service_unavailable')}
+                    'open_checkpoint': ('selection', 'service_unavailable'),
+                    'not_applied': ('selection', 'service_unavailable'),
+                    # Its phase is what chooses the words for the person: the problem codes of Alerts are a closed list.
+                    'retired': ('embodiment_retired', 'service_unavailable')}
+NOT_APPLIED = {
+    'authority_chain_rejected': 'It does not follow from the list this body has, or a signature in it is not valid. Look at which '
+                                'body gave it and at the lists of both.',
+    'authority_update_needs_endpoint': 'It adds a body whose address it does not bring: that address is given by hand here.',
+    'authority_update_not_retained': 'It was valid and could not be kept: look at the disk and the permissions of this body.'}
 HARVEST_CAUSES = {
     'unanswered': 'it has not been answered',
     'held': 'its answer or its conversation is held',
@@ -136,7 +144,8 @@ def harvest_notice(harvest):
                 or (state in ('waiting', 'expired')) != (cause in HARVEST_CAUSES)
                 or state == 'unread' and not (SAFE_SOURCE.fullmatch(harvest['source'])
                                               and SAFE_TYPE.fullmatch(harvest['error']))
-                or state == 'no_exchange' and not SAFE_SOURCE.fullmatch(harvest['source'])):
+                or state in ('no_exchange', 'retired', 'not_applied') and not SAFE_SOURCE.fullmatch(harvest['source'])
+                or state == 'not_applied' and harvest['error'] not in NOT_APPLIED):
             return None
     except (KeyError, TypeError):
         return None
@@ -166,6 +175,15 @@ def harvest_notice(harvest):
         return (f'The recovery point of what other bodies of this being gave is open since {since}: it could not be closed.',
                 'What arrived is written; what fails is the backup of this memory. journalctl --user -u dmk-we-exchange.service '
                 f'says how it ended (operation we-{request}). It closes with the next run that can close it.')
+    if state == 'retired':
+        return (f'{harvest["source"]}, a body of this machine, was retired by its being (seen {since}): it signs nothing more '
+                'and exchanges nothing with the other bodies.',
+                'What it wrote is still on this machine. If it was meant, take it out of we.json and this closes. If it was not, '
+                'who signs for the being enrols a body here again.')
+    if state == 'not_applied':
+        return (f'{harvest["source"]}, a body of this machine, was given a change of its being\'s list of bodies and did not '
+                f'apply it ({harvest["error"]}, since {since}). Nothing changed here.',
+                NOT_APPLIED[harvest['error']] + ' It closes when this body pulls again without that refusal.')
     if state == 'edge':
         until = harvest.get('until')
         if not SAFE_SINCE.fullmatch(until or ''):
@@ -387,7 +405,7 @@ def safe_projection(inbox, *, after=0, limit=100):
         # Existing index incidents use "embedding" internally. Preserve their
         # journal history while exposing the shared receiving phase name.
         phase='index' if row['phase']=='embedding' else row['phase']
-        if phase not in {'capture','selection','organization','consolidation','index','backup'}:
+        if phase not in {'capture','selection','organization','consolidation','index','backup','embodiment_retired'}:
             raise ValueError('unsupported operational projection')
         if row['state'] not in {'open','resolved'}:
             raise ValueError('unsupported processing state')
@@ -411,6 +429,8 @@ def safe_projection(inbox, *, after=0, limit=100):
             items[-1].update(summary=notice[0],action=notice[1])
             if problem['harvest'].get('cause')=='read_by_hand':
                 items[-1].update(severity='info')
+            if problem['harvest']['state']=='retired':  # the person is told too
+                items[-1].update(severity='critical')
         if phase=='backup':
             items[-1]['summary']=('Periodic memory backup needs recovery; committed memory writes have separate receipts.'
                 if row['state']=='open' else 'Periodic memory backup protection restored.')
