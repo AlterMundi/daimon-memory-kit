@@ -28,6 +28,7 @@ LATEST = dt.timedelta(hours=17)     # the first sleep of a day has mostly ended 
 SLEEP_WAITED = dt.timedelta(hours=3)  # after the latest hour, for a sleep that does not end: a copy a day comes first
 PIPELINE_SECONDS = 25 * 60  # for the turn: a run of the sleep pipeline lives 20 minutes at most, by its unit
 STEP_SECONDS = 2.5 * 3600   # for a step: the exchange may take two hours, and says so by its own limit
+KEPT = 14  # days of which it is kept how each asking went: what ended late is told by the next report of the day
 
 # --- the day, and when it is asked for
 
@@ -60,19 +61,52 @@ def asked_file(cfg):
     return Path(cfg['watch']['state_dir']) / 'day.json'
 
 
-def asked(cfg, today):
-    """What was asked for today: {'sleep', 'latest' or 'by_hand': {asked_at, and how it went}}."""
+def every_day(cfg):
     kept = read_json(asked_file(cfg), {})
-    return kept.get('asked', {}) if kept.get('day') == today else {}
+    return dict(kept.get('before', {}), **({kept['day']: kept['asked']} if 'day' in kept else {}))
+
+
+def asked(cfg, today):
+    """What was asked for in a day: {'sleep', 'latest' or 'by_hand': {asked_at, and how it went}}."""
+    return every_day(cfg).get(today, {})
 
 
 def note(cfg, today, trigger, **fields):
     """Keep how an asking went; with no fields it is taken back, so that it is asked again."""
-    every = asked(cfg, today)
+    days = every_day(cfg)
+    every = days.setdefault(today, {})
     every[trigger] = dict(every.get(trigger, {}), **fields)
     if not fields:
         del every[trigger]
-    write_json(asked_file(cfg), dict(day=today, asked=every))
+    *before, last = sorted(days)[-KEPT:]
+    write_json(asked_file(cfg), dict(day=last, asked=days[last], before={day: days[day] for day in before}))
+
+
+def waits_its_turn(one, at):
+    return (one.get('result') in (None, 'unknown') and 'began_at' not in one
+            and at < iso_time(one['asked_at']) + dt.timedelta(seconds=PIPELINE_SECONDS + 60))
+
+
+def outcomes(cfg, day):
+    """How each asking of a day went: {trigger: {how, and what it kept}}. `how` is closed, not_closed, not_started, unknown
+    (nobody knows whether it started), going, or cut: it began, or waited, and nobody runs it any more."""
+    before, who = every_day(cfg), sueno_watch.whose_turn(cfg)
+    after, at, found = asked(cfg, day), now(), {}  # one that ended between the two: how is in the second
+    began = max((one['began_at'] for every in before.values() for one in every.values() if 'began_at' in one), default=None)
+    for trigger, one in before.get(day, {}).items():
+        ended = next((x for x in (one, after.get(trigger, {})) if x.get('result') not in (None, 'unknown')), None)
+        if ended:
+            one, how = ended, ended['result']
+        elif 'began_at' in one:
+            how = 'going' if who == sueno_watch.CLOSE and one['began_at'] == began else 'cut'
+        else:
+            how = 'going' if waits_its_turn(one, at) else one.get('result') or 'cut'
+        found[trigger] = dict(one, how=how)
+    file = read_json(Path(settings(cfg)['file']), {})  # written before it is kept here that it closed
+    if file.get('day') == day:
+        trigger = file.get('trigger', 'by_hand')
+        found[trigger] = dict(found.get(trigger, {}), how='closed', **{k: file[k] for k in ('closed_at', 'we', 'backup')})
+    return found
 
 
 def sleep_now(cfg, state):
@@ -92,9 +126,7 @@ def reserved(cfg):
     the turn is given the time that it has for that; one that began has it for as long as it holds the turn."""
     at = now()
     # Read before the turn is: the close keeps that it began after it has the turn, so one of the two always says it.
-    waited = any(one.get('result') in (None, 'unknown') and 'began_at' not in one
-                 and at < iso_time(one['asked_at']) + dt.timedelta(seconds=PIPELINE_SECONDS + 60)
-                 for one in read_json(asked_file(cfg), {}).get('asked', {}).values())
+    waited = any(waits_its_turn(one, at) for every in every_day(cfg).values() for one in every.values())
     return waited or sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE
 
 
@@ -201,7 +233,9 @@ def run(cfg):
     with sueno_watch.turn(cfg, sueno_watch.CLOSE, wait=PIPELINE_SECONDS) as mine:
         at = now()  # and everything is read after the wait: a sleep may have ended in it
         today, state = day_of(at), read_json(sueno_watch.state_path(cfg), {})
-        trigger = next((why for why in ('latest', 'sleep') if why in asked(cfg, today)), 'by_hand')
+        before = asked(cfg, today)  # an asking that began already had its own run, and how that went stays
+        trigger = next((why for why in ('latest', 'sleep') if why in before and 'began_at' not in before[why]
+                        and before[why].get('result') in (None, 'unknown')), 'by_hand')
         if not mine:  # without the turn there is no copy and no file
             reason = 'a run of the sleep did not leave the turn'
             note(cfg, today, trigger, result='not_closed', reason=reason)
@@ -213,22 +247,26 @@ def run(cfg):
             note(cfg, today, trigger)
             return 'a sleep is in progress; the day is closed after it'
         slept = sueno_watch.last_sleep(state)
+        if trigger == 'by_hand':
+            note(cfg, today, trigger)  # of several by hand, the last
         if wake and wake.get('state') == 'done':
             slept = iso_time(wake['ended_at'])
         here = slept is not None and day_of(slept) == today
         note(cfg, today, trigger, began_at=at.isoformat())
         try:
             we = exchange(day)
+            note(cfg, today, trigger, we=we)  # before the backup, which can fail
             copy = backup(day)
         except Exception as error:
             note(cfg, today, trigger, result='not_closed', reason=said(error))
             raise
+        ended = now().isoformat()
         write_json(Path(day['file']), dict(
-            schema=SCHEMA, day=today, state='closed', trigger=trigger, closed_at=now().isoformat(),
+            schema=SCHEMA, day=today, state='closed', trigger=trigger, closed_at=ended,
             sleep=dict(state='in_progress' if wake and wake.get('state') == 'sleeping' else 'done' if here else 'none_this_day',
                        ended_at=slept.isoformat() if slept else None),
             we=we, tribe=dict(state='no_automatic_step'), backup=copy, **skills(cfg, today)))
-        note(cfg, today, trigger, result='closed')
+        note(cfg, today, trigger, result='closed', closed_at=ended, backup={k: copy[k] for k in ('created_at', 'bytes')})
         return f"{today} is closed ({trigger}): /we {we['state']}, backup {copy['created_at'][:16]}"
 
 

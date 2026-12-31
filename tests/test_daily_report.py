@@ -57,20 +57,22 @@ class Being:
         return json.loads((self.watch / 'daily-report.json').read_text())
 
     def tries(self, day=DAY, **asked):
-        sueno_watch.write_json(self.watch / 'day.json', dict(day=day, asked={
-            when: dict(asked_at=self.now.isoformat(), **how) for when, how in asked.items()}))
+        for when, how in asked.items():
+            day_close.note(self.cfg, day, when, asked_at=self.now.isoformat(), **how)
 
     def closes(self, day=DAY, **more):
         sueno_watch.write_json(self.file, dict(dict(
             day=day, closed_at=self.now.isoformat(), we=dict(state='whole', missing=[]),
             backup=dict(bytes=1_860_000_000, created_at=self.now.isoformat())), **more))
 
-    def sleeps(self, *lines, state='done'):
+    def sleeps(self, *lines, state='done', **more):
         """A sleep that ends now, with these lines in the report of its night."""
         name = self.now.strftime('w-%Y%m%dT%H%M%SZ')
         sueno_watch.write_json(self.watch / 'wakes' / f'{name}.json', dict(
             id=name, state=state, at=self.now.isoformat(),
-            **({} if state == 'sleeping' else dict(ended_at=self.now.isoformat()))))
+            **({} if state == 'sleeping' else dict(ended_at=self.now.isoformat())), **more))
+        if not lines:
+            return
         night = self.nights / self.now.date().isoformat() / 'report.md'
         night.parent.mkdir(parents=True, exist_ok=True)
         with open(night, 'a') as report:
@@ -114,8 +116,8 @@ def test_a_sleep_after_the_close_is_told_the_next_day(being):
 
 def test_a_day_that_failed_first_and_closed_later_has_one_with_both(being):
     being.at(11)
-    being.tries(sleep=dict(result='not_closed', reason='the backup did not run'), latest=dict(result='closed'))
-    being.closes()
+    being.tries(sleep=dict(result='not_closed', reason='the backup did not run'), latest={})
+    being.closes(trigger='latest')
     [text] = being.check()
     assert 'The try after the sleep did not close it: the backup did not run. The day closed at' in text
 
@@ -127,7 +129,7 @@ def test_a_day_in_which_no_try_closes_says_so_and_why(being, how, says):
     being.at(11).tries(sleep=dict(result='not_closed', reason='the first reason'), latest=how)
     [text] = being.check()
     assert 'The day did not close. The try after the sleep did not close it: the first reason.' in text and says in text
-    assert '**Backup.** There is none of this day.' in text
+    assert '**Backup.** None was verified for this day.' in text
 
 
 def test_a_try_that_goes_on_is_waited_for_until_the_cut(being):
@@ -138,8 +140,46 @@ def test_a_try_that_goes_on_is_waited_for_until_the_cut(being):
         assert being.check() == []
         [text] = being.at(21).check()
         assert 'The day did not close. The try of the latest hour did not close it: it goes on' in text
-    being.at(22).closes()
+    being.at(22).closes(trigger='latest', we=dict(state='not_whole', missing=['laptop']))
+    being.tries(latest=dict(result='closed', **{k: v for k, v in json.loads(being.file.read_text()).items()
+                                                if k in ('closed_at', 'we', 'backup')}))
     assert being.check() == []  # what ends after the cut is not a second sending
+    # The next day says it once, with its date, also when its own close wrote the file over.
+    for hours, times in ((25, 1), (49, 0)):
+        being.at(hours).closes(day_close.day_of(being.now))
+        [text] = being.check()
+        assert text.count(f'Of {DAY}, whose report was sent before this ended: The day closed at 01:00 (') == times
+        assert text.count('Missing: laptop.') == times and 'The day closed at' in text
+
+
+def test_a_try_that_was_cut_after_the_report_is_told_the_next_day(being):
+    being.at(20).tries(latest=dict(began_at=being.now.isoformat()))
+    with sueno_watch.turn(being.cfg, sueno_watch.CLOSE):
+        [text] = being.at(21).check()
+    assert '**The other bodies (/we).** It has not ended' in text and '**Backup.** It has not ended' in text
+    being.at(25).closes(day_close.day_of(being.now))
+    [text] = being.check()
+    assert f'Of {DAY}, whose report was sent before this ended: The try of the latest hour did not close it: it was cut.' in text
+    assert 'It is not known whether one was made.' in text
+
+
+def test_an_exchange_that_was_whole_is_told_when_the_backup_after_it_failed(being, monkeypatch):
+    monkeypatch.setattr(day_close, 'exchange', lambda day: dict(state='not_whole', missing=['laptop']))
+    monkeypatch.setattr(day_close, 'backup', lambda day: (_ for _ in ()).throw(ValueError('the backup did not run')))
+    being.at(11).tries(latest={})
+    with pytest.raises(ValueError):
+        day_close.run(being.cfg)
+    [text] = being.check()
+    assert 'did not close it: the backup did not run' in text and 'It was not whole. Missing: laptop.' in text
+    assert 'None was verified for this day.' in text
+
+
+def test_a_file_that_is_written_before_its_try_says_so_is_a_day_that_closed(being):
+    being.at(11).tries(latest=dict(began_at=being.now.isoformat()))
+    with sueno_watch.turn(being.cfg, sueno_watch.CLOSE):
+        being.closes(trigger='latest')
+        [text] = being.check()
+    assert 'The day closed at' in text and 'did not close it' not in text
 
 
 def test_a_day_with_no_sleep_is_told_with_the_rest(being):
@@ -204,6 +244,21 @@ def test_what_is_not_known_to_have_arrived_is_not_sent_again_and_is_said(being, 
     assert 'not received' not in being.check()[0]  # said once
 
 
+def test_what_was_not_received_is_said_until_a_report_that_says_it_is_received(being):
+    real = daily_report.admit
+    with being.env.context() as broken:
+        broken.setattr(daily_report, 'admit', lambda *_: dict(result='refused'))
+        for hours in (1, 25):
+            being.at(hours).closes(day_close.day_of(being.now))
+            assert being.check() == []
+    assert daily_report.admit is real
+    being.at(49).closes(day_close.day_of(being.now))
+    [text] = being.check()
+    assert text.count('was not received for certain') == 2
+    being.at(73).closes(day_close.day_of(being.now))
+    assert 'not received' not in being.check()[0]
+
+
 def test_a_conversation_that_the_new_core_does_not_have_gets_nothing_yet(being, capsys):
     being.at(1).closes()
     being.s.control(engine='old')
@@ -231,6 +286,12 @@ def test_the_first_day_tells_only_its_own_sleeps_and_nothing_of_the_one_before(b
     being.at(1).closes()
     [text] = being.check()
     assert 'from before' not in text and 'There was none.' in text
+
+
+def test_a_sleep_of_the_first_second_of_the_first_day_is_told(being):
+    being.at(0).sleeps(learned('Alpha', 'at six'))
+    being.at(1).closes()
+    assert '"at six"' in being.check()[0]
 
 
 def test_the_record_and_the_texts_do_not_grow(being):
@@ -271,14 +332,42 @@ def test_a_sleep_in_progress_is_left_for_the_next_report(being):
     being.at(20).sleeps(learned('Alpha', 'half of it'), state='sleeping')
     [text] = being.at(21).check()
     assert 'still in progress' in text and 'half of it' not in text
-    # Ended, and its run has not written its report yet.
-    [name] = (being.watch / 'wakes').iterdir()
-    sueno_watch.write_json(name, dict(json.loads(name.read_text()), state='done', ended_at=being.now.isoformat()))
-    sueno_watch.write_json(being.watch / 'watch.json', dict(active=str(name)))
+
+
+def test_a_sleep_whose_run_still_writes_is_left_for_the_next_report(being):
+    # The watcher took it off as active; its run has not written what it did.
+    being.at(20).sleeps(state='done', report='pending')
     with sueno_watch.turn(being.cfg, sueno_watch.SLEEP):
-        assert daily_report.wakes(being.cfg, 'w-0')[1]
-    [one], going = daily_report.wakes(being.cfg, being.record()['told'])
-    assert one['id'] == name.stem and not going
+        [text] = being.at(21).check()
+    assert 'still in progress' in text and 'Nothing new' not in text
+    [wake] = (being.watch / 'wakes').iterdir()
+    being.at(20).sleeps(learned('Alpha', 'written later'), report='written')
+    being.at(25).closes(day_close.day_of(being.now))
+    [text] = being.check()
+    assert '"written later"' in text and being.record()['told'] == wake.stem
+
+
+@pytest.mark.parametrize('lines', [(), ('request 12345678: collected, 3 item(s)',)])
+def test_a_sleep_whose_run_was_cut_while_it_wrote_is_not_told_as_one_with_nothing_new(being, lines):
+    being.at(1).sleeps(*lines, report='pending')
+    being.closes()
+    [text] = being.check()
+    assert 'something may be missing' in text and 'Nothing new' not in text
+
+
+def test_the_run_of_a_sleep_says_when_its_report_is_written(being, monkeypatch):
+    import harvest_sueno
+    monkeypatch.setenv('SUENO_NOW', NOW.isoformat())
+    assert being.s.wake() == 'woke (silence)'
+    [path] = (being.watch / 'wakes').iterdir()
+    real, seen = harvest_sueno.tell_and_report, []
+
+    def writes(*args):
+        seen.append(json.loads(path.read_text())['report'])
+        real(*args)
+    monkeypatch.setattr(harvest_sueno, 'tell_and_report', writes)
+    being.s.sh('night')
+    assert seen == ['pending'] and json.loads(path.read_text())['report'] == 'written'
 
 
 def test_stop_is_said(being):
@@ -317,15 +406,51 @@ def test_it_wakes_only_when_there_is_something_to_judge_and_the_orders_come_with
     [text] = being.check()
     [one] = being.sent()
     assert one['payload']['wake'] is True and 'To decide: beta, delta, alpha.' in text and 'One ended at' in text
-    # By the text alone it brings one and keeps one. With the rest decided too, the next report wakes nobody.
+    # By the text alone it brings one and keeps one, an hour later. With the rest decided too, the next report wakes nobody.
+    monkeypatch.setenv('SUENO_NOW', (NOW + HOUR).isoformat())
     for what, name in (('bring', 'alpha'), ('keep', 'beta'), ('not-for-me', 'delta')):
-        done = box.does(text, what, name)
+        done = box.does(text, what, name, reason=f'why-{name}')
         assert done.returncode == 0, done.stderr
     being.now = NOW + 24 * HOUR
     box.next_sleep(monkeypatch)
     being.closes(day_close.day_of(being.now))
     [text] = being.check()
     assert being.sent()[-1]['payload']['wake'] is False and 'Nothing to decide.' in text and '---' not in text
+    assert all(text.count(f'why-{name}') == 1 for name in ('alpha', 'beta', 'delta'))
+    being.now = NOW + 48 * HOUR
+    box.next_sleep(monkeypatch, days=2)
+    being.closes(day_close.day_of(being.now))
+    assert 'why-' not in being.check()[0]  # said once
+
+
+@pytest.mark.parametrize('broken', ['log', 'undecided'])
+def test_what_of_the_skills_cannot_be_read_wakes_nobody_by_itself(being, monkeypatch, broken):
+    box = Skills(being.s, monkeypatch)
+    being.configure(json.loads(Path(being.s.cfg).read_text()))
+    box.cfg = being.cfg
+    monkeypatch.setenv('SUENO_NOW', NOW.isoformat())
+    differs(box)
+    (being.watch / 'daily-report.json').unlink()
+    assert being.s.wake() == 'woke (silence)'
+    box.sleep()
+    orders = box.report()
+    for what, name in (('bring', 'alpha'), ('keep', 'beta'), ('not-for-me', 'delta')):
+        assert box.does(orders, what, name, reason=f'why-{name}').returncode == 0
+    being.now = NOW
+    being.closes(day_close.day_of(NOW))
+    with monkeypatch.context() as breaks:
+        breaks.setattr(sleep_skills, broken, lambda *_: (_ for _ in ()).throw(sleep_skills.Refused('out_of_time')))
+        [text] = being.check()
+        assert '`--skill' not in box.report()
+    assert being.sent()[-1]['payload']['wake'] is False and '---' not in text and 'out_of_time' in text
+    if broken == 'log':
+        assert 'Nothing to decide.' in text and being.record()['skills']['told'] == []
+        being.now = NOW + 24 * HOUR
+        box.next_sleep(monkeypatch)
+        being.closes(day_close.day_of(being.now))
+        assert being.check()[0].count('why-') == 3  # what was not read is not lost
+    else:
+        assert 'could not be checked whether these are decided: beta, delta, alpha.' in text and text.count('why-') == 3
 
 
 def test_skills_that_cannot_be_read_hide_nothing_else(being, monkeypatch):

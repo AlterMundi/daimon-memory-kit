@@ -365,6 +365,21 @@ def test_what_the_first_sleep_did_not_close_is_left_to_the_latest_hour(being):
     assert being.close() == 1
     assert being.check() == []  # and it is not tried for ever
     assert set(sueno_watch.read_json(being.path / 'watch/day.json', {})['asked']) == {'sleep', 'latest'}
+    # By hand it closes, and how each of the two went stays, with the exchange that each did before its backup failed.
+    being.units[day_close.WORKER] = being.copies
+    assert being.close() == 0 and being.said()['trigger'] == 'by_hand'
+    tries = day_close.outcomes(being.cfg, being.said()['day'])
+    assert {when: (one['how'], one['we']['state']) for when, one in tries.items()} == dict(
+        sleep=('not_closed', 'whole'), latest=('not_closed', 'whole'), by_hand=('closed', 'whole'))
+
+
+def test_how_the_days_went_is_kept_for_some_and_no_more(being):
+    for n in range(20):
+        day_close.note(being.cfg, f'2026-01-{n + 1:02}', 'latest', result='closed')
+    assert list(day_close.every_day(being.cfg)) == [f'2026-01-{n + 1:02}' for n in range(20 - day_close.KEPT, 20)]
+    day_close.note(being.cfg, '2026-01-10', 'latest', result='not_closed')  # one that ends when its day did is still of its day
+    assert day_close.asked(being.cfg, '2026-01-10')['latest']['result'] == 'not_closed'
+    assert day_close.asked(being.cfg, '2026-01-20')['latest']['result'] == 'closed'
 
 
 @pytest.mark.parametrize('cut', [False, True])

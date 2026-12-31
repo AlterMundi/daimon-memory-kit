@@ -18,13 +18,19 @@ The silence watcher sends it at the end of its check of every five minutes. Ther
 | It closed | One, then. With all the sleeps that ended and were not told |
 | The first try did not close it | Nothing yet. One when the second is over, with both |
 | No try closed it, or none could begin | One, when the try of the latest hour (17:00 UTC) is over, or at 03:00 UTC. It says why |
-| At 03:00 UTC a try or a sleep goes on | One, with what is known. What ends later goes in the next day's |
+| At 03:00 UTC a try or a sleep goes on | One, with what is known. The next day's has what ends later, with its date |
 | There was no sleep | One, with the rest |
 | The host was off at 03:00 UTC | One, when it is back, if the next day has not ended too |
 
 **Once.** The sending is kept, for the being and the day, before it is done, and then what came of it (`daily-report.json`, beside
 the watcher's state; the texts in `daily-reports/`; 14 days of both). If the conversation did not take it, or it is not known
-whether it arrived, it is not sent again: the next report says so.
+whether it arrived, it is not sent again: the next ones say so, until one that says it is received.
+
+**What comes after it is not lost.** How each try of the close went is kept for 14 days in `day.json`, with the exchange before the
+backup begins; a sleep is told when its run says that it wrote what it did (`report` in its wake record), and one that was cut
+there is told as such, not as one with nothing new; and what was done with the skills after a report is in the next one, by what
+the installer kept and not by its hour. What was done and what is left to decide are read apart: when the second cannot be
+checked, the report says so, and it brings no orders and wakes nobody.
 
 ## Where
 

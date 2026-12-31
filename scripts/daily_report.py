@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
 import day_close  # noqa: E402
@@ -24,6 +25,7 @@ from sueno_watch import iso_time, now, read_json, write_json  # noqa: E402
 MODULE = 'daily_report'  # the name that the being's core knows it by
 CUT = dt.timedelta(hours=27)  # 03:00 UTC of the next date: what is known then is sent, and nothing more is waited for
 DAYS = 14    # that the record and the texts are kept
+MARGIN = dt.timedelta(days=1)  # what is kept with the hour of before is still found
 TITLES = 3   # of what was learned, for each Topic: the rest is counted, and is whole in the report of the night
 OTHERS = 12  # lines of a sleep that are not of what it learned
 LINE = 300   # characters of each
@@ -35,52 +37,63 @@ WORDS = dict(
                                                                    by_hand='by hand'),
         why=dict(not_started='it could not be started', unknown='nobody knows whether it started', cut='it was cut',
                  going='it goes on, and what it does is told tomorrow'),
-        no_try='No try to close it could begin.', stop='The sleeps are stopped (STOP), until somebody takes it away.',
+        no_try='No try to close it could begin.', late='Of {day}, whose report was sent before this ended:',
+        stop='The sleeps are stopped (STOP), until somebody takes it away.',
         before='The report of {day} was not received for certain ({why}). It was not sent again.',
         sending=dict(unknown='it is not known whether it arrived', refused='the conversation did not take it'),
         sleep='**Sleep.**', slept='One ended at {at}.', none='There was none.',
         going='One is still in progress: it is told tomorrow.',
         ended=dict(interrupted='One was interrupted at {at}, because you came back.', stopped='One was stopped at {at}.'),
-        unread='Its report could not be read ({why}).', learned='New in the memory: {n}.', nothing='Nothing new in the memory.',
+        unread='Its report could not be read ({why}).', half='Its report was not written whole: something may be missing.',
+        learned='New in the memory: {n}.', nothing='Nothing new in the memory.',
         kept='Kept apart from the memory (project notes and proposals): {n}.', more='and {n} more',
         not_asked='Topics with something that was not asked yet: {n}.', not_applied='Not written yet: {n}.',
         others='And {n} more lines.',
         skills='**Skills.**', skill_states=dict(
             compared='Compared.', not_compared='Not compared this day.', begun='The comparison was cut.',
             not_seen='The repository could not be seen.', failed='The comparison failed.', unknown='It could not be read.'),
-        left='To decide: {names}.', nothing_left='Nothing to decide.',
+        left='To decide: {names}.', perhaps='It could not be checked whether these are decided: {names}.',
+        nothing_left='Nothing to decide.',
         we='**The other bodies (/we).**', we_states=dict(
             whole='The exchange was whole.', not_whole='It was not whole. Missing: {missing}.', failed='The exchange failed.',
             not_run='The exchange did not run.', unknown='What the exchange did could not be read.',
-            no_other_bodies='There are no others.', none='It was not reached.'),
+            no_other_bodies='There are no others.', none='It was not reached.', going='It has not ended: it is told tomorrow.',
+            unsure='It is not known whether it ran.'),
         tribe='**The tribe.**', not_read='What others share was not read: no being can read yet what another one publishes.',
-        backup='**Backup.**', verified='Verified, of {at} ({size} GB).', no_copy='There is none of this day.'),
+        backup='**Backup.**', verified='Verified, of {at} ({size} GB).', copies=dict(
+            none='None was verified for this day.', going='It has not ended: it is told tomorrow.',
+            unsure='It is not known whether one was made.')),
     es=dict(
         date='%d/%m/%Y', title='Informe del día, {day}', closed='El día cerró a las {at}.', open='El día no cerró.',
         tried='El intento {when} no lo cerró: {why}.', when=dict(sleep='después del sueño', latest='de la última hora',
                                                                  by_hand='a mano'),
         why=dict(not_started='no se pudo empezar', unknown='no se sabe si empezó', cut='se cortó',
                  going='sigue, y lo que haga se cuenta mañana'),
-        no_try='No pudo empezar ningún intento de cerrarlo.',
+        no_try='No pudo empezar ningún intento de cerrarlo.', late='Del {day}, cuyo informe salió antes de que esto terminara:',
         stop='Los sueños están frenados (STOP), hasta que alguien lo quite.',
         before='El informe del {day} no se recibió con certeza ({why}). No se mandó de nuevo.',
         sending=dict(unknown='no se sabe si llegó', refused='la conversación no lo tomó'),
         sleep='**Sueño.**', slept='Uno terminó a las {at}.', none='No hubo.', going='Uno sigue en curso: se cuenta mañana.',
         ended=dict(interrupted='Uno se interrumpió a las {at}, porque volviste.', stopped='Uno se frenó a las {at}.'),
-        unread='Su informe no se pudo leer ({why}).', learned='Nuevo en la memoria: {n}.', nothing='Nada nuevo en la memoria.',
+        unread='Su informe no se pudo leer ({why}).', half='Su informe no quedó escrito entero: puede faltar algo.',
+        learned='Nuevo en la memoria: {n}.', nothing='Nada nuevo en la memoria.',
         kept='Guardado aparte de la memoria (notas de proyecto y propuestas): {n}.', more='y {n} más',
         not_asked='Topics con algo que todavía no se preguntó: {n}.', not_applied='Sin escribir todavía: {n}.',
         others='Y {n} líneas más.',
         skills='**Skills.**', skill_states=dict(
             compared='Comparados.', not_compared='Sin comparar este día.', begun='La comparación se cortó.',
             not_seen='No se pudo ver el repositorio.', failed='La comparación falló.', unknown='No se pudo leer.'),
-        left='Por decidir: {names}.', nothing_left='Nada por decidir.',
+        left='Por decidir: {names}.', perhaps='No se pudo comprobar si están decididos: {names}.',
+        nothing_left='Nada por decidir.',
         we='**Los otros cuerpos (/we).**', we_states=dict(
             whole='El intercambio fue completo.', not_whole='No fue completo. Falta: {missing}.', failed='El intercambio falló.',
             not_run='El intercambio no corrió.', unknown='No se pudo leer qué hizo el intercambio.',
-            no_other_bodies='No hay otros.', none='No se llegó a ese paso.'),
+            no_other_bodies='No hay otros.', none='No se llegó a ese paso.', going='No terminó: se cuenta mañana.',
+            unsure='No se sabe si corrió.'),
         tribe='**La tribu.**', not_read='No se leyó lo que comparten otros: todavía ningún ser puede leer lo que otro publica.',
-        backup='**Backup.**', verified='Verificado, de las {at} ({size} GB).', no_copy='No hay uno de este día.'))
+        backup='**Backup.**', verified='Verificado, de las {at} ({size} GB).', copies=dict(
+            none='No quedó ninguno verificado de este día.', going='No terminó: se cuenta mañana.',
+            unsure='No se sabe si se hizo uno.')))
 
 JUDGE = '''---
 This is the report of your day, and there is something in it for you to judge. Nobody waits for an answer to it. What you answer
@@ -167,17 +180,18 @@ def date(say, day):
 
 
 def wakes(cfg, after):
-    """(the sleeps that ended after the one named `after`, whether one is in progress). One whose run still has the turn is in
-    progress: it ends before its report is written."""
-    going = Path(read_json(sueno_watch.state_path(cfg), {}).get('active') or '').stem \
-        if sueno_watch.whose_turn(cfg) == sueno_watch.SLEEP else None
+    """(the sleeps that ended after the one named `after`, whether one is in progress). One ends before its report is written:
+    until its run says that it is, and while a run has the turn, it is in progress."""
     ended = []
     for path in sorted((Path(cfg['watch']['state_dir']) / 'wakes').glob('w-*.json')):
         if path.stem <= after:
             continue
         wake = read_json(path, {})
-        if wake.get('state') == 'sleeping' or path.stem == going:
+        written = wake.get('report') == 'written'
+        if wake.get('state') == 'sleeping' or not written and sueno_watch.whose_turn(cfg) == sueno_watch.SLEEP:
             return ended, True  # one after another: nothing after it has ended
+        if not written:
+            wake = read_json(path, {})  # its run may have ended between the two
         ended.append(wake)
     return ended, False
 
@@ -202,7 +216,7 @@ def told_by(nights, wake):
 QUIET = re.compile(r'request |planned|written: |notices: |skills[:,]')
 
 
-def sleep_lines(lines, say):
+def sleep_lines(lines, say, whole=True):
     topics, apart, waiting, unwritten, others = {}, 0, 0, 0, []
     for line, items in lines:
         if line.startswith('learned '):
@@ -220,7 +234,7 @@ def sleep_lines(lines, say):
         elif not QUIET.match(line):
             others.append(line if len(line) <= LINE else line[:LINE] + '…')
     count = sum(map(len, topics.values()))
-    out = [say['learned'].format(n=count) if count else say['nothing']]
+    out = [say['learned'].format(n=count)] if count else [say['nothing']] if whole else []
     for name, titles in topics.items():
         rest = len(titles) - TITLES
         out.append(f"- {name}: " + ', '.join(f'"{title}"' for title in titles[:TITLES]) + (
@@ -230,49 +244,83 @@ def sleep_lines(lines, say):
     return out + ([say['others'].format(n=len(others) - OTHERS)] if len(others) > OTHERS else [])
 
 
-def closing_lines(cfg, day, say):
-    """How the day closed, with each try that did not close it."""
-    file = read_json(Path(cfg['day']['file']), {})
-    file = file if file.get('day') == day else None
-    tries = day_close.asked(cfg, day)
-    lines = []
-    for when, one in tries.items():
-        how = one.get('result') or ('going' if day_close.reserved(cfg) else 'cut')
-        if how != 'closed':
-            lines.append(say['tried'].format(when=say['when'][when], why=say['why'].get(how) or one.get('reason') or how))
-    if file:
-        lines.append(say['closed'].format(at=clock(iso_time(file['closed_at']))))
-    else:
+def closing_lines(tries, say, late=False):
+    """(how the day closed, with each try that did not close it; the line of /we; the one of the backup), from how each asking
+    went. Of a day that was told before (`late`), only what these say."""
+    done = next((one for one in tries.values() if one['how'] == 'closed'), None)
+    hows = {one['how'] for one in tries.values()}
+    lines = [say['tried'].format(when=say['when'][when], why=say['why'].get(one['how']) or one.get('reason') or one['how'])
+             for when, one in tries.items() if one['how'] != 'closed']
+    if done:
+        at = iso_time(done['closed_at'])
+        of = f" ({at.astimezone(sueno_watch.ART).strftime(say['date'])})" if late else ''
+        lines.append(say['closed'].format(at=clock(at) + of))
+    elif not late:
         lines = [say['open'], *(lines or [say['no_try']])]
-    return file, lines
+    not_seen = 'going' if 'going' in hows else 'unsure' if hows & {'cut', 'unknown'} else 'none'
+    we = (done or next((one for one in reversed(tries.values()) if 'we' in one), {})).get('we')
+    if we is None:  # one that began and kept nothing of it is of an earlier version
+        began = any('began_at' in one for one in tries.values())
+        we = dict(state='unsure' if not_seen == 'none' and began else not_seen)
+    copy = done and done['backup']
+    copy = say['verified'].format(at=clock(iso_time(copy['created_at'])), size=round(copy['bytes'] / 1e9, 2)) if copy else \
+        say['copies'][not_seen]
+    return lines, [f"{say['we']} " + say['we_states'][we['state']].format(missing=', '.join(we.get('missing', [])))], \
+        [f"{say['backup']} {copy}"]
 
 
-def skill_lines(cfg, day, say):
-    """(the lines, the orders for what is left to decide). Without the block there are none."""
+def skill_lines(cfg, day, say, before):
+    """(the lines, the orders for what is left to decide, what is told by now of what was done with them). What was done after
+    a report was sent is in the next one. Without the block there are none."""
     if cfg.get('skills') is None:
-        return [], None
+        return [], None, before
     import sleep_skills
+    at = now()
     try:
         part = sleep_skills.days(cfg).get(day, {}).get('compared', {})
-        said, left = sleep_skills.facts(cfg, day)
+        said, left, checked, done = sleep_skills.facts(
+            cfg, day, iso_time(before['since']), at + dt.timedelta(seconds=1), before['told'])
         state = say['skill_states'][part.get('state', 'not_compared')]
-        rest = say['left'].format(names=', '.join(item['package'] for item in left)) if left else (
-            say['nothing_left'] if part.get('state') == 'compared' else '')
-        orders = sleep_skills.orders(cfg, day, part['commit'], left) if left else None
-        return [f'{state} {rest}'.strip(), *(f'- {line}' for line in said[1:])], orders
+        rest = say['left' if checked else 'perhaps'].format(names=', '.join(item['package'] for item in left)) if left else (
+            say['nothing_left'] if checked and part.get('state') == 'compared' else '')
+        orders = sleep_skills.orders(cfg, day, part['commit'], left) if left and checked else None
+        lines = [f'{state} {rest}'.strip(), *(f'- {line}' for line in said[1:])]
     except Exception as error:  # noqa: BLE001 - said, and the rest of the report stands
-        return [f"{say['skill_states']['unknown']} ({type(error).__name__})"], None
+        return [f"{say['skill_states']['unknown']} ({type(error).__name__})"], None, before
+    if done is None:
+        return lines, orders, before  # not read: the next report looks from the same moment
+    since = max(iso_time(before['since']), at - MARGIN)
+    return lines, orders, dict(since=since.isoformat(), told=[one for one in done if iso_time(one['at']) >= since])
+
+
+def late_lines(cfg, kept, say):
+    """(what of the closing of earlier days ended after their reports, one line for each day; how each asking of those days is
+    told by now)."""
+    lines, told = [], {}
+    for day, one in kept['days'].items():
+        if 'closed' in one['closing'].values():
+            continue
+        news = {when: x for when, x in day_close.outcomes(cfg, day).items()
+                if x['how'] != 'going' and x['how'] != one['closing'].get(when)}
+        if news:
+            what, we, copy = closing_lines(news, say, late=True)
+            lines.append(' '.join([say['late'].format(day=date(say, day)), *what, *we, *copy]))
+            told[day] = dict(one['closing'], **{when: x['how'] for when, x in news.items()})
+    return lines, told
 
 
 def compose(cfg, kept, day):
-    """(the text, whether there is something to judge, the last sleep that it tells)."""
+    """The text, whether there is something to judge (`wake`), and what it tells, for the next one not to tell it again."""
     harvest, profile = harvest_of(cfg)
     say = WORDS[settings(cfg).get('language', 'en')]
     nights = harvest.state_paths(profile)[3]
-    file, lines = closing_lines(cfg, day, say)
+    tries = day_close.outcomes(cfg, day)
+    lines, we, copy = closing_lines(tries, say)
+    late, closing = late_lines(cfg, kept, say)
     out = [f"**{say['title'].format(day=date(say, day))}**", ' '.join(lines)]
-    out += [say['before'].format(day=date(say, old), why=say['sending'][one['result']]) for old, one in kept['days'].items()
-            if one['result'] in say['sending'] and not one.get('said_in')]
+    warned = [old for old, one in kept['days'].items() if one['result'] in say['sending'] and not one.get('said_in')]
+    out += [say['before'].format(day=date(say, old), why=say['sending'][kept['days'][old]['result']]) for old in warned]
+    out += late
     if sueno_watch.stop_present(cfg):
         out.append(say['stop'])
     ended, going = wakes(cfg, kept['told'])
@@ -281,23 +329,22 @@ def compose(cfg, kept, day):
         at = clock(iso_time(wake.get('ended_at') or wake['at']))
         block.append(say['ended'].get(wake['state'], say['slept']).format(at=at))
         try:
-            block += sleep_lines(told_by(nights, wake), say)
+            lines = told_by(nights, wake)
+            whole = wake.get('report') == 'written' or bool(lines) and wake.get('report') is None  # one of an earlier version
+            block += sleep_lines(lines, say, whole) + ([] if whole else [say['half']])
         except Exception as error:  # noqa: BLE001 - said, and the rest of the report stands
             block.append(say['unread'].format(why=type(error).__name__))
     block += [] if ended or going else [say['none']]
     block += [say['going']] if going else []
     out.append('\n'.join(block))
-    skills, orders = skill_lines(cfg, day, say)
+    skills, orders, receipts = skill_lines(cfg, day, say, kept['skills'])
     out += ['\n'.join([say['skills'], *skills])] if skills else []
-    we = (file or {}).get('we', {'state': 'none'})
-    out.append(f"{say['we']} " + say['we_states'][we['state']].format(missing=', '.join(we.get('missing', []))))
-    out.append(f"{say['tribe']} {say['not_read']}")
-    copy = (file or {}).get('backup')
-    out.append(f"{say['backup']} " + (say['verified'].format(
-        at=clock(iso_time(copy['created_at'])), size=round(copy['bytes'] / 1e9, 2)) if copy else say['no_copy']))
+    out += [*we, f"{say['tribe']} {say['not_read']}", *copy]
     if orders:
         out.append(JUDGE.format(nights=nights, orders=orders))
-    return '\n\n'.join(out) + '\n', bool(orders), ended[-1]['id'] if ended else kept['told']
+    closing[day] = {when: one['how'] for when, one in tries.items()}
+    return SimpleNamespace(text='\n\n'.join(out) + '\n', wake=bool(orders), warned=warned, closing=closing, skills=receipts,
+                           told=ended[-1]['id'] if ended else kept['told'])
 
 
 # --- the sending
@@ -305,8 +352,10 @@ def compose(cfg, kept, day):
 def load(cfg, at):
     """The record. It begins with the day in which this was turned on, and with the sleeps of that day."""
     today = day_close.day_of(at)
+    start = start_of(today)
     return read_json(record_file(cfg), None) or dict(
-        {'from': today}, told='w-' + start_of(today).strftime('%Y%m%dT%H%M%SZ'), days={})
+        {'from': today}, told='w-' + (start - dt.timedelta(seconds=1)).strftime('%Y%m%dT%H%M%SZ'),  # one of 06:00:00 is after it
+        skills=dict(since=start.isoformat(), told=[]), days={})
 
 
 def admit(cfg, day, key, text, wake):
@@ -340,27 +389,30 @@ def send_due(cfg, dry_run=False):
         return None
     if dry_run:
         return dict(day=day, dry_run=True)
-    text, wake, told = compose(cfg, kept, day)
+    made = compose(cfg, kept, day)
     from harvest_sueno import flag
     owner = flag(cfg, 'owner', block['conversation'])[1]
     if not isinstance(owner, dict) or owner.get('engine') != 'new':
         raise ValueError('the conversation of the report is not of the new core')  # nothing was sent: the next check looks again
     path = texts(cfg) / f'{day}.md'
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path.write_text(text)
-    for one in kept['days'].values():
-        if one['result'] != 'sent':
-            one.setdefault('said_in', day)
+    path.write_text(made.text)
     key = f"{MODULE}:{json.loads(Path(cfg['profile']).read_text())['being']}:{day}"
-    kept['told'] = told
-    kept['days'][day] = dict(key=key, conversation=block['conversation'], wake=wake, at=at.isoformat(), result='unknown')
+    kept.update(told=made.told, skills=made.skills)
+    kept['days'][day] = dict(key=key, conversation=block['conversation'], wake=made.wake, at=at.isoformat(), result='unknown')
+    for of, how in made.closing.items():
+        kept['days'][of]['closing'] = how
     for old in sorted(kept['days'])[:-DAYS]:
         del kept['days'][old]
         (texts(cfg) / f'{old}.md').unlink(missing_ok=True)
     write_json(record_file(cfg), kept)
-    kept['days'][day].update(admit(cfg, day, key, text, wake))
+    kept['days'][day].update(admit(cfg, day, key, made.text, made.wake))
+    if kept['days'][day]['result'] == 'sent':  # only then has what it warns of been said
+        for old in made.warned:
+            if old in kept['days']:
+                kept['days'][old]['said_in'] = day
     write_json(record_file(cfg), kept)
-    return dict(day=day, wake=wake, result=kept['days'][day]['result'])
+    return dict(day=day, wake=made.wake, result=kept['days'][day]['result'])
 
 
 def main(argv=None):
@@ -375,7 +427,7 @@ def main(argv=None):
     if a.action == 'status':
         print(json.dumps(kept, ensure_ascii=False, indent=1))
     else:
-        print(compose(cfg, kept, a.day or day_close.day_of(now()))[0], end='')
+        print(compose(cfg, kept, a.day or day_close.day_of(now())).text, end='')
     return 0
 
 
