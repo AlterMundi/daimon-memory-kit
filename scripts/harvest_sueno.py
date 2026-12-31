@@ -39,6 +39,8 @@ pending request, then its answer), and every step can run again without duplicat
 - one refused admission holds its own conversation and never the others. STOP is written only when the
   engine-flag command failed for every conversation it was called for.
 
+With a `skills` block in sueno.json, the first sleep of the day compares the being's skills with their repository before it
+collects, and says what it found (sleep_skills.py).
 With a `recovery` block in sueno.json, a Topic is also asked about what it lived before (harvest_recovery.py).
 
 The question is a routine `harvest` module original with an internal return address, written by
@@ -444,6 +446,17 @@ def coverage(cfg, profile, harvest):
         woke=sueno_watch.who_woke(cfg, entries))
 
 
+def compare_skills(cfg, log):
+    """The skills against their repository, once a day and with no model (sleep_skills.py). Nothing of it stops the sleep."""
+    if cfg.get('skills') is None:
+        return
+    try:
+        import sleep_skills
+        log += sleep_skills.compare_today(cfg)
+    except Exception as error:  # noqa: BLE001
+        log.append(f'skills: they could not be compared ({type(error).__name__})')
+
+
 def night(cfg, profile, harvest):
     _, wake = wake_of(cfg)
     run = SimpleNamespace(  # what the report needs of this run and no record keeps
@@ -466,6 +479,7 @@ def sleep(cfg, profile, harvest, run):
     held = guard(cfg, 'next step')
     if held:
         return report('held', reason=held)
+    compare_skills(cfg, log)
     # An accepted answer is settled from its one record before any budget is counted: a request
     # whose answer was saved is never pending again, never resumed and never admitted again.
     harvest.settle_accepted(profile)
