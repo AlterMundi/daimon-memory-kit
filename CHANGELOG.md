@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+- The day is closed in one chain ([docs](docs/day-close.md)): the first sleep that ends starts the exchange with the other
+  bodies, then the backup, and then one file says that the day is closed and what each step did. Without a sleep it runs at
+  17:00 UTC. An exchange that fails is said and does not hold the backup; without a verified copy of what the day wrote there
+  is no file. Nothing changes until `sueno.json` has its `day` block and `dmk-day-close.timer` is enabled.
+
 ## [3.30.0] — 2026-12-31
 
 - The bodies of one being keep up to date by themselves (`we_exchange.py`, `dmk-we-exchange.timer`,

@@ -636,6 +636,26 @@ def start_pipeline(cfg, dry_run, what, wake_path, **fields):
     return report(what, wake=str(wake_path), started=unit, **fields)
 
 
+def close_day(cfg, dry_run):
+    """Start the close of the day (day_close) once its first sleep ended. Not under STOP's hold: a copy is no sleep."""
+    if cfg.get('day') is None:
+        return
+    if str(Path(__file__).resolve().parent) not in sys.path:  # -I drops the script directory
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import day_close
+    state = read_json(state_path(cfg), {})
+    today = day_close.due(cfg, state)
+    if today is None:
+        return
+    command = ['systemctl', '--user', 'start', '--no-block', day_close.UNIT]
+    if dry_run:
+        report('would close the day', day=today, would_run=command)
+        return
+    subprocess.run(command, check=True)
+    write_json(state_path(cfg), dict(state, day_asked=today))
+    report('the first sleep of the day ended: closing the day', day=today, started=day_close.UNIT)
+
+
 def report(state, **fields):
     print(json.dumps(dict(at=now().isoformat(), state=state, **fields), ensure_ascii=False, default=str))
     return state
@@ -664,6 +684,7 @@ def main():
 def run(cfg, a):
     if a.action == 'check':
         check(cfg, a.dry_run)
+        close_day(cfg, a.dry_run)
     else:
         try:
             events, running, read = human_turns(cfg, 2)
