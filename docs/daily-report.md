@@ -29,7 +29,8 @@ whether it arrived, it is not sent again: the next ones say so, until one that s
 **What comes after it is not lost.** How each try of the close went is kept for 14 days in `day.json`, with the exchange before the
 backup begins; a sleep is told when its run says that it wrote what it did (`report` in its wake record), and one that was cut
 there is told as such, not as one with nothing new; and what was done with the skills after a report is in the next one, by what
-the installer kept and not by its hour. What was done and what is left to decide are read apart: when the second cannot be
+the installer kept and not by its hour. One that changes later and keeps its old hour, as an installation
+that was cut and is taken back, is told again only if that hour is of the day before the report. What was done and what is left to decide are read apart: when the second cannot be
 checked, the report says so, and it brings no orders and wakes nobody.
 
 ## Where
