@@ -50,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script 
 import claude_memory_provider  # noqa: E402
 import codex_memory_provider  # noqa: E402
 import harvest_permission as permission  # noqa: E402
+import local_time  # noqa: E402
 import session_harvest as harvest  # noqa: E402
 import sueno_watch  # noqa: E402
 from harvest_permission import NotPermitted, through  # noqa: E402
@@ -112,10 +113,6 @@ def short_name(conversation):
 
 
 # ---- the exporter -------------------------------------------------------
-
-def stamp(at):
-    return at.astimezone(dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-
 
 def origin_name(origin):
     """Who wrote a forwarded message, from Telegram's own origin."""
@@ -353,9 +350,9 @@ def core_conversation(database, key, title, human, person, since, before, skip, 
     return one
 
 
-def cut(events, label, limit=PART_CHARS):
+def cut(events, label, limit=PART_CHARS, *, timezone=None):
     """The events in order, as parts of at most `limit` characters. A longer message goes on in the next part. Each one has
-    a mark in its heading, and `marks` says what it is: its event, and who wrote it or the body that answered."""
+    a mark in its heading, and `marks` says what it is: its event, its time, and who wrote it or the body that answered."""
     parts, limit = [], limit - len(THE_END) - 8
 
     def add(at, name, text, body, who, event):
@@ -364,7 +361,7 @@ def cut(events, label, limit=PART_CHARS):
             parts.append(dict(text=[], chars=0, since=at, lived=[], others=[], events=[], marks={}, messages=0, answers=0))
         part = parts[-1]
         mark = f"e{len(part['marks']) + 1}"
-        part['marks'][mark] = dict(event=event, body=body) if who is None else dict(event=event, by=who)
+        part['marks'][mark] = dict(event=event, at=at.isoformat(), **(dict(body=body) if who is None else dict(by=who)))
         part['text'].append(f'{name} · [{mark}]\n\n{text}\n\n')
         part.update(chars=part['chars'] + len(part['text'][-1]), through=at)
         for key, value in (('lived', body), ('others', who and not who['pair'] and who['name']), ('events', event)):
@@ -374,7 +371,7 @@ def cut(events, label, limit=PART_CHARS):
     for at, harness, name, text, who, event in sorted(events, key=lambda e: e[0]):
         body = label(harness) if harness else None
         text = harvest.scrub(harvest.CONTROL.sub('', text))[0]
-        head = f"## {stamp(at)} · {name if who else 'the daimon (' + (body or 'body not known') + ')'}"
+        head = f"## {local_time.stamp(at, timezone)} · {name if who else 'the daimon (' + (body or 'body not known') + ')'}"
         room = limit - len(head) - 16
         for start in range(0, len(text), room):
             add(at, head, text[start:start + room], body, who, event)
@@ -441,6 +438,55 @@ def gather(cfg, profile, wanted=()):
         raise ValueError(f"nobody kept where the first question of {', '.join(unknown)} began: say it in recovery "
                          'first_question, or leave it out')
     return conversations, named, not_yet, read, outside
+
+
+def event_times(cfg, profile, events, core=None):
+    """{event: when it was}, of the ones that the stores still have: no text is read. `core`: the entry of the one that gave
+    the events of a core; without it, each core that the profile names is looked in, and an id that is in two says nothing."""
+    found, old = {}, defaultdict(list)
+    for event in set(events):
+        kind, _, key = event.partition(':')
+        if event.startswith(permission.OLD):
+            old[kind].append((event, key))
+    ways = dict(
+        update="SELECT COALESCE(o.captured_at, u.updated_at) FROM incoming_updates u LEFT JOIN original_ingress_order o "
+               "ON o.channel='telegram' AND o.event_id=CAST(u.update_id AS TEXT) WHERE CAST(u.update_id AS TEXT)=?",
+        result='SELECT COALESCE(t.completed_at, t.started_at) FROM interaction_results r JOIN turns t ON t.id=r.local_turn WHERE r.id=?',
+        turn='SELECT COALESCE(completed_at, started_at) FROM turns WHERE CAST(id AS TEXT)=?',
+        input='SELECT created_at FROM conversation_inputs WHERE id=?')
+    if old:
+        with closing(sueno_watch.open_ro(cfg['gateway_db'])) as con:
+            for kind, those in old.items():
+                for event, key in those if kind in ways else ():
+                    row = con.execute(ways[kind], (key,)).fetchone()
+                    if row and row[0]:
+                        found[event] = harvest.parse_time(row[0])
+    new = [event for event in set(events) if not event.startswith(permission.OLD)]
+    entries = [core] if core else sorted({str(harvest.entry_file(spec)) for _, spec, _ in harvest.named_entries(profile)}) if new else []
+    had, twice = set(), set()  # a core that has the event, also when it does not say its hour
+    for entry in entries if new else ():
+        with closing(harvest.open_core_readonly(Path(json.loads(Path(entry).read_text())['dir']) / 'core.sqlite')) as con:
+            for event in new:
+                row = con.execute("SELECT COALESCE(json_extract(body, '$.receipts.reception'), json_extract(body, '$.state.at')) "
+                                  "FROM docs WHERE kind IN ('original', 'turn') AND id=?", (event,)).fetchone()
+                if row:
+                    (twice if event in had else had).add(event)
+                if row and isinstance(row[0], (int, float)):
+                    found[event] = dt.datetime.fromtimestamp(row[0] / 1000, dt.timezone.utc)
+    return {event: at for event, at in found.items() if event not in twice}
+
+
+def with_hours(cfg, profile, part):
+    """A part whose marks say when each event was. One that was made before they did gets it from the stores, if they can say it."""
+    lacks = [mark['event'] for mark in part.get('marks', {}).values() if not mark.get('at')]
+    if not lacks:
+        return part
+    try:
+        times = event_times(cfg, profile, lacks, (part.get('core') or {}).get('entry'))
+    except (OSError, ValueError, KeyError, sqlite3.Error):
+        return part  # its records say that their time is not known, and `harvest_dates` can give it later
+    return dict(part, marks={name: dict(mark, at=times[mark['event']].isoformat()) if not mark.get('at') and mark['event'] in times
+                             else mark for name, mark in part['marks'].items()})
 
 
 def labels(profile):
@@ -520,7 +566,7 @@ def export(cfg, profile, *, apply=False):
     chosen, now = settings(cfg), sueno_watch.now()
     if chosen is None:
         raise ValueError('sueno.json has no recovery block')
-    person, since, asleep = chosen['person'], chosen['since'], sueno_watch.moved_asleep(cfg)
+    person, since, asleep, timezone = chosen['person'], chosen['since'], sueno_watch.moved_asleep(cfg), profile.get('timezone')
     state = load(profile) or dict(schema=SCHEMA, parts=[], left_out=[])
     taken, wanted = defaultdict(set), set(state.get('wanted', []))
     for part in state['parts']:
@@ -549,10 +595,11 @@ def export(cfg, profile, *, apply=False):
         by_hand, by_topic = [], events
         if key in asleep:
             by_hand, by_topic = ([e for e in events if (e[5].startswith(permission.OLD) or e[5] in conversation.get('earlier', ())) is old] for old in (True, False))
-        by_hand = cut(by_hand, label)
-        parts, had = by_hand + cut(by_topic, label), [p for p in state['parts'] if p['conversation'] == key]
+        by_hand = cut(by_hand, label, timezone=timezone)
+        parts, had = by_hand + cut(by_topic, label, timezone=timezone), [p for p in state['parts'] if p['conversation'] == key]
         for part in not_whole[key]:  # a message that was cut between parts is in each of them by the same id: the code says which piece it is
-            again_cut = [''.join(one['text']) for one in cut([e for e in conversation['events'] if e[5] in part['events']], label)]
+            again_cut = [''.join(one['text']) for one in cut([
+                e for e in conversation['events'] if e[5] in part['events']], label, timezone=part.get('timezone'))]
             files.update({part['id']: text + THE_END.format(part['code']) for text in again_cut if code_of(text) == part['code']})
         first = max((p['n'] for p in had), default=0) + 1
         for n, part in enumerate(parts, first):
@@ -565,6 +612,7 @@ def export(cfg, profile, *, apply=False):
             state['parts'].append(dict(
                 part, id=pid, conversation=key, title=conversation['title'], person=person, n=n, of=len(had) + len(parts),
                 since=part['since'].isoformat(), through=part['through'].isoformat(), code=code,
+                **(dict(timezone=timezone) if timezone else {}),
                 reader='topic' if key in named and n - first >= len(by_hand) else 'hand', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
     for key, lost in not_whole.items():
         gave = sum(p['id'] in files for p in lost)
@@ -666,10 +714,10 @@ def askable(cfg, profile, carried, wake):
     return [found[key] for key in found if key not in gives_way], [found[key] for key in gives_way]
 
 
-def ask(profile, chosen, wake, now):
+def ask(cfg, profile, chosen, wake, now):
     """Plan the question about one part: an ordinary pending request, under a session key of its own, so that
     the Topic's own cursor stays where it is. Nothing goes to it here: that is its admission."""
-    name, part = chosen
+    name, part = chosen[0], with_hours(cfg, profile, chosen[1])
     path = harvest.state_paths(profile)[1]
     state = harvest.load_cursors(path)
     key = f"core:{name}:{part['conversation']}~recovered-{part['n']}"
@@ -678,7 +726,7 @@ def ask(profile, chosen, wake, now):
     entry['pending_request'] = dict(
         request_id=rid, destination=part['conversation'], harness=None, since_turn=0, since=part['since'],
         through_turn=1, through_at=part['through'], planned_at=now.isoformat(), first=True, wake=wake, wakes=[wake],
-        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'events', 'marks', 'core', 'file', 'code')})
+        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'events', 'marks', 'core', 'file', 'code', 'timezone') if k != 'timezone' or part.get(k)})
     checkpoint(path, state)
     mine = load(profile)
     mine.setdefault('last', {})[part['conversation']] = None
@@ -809,7 +857,7 @@ def save_answer(cfg, profile, part, place):
     if permission.part_excluded(cfg, part):
         return False, 'NOT saved: its conversation is excluded'
     try:
-        harvest.accept_read(profile, part, left['text'], harness=place.name.partition('-')[2],
+        harvest.accept_read(profile, with_hours(cfg, profile, part), left['text'], harness=place.name.partition('-')[2],
                             answered_by=dict(turn=f"recovery:{name_of(part)}:{place.name}"))
         kept = read_parts(profile).get(part['id']) or {}
         if kept.get('answer_sha256') != hashlib.sha256(left['text'].encode()).hexdigest():
@@ -864,7 +912,7 @@ def by_hand(cfg, profile, state):
 def ask_reader(cfg, profile, part, number):
     """Give one part to its reader, and return the place of its turn. ValueError: it did not go, and there is no turn."""
     reader = reader_of(profile)
-    text = harvest.file_question(profile['being'], part, text=whole_text(cfg, part))
+    text = harvest.file_question(profile['being'], part, text=whole_text(cfg, part), timezone=profile.get('timezone'))
     place, went = folder(profile) / 'turns' / part['id'] / f"{number}-{reader['harness']}", False
 
     def send(do):
