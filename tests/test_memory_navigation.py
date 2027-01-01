@@ -56,7 +56,7 @@ def test_optional_excerpt_does_not_break_small_response_budget(setup):
     from tests.test_source_preview import envelope
     import deep_recall
     mc, p=setup
-    ids=[mc.add_text('episodes','Brace '+str(i),envelope('Human report','Brace '+('context '*80))) for i in range(3)]
+    ids=[mc.add_text('episodes','Brace '+str(i),envelope('Human report',f'Brace {i} '+('context '*80))) for i in range(3)]
     reader=deep_recall.Reader(mc.DB_PATH,select(mc,p,ids),max_bytes=2000)
     result=reader.call(dict(action='search',query='brace',record_uid='',offset=0))
     assert result['status']=='ok' and len(result['items'])==3

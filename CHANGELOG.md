@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- Records of exactly the same text are given once by every search and pack, and the one that is given names the others
+  (`same_text`). Nothing is written, and each can still be read by its id. With two dates of the fact, or told by two, they are
+  two memories.
+
 ## [3.34.0] — 2027-01-01
 
 - The close of the day reads what the others of the tribe published, between the exchange and the backup, and the report of the day

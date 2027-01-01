@@ -21,6 +21,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import native_records
+import same_text
 
 # v3.0: NO hardcoded fallbacks. Cascade resolves from env; if none is set,
 # BASE_DIR / DB_PATH / HERMES_HOME remain None and _require_config() hard-fails
@@ -1574,7 +1575,7 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
-    return out[:limit]
+    return same_text.one_of_each(connect, out)[:limit]
 
 
 def linked_neighbors(chapter_id):
@@ -1923,13 +1924,13 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
         _qualify_support(data)
         scored.append(data)
     scored.sort(key=lambda r: r["semantic_score"], reverse=True)
-    return scored[:limit]
+    return same_text.one_of_each(connect, scored)[:limit]
 
 
 def _compact_record(row):
     fields = ('id', 'shelf', 'book_title', 'title', 'spr', 'source_path', 'origin',
               'record_uid', 'revision', 'engram_type', 'event_ts', 'actor',
-              'created_at', 'updated_at', 'location_json', 'support_status', 'support_checks')
+              'created_at', 'updated_at', 'location_json', 'support_status', 'support_checks', 'same_text')
     result = {key: row[key] for key in fields if key in row}
     result['citation'] = f"[mem:{row['id']}]"
     return result
@@ -2030,9 +2031,10 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
             merged[row["id"]] = dict(row)
             merged[row["id"]]["lexical_score"] = 0.0
         merged[row["id"]]["semantic_score"] = row["semantic_score"]
+        merged[row["id"]].setdefault("same_text", row.get("same_text", []))
     ranked = []
     now = now_ts()
-    for row in merged.values():
+    for row in same_text.one_of_each(connect, list(merged.values())):
         recency_days = max(0.0, (now - (row["updated_at"] or row["created_at"])) / 86400.0)
         recency = math.exp(-recency_days / 30.0)
         importance = max(0.0, min(1.0, float(row["importance"])))

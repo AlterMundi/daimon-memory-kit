@@ -147,6 +147,8 @@ class Reader:
             result.update(historical=True, current_revision=row.get('current_revision'))
         if row.get('source_excerpt'):
             result['source_excerpt'] = row['source_excerpt']
+        if row.get('same_text'):  # other records of exactly this text, each readable by its own id
+            result['same_text'] = [{k: one[k] for k in ('record_uid', 'title', 'event_ts')} for one in row['same_text']]
         return result
 
     def call(self, arguments):

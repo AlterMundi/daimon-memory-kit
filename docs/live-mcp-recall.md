@@ -94,6 +94,10 @@ eight current and four historical navigation entries per pool, from bounded
 lexical candidates. This route does **not** offer semantic/hybrid recall parity.
 Existing embedding indices and manual hybrid commands remain unchanged.
 
+Records of exactly the same text are given once, and do not take the place of others. The one that is given lists the rest in
+`same_text`; each can be read by its id, with its own title, dates and provenance. Nothing is written for it, in any record. The
+same text with two dates of the fact, or told by two, is two memories and is given twice. This holds for every search and pack.
+
 Original text is paged explicitly. Continue with `next_offset` and the first
 page's `revision` as `expected_revision`. If a correction occurs between reads,
 `revision_changed` requires restarting at zero instead of mixing revisions.
