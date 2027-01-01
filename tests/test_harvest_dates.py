@@ -100,7 +100,7 @@ def test_a_zone_that_is_not_one_is_refused_when_the_profile_loads(core_profile, 
 
 
 def test_a_question_says_its_hours_and_asks_when_it_happened():
-    asked = dict(since='2026-12-03T01:20:00+00:00', earlier=dict(count=2, until='2026-12-03T02:00:00+00:00'))
+    asked = dict(since='2026-12-03T01:20:00+00:00', through_at='2026-12-03T03:00:00+00:00', earlier=dict(count=2, until='2026-12-03T02:00:00+00:00'))
     text = harvest.question('b', asked, CORDOBA)
     assert 'since 2026-12-02 22:20 is worth' in text and 'the last one of 2026-12-02 23:00, were' in text
     assert f'Every date and hour here is of {CORDOBA}' in text and '"happened"' in text
@@ -332,7 +332,7 @@ def test_the_one_day_of_a_text_is_taken_only_inside_what_was_asked():
     asked = answered('2026-12-14T10:00:00+00:00', '2026-12-18T05:00:00+00:00')
 
     def when(text):
-        return harvest_dates.when(asked, ITEM, {}, CORDOBA, text)
+        return harvest_dates.when(asked, ITEM, {}, dict(timezone=CORDOBA), text)
     assert when('el 16/12/2026') == dict(ts=at('2026-12-16T12:00-03:00'), precision='day', by='the one day that its text names')
     assert all('why' in when(text) for text in ('el 16/12/2026 y el 17/12/2026', 'el 3 de agosto de 2011', 'nada'))
 
@@ -342,18 +342,18 @@ def test_an_answer_that_was_accepted_without_its_time_keeps_why():
     asked = answered('2026-12-28T10:00:00+00:00', '2027-01-02T05:00:00+00:00')
     why = harvest.happened(asked, ITEM, '2028-01-05')
     item, text = dict(ITEM, when=why), 'the appointment of 2026-12-31'
-    assert harvest_dates.when(asked, item, {}, CORDOBA, text) == why
-    assert 'ts' in harvest_dates.when(asked, ITEM, {}, CORDOBA, text)  # an answer of before kept nothing
+    assert harvest_dates.when(asked, item, {}, dict(timezone=CORDOBA), text) == why
+    assert 'ts' in harvest_dates.when(asked, ITEM, {}, dict(timezone=CORDOBA), text)  # an answer of before kept nothing
     item['came_from'] = dict(events=['t1'])
     hour = dt.datetime.fromtimestamp(5, dt.timezone.utc)
-    assert harvest_dates.when(asked, item, {(None, 't1'): hour}, CORDOBA, text)['ts'] == 5  # its own event says it now
+    assert harvest_dates.when(asked, item, {(None, 't1'): hour}, dict(timezone=CORDOBA), text)['ts'] == 5  # its own event says it now
 
 
 def test_a_text_says_the_zone_that_it_was_written_in():
     part = dict(person='Nic', title='T', n=1, of=1, since='2026-12-02T10:00:00+00:00', through='2026-12-03T05:00:00+00:00')
     for there, here, said in ((CORDOBA, 'Asia/Tokyo', f'headings are {CORDOBA}'), (CORDOBA, None, f'Its hours are {CORDOBA}.'),
                               (None, CORDOBA, 'headings are UTC'), (None, None, 'Its hours are UTC.')):
-        text = harvest.file_question('b', dict(part, timezone=there) if there else part, text='x', timezone=here)
+        text = harvest.file_question('b', dict(part, timezone=there) if there else part, text='x', hours=here)
         assert said in text
 
 

@@ -271,3 +271,21 @@ def test_binding_requires_owner_selected_unique_pools(setup, tmp_path):
     p.write_text(json.dumps(b))
     with pytest.raises(ValueError, match="unique"):
         load_binding(p)
+
+
+def test_a_read_says_when_it_happened_in_the_zone_of_the_binding(setup, tmp_path):
+    import hmk_mcp
+    mc, _ = setup
+    cid = mc.add_text("library", "Evening", "They met.", event_ts=1796260800)  # 01:20 UTC of the 3rd
+    uid = mc._read_chapter(cid)["record_uid"]
+    path = tmp_path / "binding.json"
+
+    def read(**more):
+        path.write_text(json.dumps(dict(binding(mc), **more)))
+        path.chmod(0o600)
+        return hmk_mcp.recall(hmk_mcp.load_binding(path), action="read", record_uid=uid, pool="main")["pools"][0]["result"]["event_time"]
+    utc = read()
+    assert utc["timezone"] == "UTC" and utc["at"].endswith(" UTC")
+    assert read(timezone="America/Argentina/Cordoba")["at"][:10] < utc["at"][:10]
+    with pytest.raises(ValueError, match="IANA"):
+        read(timezone="Cordoba")

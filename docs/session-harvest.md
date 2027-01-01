@@ -397,13 +397,33 @@ What a model reads and writes, the reports and the notes are in it; what the mac
 are UTC, and say so. Two things stay in UTC: the names of the folders of the nights, and where a day of the cycle begins
 ([day-close.md](day-close.md)).
 
+### In another place
+
+`stays` in the profile names the times that the person was somewhere else, in order and with both days of there:
+
+    "timezone": "America/Argentina/Cordoba",
+    "stays": [{"from": "2026-07-01", "to": "2026-07-20", "place": "Kanazawa", "country": "Japan",
+               "timezone": "Asia/Tokyo", "whose": "Ada"}]
+
+The hours of those days are of there, wherever they are written, and say the place: `2026-07-03 22:00 (Kanazawa)`. A record of
+what happened in a stay keeps where it was in `location_json`: `{place, country, timezone, whose}`. What is at home has none. `to` is
+the last day that is known to be there: after a return whose day is not known the hours are the usual ones, and nothing is said of a
+place. Give a place only as exact as it holds for all of the stay; the city of one record goes in that record.
+
+A conversation can name the place of one item (`place`, as `City, Country`). Inside a stay of that country it is the place of
+the record. Anywhere else its zone is not known, so the record keeps what was said and only the day.
+
+When something from before is told, `told_later` in the answer says so: `event_ts` and the place are of the fact, and `reported_at` is
+the end of the time in which it was told. A date after that is never taken.
+
 **What was written before** gets its time with a command of its own, in the memory of the being that runs it:
 
     python3 <runtime>/scripts/harvest_dates.py --config /abs/sueno.json            # what it would do; writes nothing
     python3 <runtime>/scripts/harvest_dates.py --config /abs/sueno.json --apply
 
 It reads which events each answer came from, asks their hours to the stores that gave them, and for a conversation takes also
-the one day that the text names if it is of the time asked about. Each record gets a new revision with its history kept. One that
+the one day that the text names if it is of the time asked about. What happened in a stay and has no place gets it too; one that
+is there is never changed. Each record gets a new revision with its history kept. One that
 has a time is not touched, so it can be run again. In `look` it lists the records whose text names a day that is not of their
 events: `utc` is how an earlier version wrote the evenings, and `other` can be right. Those are corrected by hand.
 
@@ -474,7 +494,8 @@ answer block, is `QUESTIONNAIRE` in `scripts/session_harvest.py`.
 }
 ~~~
 
-`timezone` is where the being's person lives ([When it happened](#when-it-happened)).
+`timezone` is where the being's person lives, and `stays` the times that they were in another place
+([When it happened](#when-it-happened)).
 
 `inventory.owner` must equal `being`: a profile reads only its owner's own
 new-core entries. Another daimon uses the same mechanism with its own profile

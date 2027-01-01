@@ -10,6 +10,7 @@ import re
 import sys
 from typing import Literal
 
+import local_time
 from deep_recall import Reader
 
 BINDING = "hmk.deep-recall.binding/v1"
@@ -24,6 +25,7 @@ INSTRUCTIONS = (
     "Use only evidence relevant to the question; if support is "
     "missing, say what is missing without retelling unrelated memories. "
     "Distinguish event/report dates from later receipt or memory-write dates. "
+    "Say when something happened as `event_time` gives it, with its place when it has one. "
     "Preserve source attribution, corrections, dates, uncertainty and failed outcomes. "
     "Use the latest revision; remember that historical abilities are not current capabilities. "
     "No matches are not proof of absence; unavailable memory is not forgotten memory. "
@@ -52,6 +54,7 @@ def load_binding(path):
         raise ValueError("explicit versioned being/body/pool binding required")
     if binding.get('retrieval', 'lexical') not in {'lexical','hybrid'}:
         raise ValueError('unsupported receiving retrieval mode')
+    local_time.zone(binding.get('timezone'))
     names, paths = set(), set()
     for pool in binding["pools"]:
         name, database = pool.get("name"), pool.get("database")
@@ -116,6 +119,7 @@ def recall(
             body_ref=binding["body_ref"],
             max_bytes=budget,
             retrieval=binding.get('retrieval','lexical'),
+            timezone=binding.get('timezone'),
         )
         result = reader.call(
             dict(action=action, query=query, record_uid=record_uid, offset=offset)

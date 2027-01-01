@@ -65,7 +65,8 @@ def records(database):
     """Every record with its source metadata, as it is now."""
     with closing(sueno_watch.open_ro(database)) as con:
         con.row_factory = sqlite3.Row
-        for row in con.execute('SELECT record_uid, revision, title, raw, event_ts, source_metadata_json FROM chapters ORDER BY id'):
+        for row in con.execute('SELECT record_uid, revision, title, raw, event_ts, location_json, source_metadata_json '
+                               'FROM chapters ORDER BY id'):
             try:
                 meta = json.loads(row['source_metadata_json'] or '{}')
             except ValueError:
@@ -111,11 +112,11 @@ def quoted(con, record):
     return dict(ts=min(at), precision='minute', by='the messages that it quotes', **(dict(end=max(at)) if max(at) > min(at) else {}))
 
 
-def at_midnight(record, timezone):
+def at_midnight(record, hours):
     """Whether its time is the midnight in UTC of a day, which is another day for its person."""
     ts = record['event_ts']
     return (type(ts) is int and ts % 86400 == 0 and record['meta'].get('date_precision') != 'minute'
-            and local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), timezone)
+            and local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), hours)
             != local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), None))
 
 
@@ -140,7 +141,7 @@ def times(cfg, profile, found):
     return known
 
 
-def when(answer, item, known, timezone, text):
+def when(answer, item, known, profile, text):
     """As `session_harvest.happened`, with the hours that the answer did not keep, and with the one day that its text names if
     that is of the time that was asked about. An answer that was accepted with its time, or with why it has none, was already
     decided: only the hours of its own events, found since, say more than that."""
@@ -151,7 +152,7 @@ def when(answer, item, known, timezone, text):
         item = dict(item, came_from=dict(came, at=[min(at).isoformat(), max(at).isoformat()]))
     elif item.get('when'):
         return item['when']
-    answer = dict(answer, timezone=timezone)
+    answer = dict(answer, timezone=profile.get('timezone'), stays=profile.get('stays'))
     time, said = harvest.happened(answer, item), None
     if 'ts' not in time and not answer.get('recovered') and answer.get('since'):
         named = days_named(text, harvest.local_day(answer, answer['through_at'])[:4])
@@ -159,10 +160,10 @@ def when(answer, item, known, timezone, text):
     return dict(said, by='the one day that its text names') if said and 'ts' in said else time
 
 
-def look(record, found, timezone):
+def look(record, found, hours):
     """('utc' or 'other', the days of its text, the days of its events) when its text names a day that is not of them."""
     first, last = (dt.datetime.fromtimestamp(ts, dt.timezone.utc) for ts in (found['ts'], found.get('end', found['ts'])))
-    here, there = ([dt.date.fromisoformat(local_time.day(at, zone)) for at in (first, last)] for zone in (timezone, None))
+    here, there = ([dt.date.fromisoformat(local_time.day(at, zone)) for at in (first, last)] for zone in (hours, None))
     named = days_named(f"{record['title']}\n{record['raw']}", here[0].year)
     strange = sorted(day for day in named if not here[0] <= day <= here[1])
     if not strange:
@@ -174,10 +175,10 @@ def look(record, found, timezone):
 def run(cfg, profile, *, apply=False, runner=subprocess.run):
     owner, damaged = harvest.pool_owner(profile), []
     answers = {answer['request_id']: answer for _, answer in harvest.saved_answers(profile, damaged)}
-    timezone, mine, midnight = profile.get('timezone'), [], []
+    hours, mine, midnight = local_time.hours(profile), [], []
     with closing(sueno_watch.open_ro(owner['database'])) as con:
         for record in records(owner['database']):
-            if at_midnight(record, timezone):
+            if at_midnight(record, hours):
                 midnight.append(dict(record_uid=record['record_uid'], title=record['title'], day_in_utc=local_time.day(
                     dt.datetime.fromtimestamp(record['event_ts'], dt.timezone.utc), None)))
             if str(record['meta'].get('source_uri')).startswith(f"session-harvest:{profile['being']}:"):
@@ -192,32 +193,36 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
     for record, found, time in mine:
         had = record['event_ts'] is not None
         counts['had_it'] += had
-        if not found and not time:
-            unknown['its answer is not kept here'] += not had
-            continue
-        quotes, time = bool(time), time or when(*found, known, timezone, f"{record['title']}\n{record['raw']}")
+        quotes, time = bool(time), time or (when(*found, known, profile, f"{record['title']}\n{record['raw']}") if found else
+                                            dict(why='its answer is not kept here'))
+        place = record['location_json'] is None and local_time.stay_at(dt.datetime.fromtimestamp(
+            record['event_ts'] if had else time['ts'], dt.timezone.utc), hours) if had or 'ts' in time else None
+        give = [] if not place else ['--location-json=' + json.dumps(
+            time.get('location') or local_time.location(place), ensure_ascii=False)]
         if 'ts' not in time:
             unknown[time['why']] += not had
-            continue
-        strange = None if quotes else look(record, time, timezone)  # the text of those is the messages themselves
+            if not give:
+                continue
+        strange = None if quotes or 'ts' not in time else look(record, time, hours)  # those quote the messages themselves
         if strange:
             looks[strange[0]].append(dict(
                 record_uid=record['record_uid'], title=record['title'], text_says=[str(day) for day in strange[1]],
                 events=sorted({str(day) for day in strange[2]})))
-        if had:
+        if had and not give:
             continue
-        counts[f"by_{time['precision']}"] += 1
+        counts['placed'] += bool(give)
+        if not had:
+            counts[f"by_{time['precision']}"] += 1
+            give += [f"--event-ts={time['ts']}", '--metadata-json=' + json.dumps(harvest.dated(record['meta'], time), sort_keys=True)]
         if not apply:
             continue
-        argv = command + ['update', f"--record-uid={record['record_uid']}", f"--if-revision={record['revision']}",
-                          f"--event-ts={time['ts']}",
-                          '--metadata-json=' + json.dumps(harvest.dated(record['meta'], time), sort_keys=True)]
+        argv = command + ['update', f"--record-uid={record['record_uid']}", f"--if-revision={record['revision']}", *give]
         try:
             runner(argv, check=True, capture_output=True, text=True, env=harvest.pool_env(owner), timeout=harvest.WRITER_SECONDS)
             counts['written'] += 1
         except (subprocess.SubprocessError, OSError) as error:  # somebody revised it meanwhile, or the writer could not
             failed.append(dict(record_uid=record['record_uid'], why=harvest.failure(error)))
-    return dict(timezone=timezone or 'UTC', applied=apply, **counts, unknown={why: n for why, n in unknown.items() if n},
+    return dict(timezone=local_time.usual(hours) or 'UTC', applied=apply, **counts, unknown={why: n for why, n in unknown.items() if n},
                 unread_answers=len(damaged), failed=failed, look=looks)
 
 

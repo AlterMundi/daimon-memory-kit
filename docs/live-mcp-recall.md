@@ -30,6 +30,10 @@ not writable by group or others):
 }
 ```
 
+`"timezone": "America/Argentina/Cordoba"` (optional) is where the being's person lives. A record that is read then says when it
+happened in `event_time`, in that zone; one that happened in another place, in the zone of there and with the place. With only its
+day known, there is no hour. Without `timezone` it is in UTC, and says so.
+
 Names and references are routing labels supplied by the owner, not identity or
 Matrix authority grants. Select only the intended being's live stores; exclude
 preserved backups and other beings. Between one and eight pools are supported.

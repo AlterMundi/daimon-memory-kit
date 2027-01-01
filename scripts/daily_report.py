@@ -404,7 +404,7 @@ def late_lines(cfg, kept, say):
 def compose(cfg, kept, day):
     """The text, whether there is something to judge (`wake`), and what it tells, for the next one not to tell it again."""
     harvest, profile = harvest_of(cfg)
-    say = dict(WORDS[settings(cfg).get('language', 'en')], zone=profile.get('timezone'))
+    say = dict(WORDS[settings(cfg).get('language', 'en')], zone=local_time.hours(profile))
     nights = harvest.state_paths(profile)[3]
     tries = day_close.outcomes(cfg, day)
     lines, we, copy = closing_lines(tries, say, day)

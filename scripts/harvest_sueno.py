@@ -377,7 +377,7 @@ def account(cfg, profile, harvest, run, now):
     said, never = [], []
 
     def local(at):
-        return local_time.stamp(at, profile.get('timezone'))
+        return local_time.stamp(at, local_time.hours(profile))
     for conversation, topic in topics.items():
         try:
             if topic.get('fault'):
