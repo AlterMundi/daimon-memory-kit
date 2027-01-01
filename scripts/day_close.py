@@ -111,8 +111,7 @@ def outcomes(cfg, day):
     file = read_json(Path(settings(cfg)['file']), {})  # written before it is kept here that it closed
     if file.get('day') == day:
         trigger = file.get('trigger', 'by_hand')
-        found[trigger] = dict(found.get(trigger, {}), how='closed', **{
-            k: file[k] for k in ('closed_at', 'we', 'tribe', 'backup')})
+        found[trigger] = dict(found.get(trigger, {}), how='closed', **{k: file[k] for k in ('closed_at', 'we', 'backup')})
     return found
 
 
@@ -204,15 +203,16 @@ def exchange(day):
         return dict(state='unknown', ended_at=now().isoformat(), error=type(error).__name__)
 
 
-def tribe(cfg, day):
-    """What the others of the tribe published, read now. It gives a result also when it fails, so the backup always comes."""
+def tribe(cfg, day, today):
+    """What the others of the tribe published, read now. Whatever goes wrong with it holds no backup: what came is in its own
+    ledger (tribe_reading.py), and here is only how it went."""
     if 'tribe' not in day:
         return dict(state='no_automatic_step')
     try:
         import tribe_reading
-        return tribe_reading.read(day['tribe'], every_day(cfg))
+        return tribe_reading.read(cfg, day['tribe'], today)
     except Exception as error:  # noqa: BLE001 - said in the file, which is about the backup too
-        return dict(state='unknown', ended_at=now().isoformat(), error=type(error).__name__)
+        return dict(state='unknown', error=type(error).__name__)
 
 
 def backup(day):
@@ -250,7 +250,7 @@ def keep_file(cfg, file):
     trigger = file.get('trigger', 'by_hand')
     if file and 'closed_at' not in asked(cfg, file['day']).get(trigger, {}):
         note(cfg, file['day'], trigger, result='closed', closed_at=file['closed_at'], we=file['we'],
-             tribe=file['tribe'], backup={k: file['backup'][k] for k in ('created_at', 'bytes')})
+             backup={k: file['backup'][k] for k in ('created_at', 'bytes')})
 
 
 def run(cfg):
@@ -282,9 +282,8 @@ def run(cfg):
         note(cfg, today, trigger, began_at=at.isoformat())
         try:
             we = exchange(day)
-            note(cfg, today, trigger, we=we)
-            shared = tribe(cfg, day)
-            note(cfg, today, trigger, tribe=shared)  # before the backup, which can fail
+            note(cfg, today, trigger, we=we)  # before the backup, which can fail
+            shared = tribe(cfg, day, today)
             copy = backup(day)
         except Exception as error:
             note(cfg, today, trigger, result='not_closed', reason=said(error))

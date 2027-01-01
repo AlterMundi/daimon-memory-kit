@@ -52,7 +52,7 @@ wait for it. It has no text of a memory.
 {"schema": "dmk.day-close/v1", "day": "2026-12-31", "state": "closed", "trigger": "sleep", "closed_at": "…",
  "sleep": {"state": "done", "ended_at": "…"},
  "we": {"state": "not_whole", "ended_at": "…", "missing": ["laptop"]},
- "tribe": {"state": "whole", "ended_at": "…", "members": {"olive": {"state": "read", "came": ["https://…"], "…": "…"}}},
+ "tribe": {"state": "whole", "members": {"olive": "read"}},
  "backup": {"state": "verified", "name": "baseline-….sqlite", "sha256": "…", "bytes": 0, "created_at": "…"}}
 ```
 
@@ -61,8 +61,9 @@ wait for it. It has no text of a memory.
 - `we`: `whole`, only if each of the other bodies was brought whole in this run; `not_whole`, with who is missing; `failed`;
   `not_run`, also when a condition of its unit held it; `unknown`, if what it did could not be read; or `no_other_bodies`. None of
   them holds the backup or the file.
-- `tribe`: `whole`, if each member was read whole; `not_whole`, with what came of each; `unknown`, if the step itself failed; or
-  `no_automatic_step`, without its block. None of them holds the backup or the file.
+- `tribe`: `whole`, if each member was read whole this day; `not_whole`, with how each went (`read`, `in_part`, `not_read`,
+  `unknown`, or `own` for the being itself); `unknown`, if the step itself failed; or `no_automatic_step`, without its block. None
+  of them holds the backup or the file.
 - `backup`: always `verified`. The worker says that this run's backup phase ended well, no attempt is left open, and the copy was
   begun after the exchange; or it is of before and the memory is known to be as it was then.
 
@@ -75,18 +76,23 @@ If that cannot be proved the file is not written, the unit fails and says why in
 
 ## The tribe
 
-`scripts/tribe_reading.py` asks each member that the configuration names, once, with daimon-matrix's `source pull --member`. What
-that member published as `tribe-shared` and is new lands in quarantine in this body, signed by its author. Nothing is used by
-arriving: no model runs, no memory is written and nobody is woken. The record of the day keeps, for each member:
+`scripts/tribe_reading.py` asks each member that the configuration names with daimon-matrix's `source pull --member`. What that
+member published as `tribe-shared` and is new lands in quarantine in this body, signed by its author. Nothing is used by
+arriving: no model runs, no memory is written and nobody is woken.
 
-- `came`: where each new one says that it is from, as its author wrote it; 12 at most, and `came_all` is how many there were.
-- `gone`: what it no longer offers, `withdrawn` or not, and when it was last seen. It is told once.
-- `refused`: how many could not be taken.
-- `state`: `read`, `in_part`, `not_read`, or `unknown` if no answer came: then something may have arrived that is not told. With
-  `reasons`. It is asked again the next day, not before; only a body here that is just starting is asked twice.
+What came is kept in a ledger of its own, `tribe.json` beside the watcher's state, as numbered news: what is new, what was
+withdrawn or is no longer offered, what could not be taken, and who could not be read and why. The report of the day tells each
+number once, whichever try or day read it. The last 500 are kept. Where a publication says it is from was written by its author:
+it is kept in one line of 200 characters. A reason that is not a plain code is kept as `other_reason`.
 
-If the being names itself, what comes is which of its own sources are not offered, and why. The step has 15 minutes for all the
-members; the time of the backup is apart.
+**Each member is asked once in a day.** That it is going to be is kept before; if that cannot be, it is not asked. A reading that
+was cut, or whose answer was lost, is `unknown`: something may have arrived that is not told. It is not asked again until the
+next day. If the body here does not take connections it may be starting: it is waited for, 20 seconds at most, before anything
+is sent. One that was never asked can be by the next try of the day.
+
+Nothing that goes wrong here holds the backup or changes what is kept of the exchange. The step has 15 minutes for all the
+members; the time of the backup is apart. If the being names itself, what comes is how many of its own sources are not offered,
+and why.
 
 Once a body has read another being, an earlier daimon-matrix can fail on its sources: turn this on only when that version is not
 what the body would go back to.

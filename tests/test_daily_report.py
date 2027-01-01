@@ -62,7 +62,7 @@ class Being:
 
     def closes(self, day=DAY, **more):
         sueno_watch.write_json(self.file, dict(dict(
-            day=day, closed_at=self.now.isoformat(), we=dict(state='whole', missing=[]), tribe=dict(state='no_automatic_step'),
+            day=day, closed_at=self.now.isoformat(), we=dict(state='whole', missing=[]),
             backup=dict(bytes=1_860_000_000, created_at=self.now.isoformat())), **more))
 
     def sleeps(self, *lines, state='done', **more):
@@ -143,7 +143,7 @@ def test_a_try_that_goes_on_is_waited_for_until_the_cut(being):
         assert 'The day did not close. The try of the latest hour did not close it: it goes on' in text
     being.at(22).closes(trigger='latest', we=dict(state='not_whole', missing=['laptop']))
     being.tries(latest=dict(result='closed', **{k: v for k, v in json.loads(being.file.read_text()).items()
-                                                if k in ('closed_at', 'we', 'tribe', 'backup')}))
+                                                if k in ('closed_at', 'we', 'backup')}))
     assert being.check() == []  # what ends after the cut is not a second sending
     # The next day says it once, with its date, also when its own close wrote the file over.
     for hours, times in ((25, 1), (49, 0)):
@@ -192,39 +192,119 @@ def test_a_day_with_no_sleep_is_told_with_the_rest(being):
         assert said in text, text
 
 
-def member(state='read', reasons=(), came=(), gone=(), **more):
-    return dict(dict(state=state, reasons=list(reasons), came=list(came), came_all=len(came), gone=list(gone), gone_all=len(gone),
-                     refused=0), **more)
+OLIVE, EMMA = ('dm:being:v1:' + letter * 43 for letter in 'OE')
 
 
-def test_what_the_tribe_shared_is_told_with_who_and_what(being):
-    gone = [dict(place='https://o.example/old', withdrawn=True, seen_at='2026-01-02T12:00:00+00:00'),
-            dict(place='https://o.example/lost', withdrawn=False, seen_at=None)]
-    being.at(1).closes(tribe=dict(state='not_whole', members=dict(
-        olive=member(came=['https://o.example/new'], came_all=3, gone=gone, refused=1),
-        emma=member('not_read', ['no_route']), ours=dict(state='own', reason=None, withheld=dict(holds_a_fork=2)))))
+class Tribe:
+    """What others share, as daimon-matrix would say it when each is asked."""
+
+    def __init__(self, being):
+        import tribe_reading
+        self.being, self.says = being, {}
+        key = being.s.tmp / 'key'
+        key.write_text('k')
+        config = json.loads(Path(being.s.cfg).read_text())
+        config['day']['tribe'] = dict(command=['daimon', '--socket', '/s', '--client-config', '/c'], key_file=str(key),
+                                      members=dict(olive=OLIVE, emma=EMMA))
+        being.configure(config)
+        being.env.setattr(tribe_reading, 'up', lambda command: True)
+        being.env.setattr(tribe_reading, 'ask', lambda tribe, member, key: self.says[member])
+
+    def reads(self, olive=(), gone=(), emma=('read', None), hours=None):
+        import tribe_reading
+        self.says = {OLIVE: dict(member=OLIVE, state='read', reason=None, sources=[dict(
+            source_id='s', reason=None, publications=[dict(publication_id=uri, source_uri=uri, outcome=how) for uri, how in olive],
+            not_offered=[dict(publication_id=uri, source_uri=uri, change=change, noticed_at_ms=1, last_offered_at_ms=seen)
+                         for uri, change, seen in gone])]),
+            EMMA: dict(member=EMMA, state=emma[0], reason=emma[1], sources=[])}
+        day = day_close.day_of(self.being.now)
+        return tribe_reading.read(self.being.cfg, self.being.cfg['day']['tribe'], day)
+
+
+NEW = 'admitted-to-quarantine'
+
+
+def test_what_the_tribe_shared_is_told_once_with_who_and_what(being):
+    tribe = Tribe(being)
+    being.at(1)
+    gone = [('https://o.example/old', 'withdrawn', 1767355200000), ('https://o.example/lost', 'not_offered', None)]
+    tribe.reads([('https://o.example/new', NEW), ('https://o.example/bad', 'rejected')], gone, emma=('not_read', 'no_route'))
+    being.closes()
     [text] = being.check()
     assert """**The tribe.** Not all that others share could be read.
-- olive: 3 new, kept apart until they are judged: https://o.example/new, and 2 more.
+- olive: 1 new, kept apart until they are judged: https://o.example/new.
 - olive withdrew: https://o.example/old (last seen on 2026-01-02).
 - olive no longer offers: https://o.example/lost.
 - olive: 1 could not be taken.
 - emma: not read (no_route).
-- Of what we share, 2 sources are not offered (holds_a_fork).
 
 **Backup.**""" in text
     assert being.sent()[-1]['payload']['wake'] is False
-
-
-def test_what_the_first_try_brought_from_the_tribe_is_told_with_the_second(being):
-    quiet = dict(state='whole', members=dict(olive=member()))
-    being.at(11).tries(sleep=dict(result='not_closed', reason='the backup did not run', tribe=dict(
-        state='whole', members=dict(olive=member(came=['https://o.example/new'])))), latest={})
-    being.closes(trigger='latest', tribe=quiet)
-    [text] = being.check()
-    assert 'olive: 1 new' in text and 'Nothing new.' not in text
-    being.at(25).closes(day_close.day_of(being.now), tribe=quiet)
+    being.at(25)
+    tribe.reads(gone=gone)  # it says each time what it no longer offers
+    being.closes(day_close.day_of(being.now))
     assert '**The tribe.** What others share was read. Nothing new.' in being.check()[0]
+
+
+def test_news_are_counted_before_they_are_shortened(being):
+    tribe = Tribe(being)
+    being.at(1)
+    tribe.reads([('https://o.example/' + 'a' * 190 + end, NEW) for end in 'bc'])
+    being.closes()
+    [text] = being.check()
+    assert 'olive: 2 new' in text
+
+
+def test_what_came_before_the_cut_is_not_told_again_when_the_close_ends_late(being):
+    tribe = Tribe(being)
+    being.at(20).tries(latest=dict(began_at=being.now.isoformat()))
+    with sueno_watch.turn(being.cfg, sueno_watch.CLOSE):
+        tribe.reads([('https://o.example/new', NEW)])
+        [text] = being.at(21).check()
+        assert text.count('https://o.example/new') == 1 and 'The close has not ended' in text
+    being.at(22).tries(latest=dict(result='not_closed', reason='the backup did not run'))
+    being.at(25)
+    tribe.reads()
+    being.closes(day_close.day_of(being.now))
+    [text] = being.check()
+    assert 'https://o.example/new' not in text and 'Nothing new.' in text
+
+
+def test_a_reading_in_progress_is_told_when_it_ends_and_one_that_was_cut_as_not_known(being):
+    import tribe_reading
+    tribe = Tribe(being)
+    being.at(20).tries(latest=dict(began_at=being.now.isoformat()))
+
+    def killed(*_):
+        raise KeyboardInterrupt
+    with sueno_watch.turn(being.cfg, sueno_watch.CLOSE), being.env.context() as power:
+        power.setattr(tribe_reading, 'ask', killed)
+        with pytest.raises(KeyboardInterrupt):
+            tribe.reads()
+        [text] = being.at(21).check()
+        assert 'not known (cut)' not in text
+    being.at(25)
+    tribe.reads()
+    being.closes(day_close.day_of(being.now))
+    [text] = being.check()
+    assert text.count('olive: what came of the reading is not known (cut).') == 1
+
+
+def test_a_ledger_that_cannot_be_read_is_said_and_loses_nothing(being):
+    import tribe_reading
+    tribe = Tribe(being)
+    being.at(1)
+    tribe.reads([('https://o.example/new', NEW)])
+    file = tribe_reading.ledger_file(being.cfg)
+    whole = file.read_text()
+    file.write_text('{broken')
+    being.closes()
+    assert 'What others share could not be read. (JSONDecodeError)' in being.check()[0]
+    file.write_text(whole)
+    being.at(25)
+    tribe.reads()
+    being.closes(day_close.day_of(being.now))
+    assert 'https://o.example/new' in being.check()[0]
 
 
 def test_a_day_in_which_nothing_could_start_says_so_at_the_cut(being):

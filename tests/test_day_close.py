@@ -3,6 +3,7 @@
 The copies are the real periodic ones of a synthetic memory. The units are given: what each would do when it is started."""
 import datetime as dt
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -139,60 +140,70 @@ def test_a_day_with_everything(being):
 OLIVE = 'dm:being:v1:' + 'O' * 43
 
 
-def reads_others(being, monkeypatch, answers):
+def reads_others(being, monkeypatch, *answers):
     """This being reads one other; `answers` says what each asking gives."""
     import tribe_reading
-    being.day['tribe'] = dict(command=['daimon', '--client-config', '/c'], key_file='/k', members=dict(olive=OLIVE))
+    (being.path / 'key').write_text('the key')
+    being.day['tribe'] = dict(command=['daimon', '--socket', '/s', '--client-config', '/c'], key_file=str(being.path / 'key'),
+                              members=dict(olive=OLIVE))
     being.save()
-    asked = []
+    asked, answers = [], list(answers)
 
-    def ask(_, member):
+    def ask(tribe, member, key):
         asked.append(member)
         answer = answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return answer
     monkeypatch.setattr(tribe_reading, 'ask', ask)
+    monkeypatch.setattr(tribe_reading, 'up', lambda command: True)
     return asked
 
 
-def reading(*came, state='read', reason=None, gone=()):
-    return dict(member=OLIVE, state=state, reason=reason, sources=[dict(
-        state=state, reason=reason, last_whole_reading_ms=1, not_offered=list(gone), publications=[
-            dict(publication_id=uri, source_uri=uri, outcome='admitted-to-quarantine', reason_codes=[]) for uri in came])])
+def reading(*came):
+    return dict(member=OLIVE, state='read', reason=None, sources=[dict(source_id='s', reason=None, not_offered=[], publications=[
+        dict(publication_id=uri, source_uri=uri, outcome='admitted-to-quarantine') for uri in came])])
 
 
 def test_what_the_tribe_shares_is_read_between_the_exchange_and_the_backup(being, monkeypatch):
-    asked = reads_others(being, monkeypatch, [reading('https://olive.example/one')])
+    asked = reads_others(being, monkeypatch, reading('https://olive.example/one'))
     being.watch(30 * MIN)
     assert being.check() == [day_close.UNIT] and being.close() == 0
     assert asked == [OLIVE] and being.started == STEPS
-    said = being.said()['tribe']
-    assert said['state'] == 'whole' and said['members']['olive']['came'] == ['https://olive.example/one']
-    assert day_close.outcomes(being.cfg, being.said()['day'])['sleep']['tribe'] == said
+    assert being.said()['tribe'] == dict(state='whole', members=dict(olive='read'))
 
 
-@pytest.mark.parametrize('wrong', [ValueError('it did not answer in time'), KeyError('a memory'), reading(
-    state='not_read', reason='no_route'), dict(member=OLIVE, state='read')])
-def test_a_reading_that_goes_wrong_holds_no_backup(being, monkeypatch, wrong):
-    reads_others(being, monkeypatch, [wrong])
+def no_disk(path, value):
+    raise OSError(28, 'No space left on device')
+
+
+@pytest.mark.parametrize('wrong', ['no answer', 'not as expected', 'its ledger is not kept', 'its key is not a file'])
+def test_a_reading_that_goes_wrong_holds_no_backup_and_loses_no_exchange(being, monkeypatch, wrong):
+    import tribe_reading
+    asked = reads_others(being, monkeypatch, ValueError('a memory') if wrong == 'no answer' else dict(reading('a'), sources=[1]))
+    if wrong == 'its ledger is not kept':
+        monkeypatch.setattr(tribe_reading, 'write_json', no_disk)
+    elif wrong == 'its key is not a file':
+        (being.path / 'key').unlink()
+        os.mkfifo(being.path / 'key')
     being.watch(30 * MIN)
     assert being.check() == [day_close.UNIT] and being.close() == 0
     said = being.said()
-    assert said['backup']['state'] == 'verified' and said['tribe']['state'] == 'not_whole'
-    assert 'a memory' not in json.dumps(said)
+    assert said['backup']['state'] == 'verified' and said['we']['state'] == 'whole' and being.started == STEPS
+    assert said['tribe']['state'] == ('unknown' if 'ledger' in wrong else 'not_whole') and 'a memory' not in json.dumps(said)
+    assert bool(asked) == (wrong in ('no answer', 'not as expected'))  # what cannot be kept is not asked
 
 
-def test_what_came_is_kept_when_the_backup_after_it_fails(being, monkeypatch):
-    reads_others(being, monkeypatch, [reading('https://olive.example/one'), reading()])
+@pytest.mark.parametrize('first', [reading('https://olive.example/one'), ValueError('no answer')])
+def test_the_second_try_of_a_day_asks_nobody_again(being, monkeypatch, first):
+    asked = reads_others(being, monkeypatch, first, reading())
     good, being.units[day_close.WORKER] = being.units[day_close.WORKER], lambda: 1
     being.watch(30 * MIN)
     assert being.check() == [day_close.UNIT] and being.close() == 1
     being.units[day_close.WORKER], being.latest_in = good, -MIN
     assert being.check() == [day_close.UNIT] and being.close() == 0
-    both = day_close.outcomes(being.cfg, being.said()['day'])
-    came = [both[when]['tribe']['members']['olive']['came'] for when in ('sleep', 'latest')]
-    assert came == [['https://olive.example/one'], []]
+    assert asked == [OLIVE]
+    assert being.said()['tribe']['members'] == dict(olive='unknown' if isinstance(first, Exception) else 'read')
 
 
 def test_the_steps_fit_in_the_time_of_their_unit():
