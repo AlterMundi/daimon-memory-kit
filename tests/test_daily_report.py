@@ -81,6 +81,7 @@ class Being:
 
 @pytest.fixture
 def being(core_profile, tmp_path, monkeypatch):  # noqa: F811
+    core_profile['timezone'] = 'America/Argentina/Cordoba'
     return Being(build(core_profile, tmp_path, monkeypatch, canary_once=False), monkeypatch)
 
 

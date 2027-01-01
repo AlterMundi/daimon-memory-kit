@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
 import day_close  # noqa: E402
+import local_time  # noqa: E402
 import sueno_watch  # noqa: E402
 from sueno_watch import iso_time, now, read_json, write_json  # noqa: E402
 
@@ -197,13 +198,13 @@ def due(cfg, kept, at):
 
 # --- what
 
-def clock(at):
-    return at.astimezone(sueno_watch.ART).strftime('%H:%M')
+def clock(say, at):
+    return local_time.stamp(at, say['zone'])[11:]
 
 
 def dated(say, at, known):
     """The hour, with its date when it is not `known` by where it is said."""
-    return clock(at) + ('' if known else f" ({at.astimezone(sueno_watch.ART).strftime(say['date'])})")
+    return clock(say, at) + ('' if known else f" ({date(say, local_time.day(at, say['zone']))})")
 
 
 def date(say, day):
@@ -300,7 +301,7 @@ def closing_lines(tries, say, late=False):
         began = any('began_at' in one for one in tries.values())
         we = dict(state='unsure' if not_seen == 'none' and began else not_seen)
     copy = done and done['backup']
-    copy = say['verified'].format(at=clock(iso_time(copy['created_at'])), size=round(copy['bytes'] / 1e9, 2)) if copy else \
+    copy = say['verified'].format(at=clock(say, iso_time(copy['created_at'])), size=round(copy['bytes'] / 1e9, 2)) if copy else \
         say['copies'][not_seen]
     return lines, [f"{say['we']} " + say['we_states'][we['state']].format(missing=', '.join(we.get('missing', [])))], \
         [f"{say['backup']} {copy}"]
@@ -401,7 +402,7 @@ def late_lines(cfg, kept, say):
 def compose(cfg, kept, day):
     """The text, whether there is something to judge (`wake`), and what it tells, for the next one not to tell it again."""
     harvest, profile = harvest_of(cfg)
-    say = WORDS[settings(cfg).get('language', 'en')]
+    say = dict(WORDS[settings(cfg).get('language', 'en')], zone=profile.get('timezone'))
     nights = harvest.state_paths(profile)[3]
     tries = day_close.outcomes(cfg, day)
     lines, we, copy = closing_lines(tries, say)
