@@ -9,13 +9,16 @@ Their hours are in the stores of the being's conversations. A record of the capt
 its messages by their hash, and the artifact that it was written with keeps them with their hours: with those of all of them
 it gets its time, and not with those of some. Nothing here asks a model or
 judges what was said. A record gets its time as a new revision of itself (memoryctl update, on the revision that was read): its
-text stays as it is, and so does what it was. One that has a time already is never touched, so this can be run again. One whose
+text stays as it is, and so does what it was. A time that is there already is never changed, nor a place: a record that has its
+time and no place gets only the place, if that time was in a stay. So this can be run again. One whose
 time nothing says stays without it, and is counted with why.
 
 `look`, in what it prints, is for a person or the being itself: the records whose text names a day that is not one of their
 events. In `utc` that day is the one that the same hours have in UTC, which is how an earlier version wrote them. In `other` it
 can be right, when what is told is from before the conversation. In `midnight`, whoever wrote the record: those that have as
-their time the midnight of a day in UTC and do not say that it is to the minute, which for who lives west of it is the day before. Documented in docs/session-harvest.md.
+their time the midnight of a day in UTC and do not say that it is to the minute, which for who lives west of it is the day before.
+In `place`, those that have only a day or a month as their time, and no place, when part of it was in a stay or in the hours of
+there it would be another date: where they were is for who knows it. Documented in docs/session-harvest.md.
 """
 import argparse
 import datetime as dt
@@ -42,6 +45,7 @@ MONTHS = {name: n for names in ('january february march april may june july augu
           for n, name in enumerate(names.split(), 1)} | {'setiembre': 9}
 NAME = '|'.join(MONTHS)
 HOUR = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:[0-5]\d)')  # of a message, with its zone
+RECEIVED = re.compile(r'; received \d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)(?= through )')  # of a quoted message: when it was captured, not what it says
 DAYS = (re.compile(r'(?<![\d-])(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})(?![\d-])'),
         re.compile(r'(?<![\d/])(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<y>\d{4})(?![\d/])'),
         re.compile(rf'\b(?P<d>\d{{1,2}})(?: de | )(?P<m>{NAME})\b(?:(?: de | del |,? )(?P<y>\d{{4}}))?', re.I),
@@ -177,13 +181,23 @@ def look(record, found, hours):
 
 
 def lived_in(ts, precision, hours):
-    """The stay in which a time of a record was, or None, also when it is not exact enough to tell it."""
+    """Where a record that says no place was: (its stay or None, whether it can have been in one that it is not given).
+    Of a day or of a month with no more, the date is the one that it has where the person usually lives, as it is read now: it is
+    given a stay only if all of it was there, and if it goes on being that date in the hours of there."""
     at = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
-    if precision in (None, 'minute', 'hour', 'day'):
-        return local_time.stay_at(at, hours)
+    if precision in (None, 'minute', 'hour'):
+        return local_time.stay_at(at, hours), False
+    if precision not in ('day', 'month'):
+        return None, False
+    first = last = at.astimezone(local_time.zone(local_time.usual(hours))).date()
     if precision == 'month':
-        return local_time.stay_of(*local_time.month(dt.date.fromisoformat(local_time.day(at, hours))), hours)
-    return None
+        first, last = local_time.month(first)
+    start, end = (dt.datetime.combine(day, dt.time()) for day in (first, last + dt.timedelta(days=1)))
+    could = local_time.of_days(local_time.lived(start, end, hours), first, last)
+    stay = could[0][0] if len(could) == 1 else None
+    if stay and first <= at.astimezone(local_time.zone(stay['timezone'])).date() <= last:
+        return stay, False
+    return None, any(one for one, *_ in could)
 
 
 def run(cfg, profile, *, apply=False, runner=subprocess.run):
@@ -200,7 +214,8 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
             elif str(record['meta'].get('source_event_id')).startswith('portable-batch:'):
                 mine.append((record, None, quoted(con, record) if record['event_ts'] is None else None))
     known = times(cfg, profile, [found for _, found, _ in mine if found])
-    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[], unknown=[], midnight=midnight), []
+    counts, unknown, failed = Counter(records=len(mine)), Counter(), []
+    looks = dict(utc=[], other=[], unknown=[], place=[], midnight=midnight)
     command, unbound = harvest.writer_command(profile.get('routing', {}).get('dmk', {}))
     if unbound:
         raise ValueError(unbound)
@@ -212,13 +227,18 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
         where = None
         if record['location_json'] is None and (had or 'ts' in time):
             ts, precision = (record['event_ts'], record['meta'].get('date_precision')) if had else (time['ts'], time['precision'])
-            stay = lived_in(ts, precision, hours)
+            stay, perhaps = lived_in(ts, precision, hours)
+            # What its answer says of the place is of the time of its answer: of a record with another one since, only its own.
+            said = time.get('location') if ts == time.get('ts') else None
             if stay or not had:  # a record with its time was written with the place that was said, and somebody may have taken it out
-                where = time.get('location') or (stay and local_time.location(stay))
+                where = said or (stay and local_time.location(stay))
+            elif perhaps:
+                looks['place'].append(dict(record_uid=record['record_uid'], title=record['title'], precision=precision))
         give = ['--location-json=' + json.dumps(where, ensure_ascii=False)] if where else []
         if 'ts' not in time:
             unknown[time['why']] += not had
-            named = days_named(f"{record['title']}\n{record['raw']}", 0) if found and not had else ()  # with their year: no other is known
+            text = RECEIVED.sub('', f"{record['title']}\n{record['raw']}")
+            named = () if had else days_named(text, 0)  # with their year: no other is known
             if named:
                 looks['unknown'].append(dict(record_uid=record['record_uid'], title=record['title'], why=time['why'],
                                              text_says=[str(day) for day in sorted(named)]))

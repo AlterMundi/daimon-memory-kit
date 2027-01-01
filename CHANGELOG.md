@@ -12,7 +12,7 @@
   the harvest profile that the recall binding names (`harvest_profile`), and no finer than what is known of it.
 - **Before going back to an earlier version**, take `stays` out of the profile: it is not read there, and the hours of those days would
   be the usual ones.
-- A record that a body cannot give, as one without its provenance, no longer stops the whole exchange of the memory: it is left
+- A record that a body cannot give, as one without its provenance or with a value that JSON cannot carry, no longer stops the whole exchange of the memory: it is left
   out with its links, the rest goes, and what the run says has how many and why ([docs](docs/we-exchange.md#what-a-run-does)). The
   command that serves a memory with records of the exchange of before needs the `--legacy-…` options of its `we.json`. The body
   that receives needs this version to say it; an older one takes the rest and says nothing of what was left out.

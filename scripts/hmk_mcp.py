@@ -83,7 +83,7 @@ def usual_zone(binding):
         name = json.loads(Path(binding['harvest_profile']).read_text()).get('timezone')
         local_time.zone(name)
         return name
-    except (KeyError, OSError, ValueError, AttributeError):
+    except (KeyError, TypeError, OSError, ValueError, AttributeError):  # also `null`, which is as not there
         return None
 
 

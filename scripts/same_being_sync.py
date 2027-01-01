@@ -35,18 +35,22 @@ BINDING_FIELDS = {
 }
 VOLATILE = {"last_access", "access_count"}
 PREFIX = "dmk:same-being:"
+NOT_JSON = "it has a value that JSON cannot carry"
 SUPERSEDED = "superseded"  # for `applied_hash`, which no digest is
 RECEIVED = re.compile("^(Sync [0-9a-f]{16} )+")  # before the title of a record that came from another body
 
 
 def wire(value):
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode()
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+    except (ValueError, TypeError):  # as an infinite number: what it says of it can quote it
+        raise ValueError(NOT_JSON) from None
 
 
 def digest(value):
@@ -322,7 +326,8 @@ def export(
 
         def document(chapter_id):
             try:
-                return _document(con, chapter_id, owner, contents, legacy)
+                doc = _document(con, chapter_id, owner, contents, legacy)
+                return doc and (digest(doc), doc)
             except (ValueError, KeyError, TypeError) as error:
                 if not omit_refused:
                     raise
@@ -330,13 +335,13 @@ def export(
                 refused[chapter_id] = str(error) if type(error) is ValueError else type(error).__name__
 
         for item in selected:
-            doc = document(item["id"])
-            if doc is None:
+            given = document(item["id"])
+            if given is None:
                 omissions.append(
                     dict(chapter_id=item["id"], reason=refused.get(item["id"], SIGNED))
                 )
                 continue
-            key = digest(doc)
+            key, doc = given
             by_id[item["id"]] = key
             if key not in known:
                 documents.append(dict(origin_hash=key, document=doc))
@@ -353,11 +358,18 @@ def export(
                 endpoints = []
                 for endpoint in ("src_chapter_id", "dst_chapter_id"):
                     if row[endpoint] not in by_id:
-                        doc = None if row[endpoint] in refused else document(row[endpoint])
-                        by_id[row[endpoint]] = digest(doc) if doc else None
+                        given = None if row[endpoint] in refused else document(row[endpoint])
+                        by_id[row[endpoint]] = given[0] if given else None
                     endpoints.append(by_id[row[endpoint]])
                 if row["src_chapter_id"] in refused or row["dst_chapter_id"] in refused:
                     continue
+                if omit_refused:
+                    try:
+                        wire(row)
+                    except ValueError as error:
+                        if row["src_chapter_id"] in ids:  # said once, also if its other end is on another page
+                            omissions.append(dict(chapter_id=row["src_chapter_id"], reason=f"a link of it: {error}"))
+                        continue
                 edges.append(
                     dict(
                         source_origin=endpoints[0],

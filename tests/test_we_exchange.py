@@ -301,6 +301,31 @@ def test_one_that_the_other_body_cannot_give_keeps_nothing_else_out(two, capsys)
     assert in_process(two, capsys) == '/we cata: 0 new records\n'
 
 
+@pytest.mark.parametrize('pages', ['one', 'small'])
+def test_a_value_that_json_cannot_carry_keeps_nothing_else_out(two, capsys, pages):
+    """In a record, which is also the end of a link of another page, and in a link of its own. The one that receives has one too."""
+    ids = [two.cata.add(f'Day {n}', f'what was lived on day {n}') for n in range(3)]
+    mine = two.here.add('Mine', 'of here')
+    two.cata.link(ids[0], ids[1])
+    two.cata.link(ids[1], ids[2])
+    two.cata.link(ids[0], ids[2])
+    for body, one in ((two.cata, ids[2]), (two.here, mine)):
+        with closing(sqlite3.connect(body.db)) as con, con:
+            con.execute('UPDATE chapters SET importance=? WHERE id=?', (float('inf'), one))
+    if pages == 'small':
+        small_pages(two)
+    said = in_process(two, capsys)
+    assert said.startswith('/we cata: 2 new records, 1 that it could not give (it has a value that JSON cannot carry)') and 'inf' not in said
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [1]
+    with closing(sqlite3.connect(two.cata.db)) as con, con:
+        con.execute('UPDATE chapters SET importance=0.5')
+        con.execute('UPDATE chapter_links SET weight=? WHERE src_chapter_id=? AND dst_chapter_id=?', (float('inf'), ids[1], ids[2]))
+    assert '1 new records, 1 that it could not give (a link of it: it has' in in_process(two, capsys)
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [2]
+    with pytest.raises(ValueError, match='^it has a value that JSON cannot carry$'):
+        sync.export(two.cata.db, two.cata.owner)
+
+
 def test_why_a_record_cannot_be_given_quotes_nothing_of_it(two, monkeypatch):
     two.cata.add('A walk', 'by the river')
     monkeypatch.setattr(sync, 'logical_key', lambda *_: json.loads('by the river'))

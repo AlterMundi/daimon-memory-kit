@@ -154,6 +154,13 @@ def hours_of(text, since, through, hours, who):
                           for stay in local_time.stays_between(parse_time(since), parse_time(through), hours))
 
 
+def asked_hours(profile, asked):
+    """The hours that a question was written in, which its answer is read in: those kept with it, also if since then the profile
+    says that the person was somewhere else. An earlier version kept none."""
+    kept = profile if asked.get('hours') is None else asked['hours']
+    return {key: kept[key] for key in ('timezone', 'stays') if kept.get(key)}
+
+
 def file_question(being, part, *, text=None, hours=None):
     """The question about a given text (`harvest_recovery`), the one new kind: with `text`, for a reader that
     has it in the question and has no tools; without it, for the Topic that lived it, which reads the file."""
@@ -1190,7 +1197,8 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
                             reason='over the per-night session budget; next night'))
     blocked = quota['state'] == 'insufficient'
     for item in selected:
-        item['text'] = question(profile['being'], item, local_time.hours(profile))
+        item['hours'] = asked_hours(profile, {})
+        item['text'] = question(profile['being'], item, local_time.hours(item['hours']))
     result = dict(schema=PLAN_SCHEMA, being=profile['being'], mode=profile['mode'],
                   planned_at=now.isoformat(), quota=quota,
                   requests=[] if blocked else selected,
@@ -1214,7 +1222,7 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
                                             harness=item['harness'],
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
-                                            through_at=item['through_at'], planned_at=now.isoformat(),
+                                            through_at=item['through_at'], planned_at=now.isoformat(), hours=item['hours'],
                                             **(dict(first=True) if item.get('first') else {}),
                                             **(dict(earlier=item['earlier']) if item.get('earlier') else {}),
                                             **(dict(wake=wake, wakes=[wake]) if wake else {}))
@@ -1459,7 +1467,7 @@ def answer_record(profile, request, key, pending, raw_answer, *, harness, answer
                   consolidated=[])
     if pending.get('since'):  # with `through_at`, the days the answer is about
         record['since'] = pending['since']
-    record.update({key: profile[key] for key in ('timezone', 'stays') if profile.get(key)})
+    record.update(asked_hours(profile, pending))
     if pending.get('first'):
         record['first'] = True
     if pending.get('recovered'):  # it was read in a text, and lived by who that says
@@ -1848,7 +1856,7 @@ def ingress_item(profile, request, *, now=None):
     dedup = harvest_dedup(request)
     return dict(request_id=request, entry=name, session_id=key, conversation=pending['destination'], dedup=dedup,
                 payload=dict(module=HARVEST_MODULE, dedup=dedup,
-                             text=question(profile['being'], pending, local_time.hours(profile))))
+                             text=question(profile['being'], pending, local_time.hours(asked_hours(profile, pending)))))
 
 
 # The phases in which the core never sends an original to a turn again by itself (daimon-core
@@ -2093,27 +2101,23 @@ def happened(answer, item, said=None, *, later=False, place=None):
     hours, came = local_time.hours(answer), item.get('came_from') or {}
     if answer.get('recovered'):
         said, later, place = None, False, None
-    found = None
     if came.get('at'):
         first, last = (int(parse_time(at).timestamp()) for at in came['at'])
-        found = dict(ts=first, precision='minute', by='its events', **(dict(end=last) if last > first else {}))
-    elif said:
+        stay = local_time.stay_at(dt.datetime.fromtimestamp(first, dt.timezone.utc), hours)
+        where = (local_time.location(stay, inside(place, stay)) if stay and (not place or inside(place, stay)) else
+                 dict(place=place) if place else None)
+        return dict(ts=first, precision='minute', by='its events', **(dict(end=last) if last > first else {}),
+                    **(dict(location=where) if where else {}))
+    days = [local_day(answer, answer[key]) for key in ('since', 'through_at') if answer.get(key)]
+    if said:
         found = told(answer, said, hours, later, place)
+    elif len(days) == 2 and days[0] == days[1] and not later:
+        found = told(answer, days[0], hours, False, place)
+        found.update(by='the one day asked about')
     else:
-        days = [local_time.day(parse_time(answer[key]), hours) for key in ('since', 'through_at') if answer.get(key)]
-        if len(days) == 2 and days[0] == days[1] and not later:
-            found = dict(ts=int(local_time.noon(dt.date.fromisoformat(days[0]), hours).timestamp()), precision='day',
-                         by='the one day asked about')
-    if found and found.get('precision') == 'month':
-        return found
-    found = found or dict(why='it was told later, and its day was not said' if later else
-                          'the hours of its events are not kept' if came.get('events') else 'nothing says it')
-    stay = 'ts' in found and local_time.stay_at(dt.datetime.fromtimestamp(found['ts'], dt.timezone.utc), hours)
-    if stay:
-        found['location'] = local_time.location(stay, inside(place, stay))
-    if place and not (stay and inside(place, stay)):
-        found['location'] = dict(place=place)
-    return found
+        found = dict(why='it was told later, and its day was not said' if later else
+                     'the hours of its events are not kept' if came.get('events') else 'nothing says it')
+    return dict(found, location=dict(place=place)) if place and 'why' in found else found
 
 
 def inside(place, stay):
@@ -2122,52 +2126,73 @@ def inside(place, stay):
     return city.strip() if city.strip() and country.strip().casefold() == stay['country'].casefold() else None
 
 
-def told_month(answer, said, hours, later, place):
-    """The same when only the month is known. Of a month that was in part in a stay it is not known where it was, unless it is said."""
-    try:
-        first, last = local_time.month(dt.date.fromisoformat(said + '-01'))
-    except ValueError:
-        return dict(why='its date cannot be read')
-    since, through = (answer.get(key) and dt.date.fromisoformat(local_day(answer, answer[key])) for key in ('since', 'through_at'))
-    if not through or not (since or later):
-        return dict(why=f'it was said to be {said}, and what was asked kept no beginning')
-    first, last = first if later else max(first, since), min(last, through)
-    if first > last:
-        return dict(why=f'it was said to be {said}, which is not of the time that was asked about')
-    stay = local_time.stay_of(first, last, hours)
-    if place:
-        stay = next((one for one in local_time.stays_on(first, last, hours) if inside(place, one)), None)
-    if stay:
-        first, last = max(first, dt.date.fromisoformat(stay['from'])), min(last, dt.date.fromisoformat(stay['to']))
-    where = local_time.location(stay, inside(place, stay)) if stay else dict(place=place) if place else None
-    return dict(ts=int(local_time.noon(min(max(first.replace(day=15), first), last), hours).timestamp()), precision='month',
-                by='its conversation, which told it later' if later else 'its conversation',
-                **(dict(told=int(parse_time(answer['through_at']).timestamp())) if later else {}), **(dict(location=where) if where else {}))
-
-
 def told(answer, said, hours, later, place):
-    """What a conversation says of when it happened, as `happened` gives it."""
-    if MONTH.fullmatch(said):
-        return told_month(answer, said, hours, later, place)
+    """What a conversation says of when it happened, as `happened` gives it. The words name no zone, so they are of where the
+    person can have been then, in the time that was asked about or before it: with two such places, and none of them said, it
+    is not known in which, and of an hour only its day is kept. Of a month the same, if part of it was in a stay."""
     match = HAPPENED.fullmatch(said)
     try:
-        date, hour = dt.date.fromisoformat(match[1]), match[2] and dt.time.fromisoformat(match[2])
+        first = dt.date.fromisoformat(said + '-01' if MONTH.fullmatch(said) else match[1])
+        hour = match and match[2] and dt.time.fromisoformat(match[2])
     except (TypeError, ValueError):
         return dict(why='its date cannot be read')
     since, through = (answer.get(key) and parse_time(answer[key]) for key in ('since', 'through_at'))
     if not through or not (since or later):
         return dict(why=f'it was said to be {said}, and what was asked kept no beginning')
-    at = local_time.moment(date, hour, hours) if hour else local_time.noon(date, hours)
-    begins = not later and (since - dt.timedelta(minutes=1) if hour else local_time.day(since, hours))
-    if not (at <= through and (later or begins < at) if hour else
-            match[1] <= local_time.day(through, hours) and (later or begins <= match[1])):
-        return dict(why=f'it was said to be {said}, which is not of the time that was asked about')
-    stay = local_time.stay_at(at, hours)
-    if place and not (stay and inside(place, stay)):  # the zone of there is not known, and its day is what was said
-        at, hour = local_time.noon(date, hours), None
-    return dict(ts=int(at.timestamp()), precision='minute' if hour else 'day',
+    low, high = (None, since or through) if later else (since, through + dt.timedelta(microseconds=1))
+    out = dict(why=f"it was said to be {said}, which is not {'before' if later else 'of'} the time that was asked about")
+    last = first if match else local_time.month(first)[1]
+    start, end = dt.datetime.combine(first, dt.time()), dt.datetime.combine(last, dt.time()) + dt.timedelta(days=1)
+    if hour and place and not any(inside(place, stay) for stay, *_ in local_time.lived(start, end, hours)):
+        hour = None  # the zone of there is not known, and its day is what was said
+    if hour:
+        whole, start = (start, end), dt.datetime.combine(first, hour)
+        end = start + dt.timedelta(minutes=1)
+        if not local_time.lived(start, end, hours):  # no place had it on the day of that trip: its day is what there is
+            hour, (start, end) = None, whole
+    could = local_time.lived(start, end, hours, low, high)
+    if not hour:
+        could = local_time.of_days(could, first, last)
+    if place:
+        could = [one for one in could if one[0] and inside(place, one[0])]
+        # Somewhere else on earth, its day is that one from fourteen hours before the one of UTC until twelve after.
+        if not could and (hour or (low and end.replace(tzinfo=dt.timezone.utc) + dt.timedelta(hours=12) <= low)
+                          or start.replace(tzinfo=dt.timezone.utc) - dt.timedelta(hours=14) >= high):
+            return out
+    elif not could:
+        return out
+    wheres = [stay and local_time.location(stay, inside(place, stay)) for stay, *_ in could]
+    known = bool(wheres) and all(where == wheres[0] for where in wheres)
+    where = wheres[0] if known else dict(place=place) if place else None
+    zone = local_time.zone((where or {}).get('timezone') or local_time.usual(hours))
+    if hour and known:
+        ts = start.replace(tzinfo=zone).timestamp()
+    else:
+        if known:
+            first = max(first, could[0][1].astimezone(zone).date())
+            last = min(last, (could[0][2] - dt.timedelta(microseconds=1)).astimezone(zone).date())
+        elif low:
+            first = min(last, max(first, low.astimezone(zone).date()))
+        ts = middle(first, last, zone, high)
+        if ts is None:
+            return out
+    return dict(ts=int(ts), precision='minute' if hour and known else 'day' if match else 'month',
                 by='its conversation, which told it later' if later else 'its conversation',
-                **(dict(told=int(through.timestamp())) if later else {}))
+                **(dict(told=int(through.timestamp())) if later else {}), **(dict(location=where) if where else {}))
+
+
+def middle(first, last, zone, high):
+    """What is kept of some days with no hour: the noon of the one of them in the middle of the month, or of the last one that
+    was before `high`, so that nothing happened after it was told. Of a day that had no noon yet, the middle of what it had.
+    None if none of it was before."""
+    def at(date, hour):
+        return dt.datetime.combine(date, dt.time(hour), zone)
+    date = min(max(first.replace(day=15), first), last)
+    while date > first and at(date, 12) >= high:
+        date -= dt.timedelta(days=1)
+    if at(date, 12) < high:
+        return at(date, 12).timestamp()
+    return (at(date, 0).timestamp() + high.timestamp()) / 2 if at(date, 0) < high else None
 
 
 def not_known(candidates):

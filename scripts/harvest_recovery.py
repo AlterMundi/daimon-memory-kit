@@ -726,6 +726,7 @@ def ask(cfg, profile, chosen, wake, now):
     entry['pending_request'] = dict(
         request_id=rid, destination=part['conversation'], harness=None, since_turn=0, since=part['since'],
         through_turn=1, through_at=part['through'], planned_at=now.isoformat(), first=True, wake=wake, wakes=[wake],
+        hours=harvest.asked_hours(profile, {}),
         recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'events', 'marks', 'core', 'file', 'code', 'timezone', 'stays') if k not in ('timezone', 'stays') or part.get(k)})
     checkpoint(path, state)
     mine = load(profile)

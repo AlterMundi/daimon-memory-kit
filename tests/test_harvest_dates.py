@@ -322,6 +322,21 @@ def test_the_date_that_its_text_names_is_listed_and_never_taken(night, monkeypat
             [dict(record_uid=record['record_uid'], title=record['title'], why=why, text_says=days)] if days else [])
 
 
+def test_the_date_of_one_without_its_answer_or_with_half_of_its_messages_is_listed_too(night):  # noqa: F811
+    evening(night, says='the river, on 2026-10-17')
+    night.export()
+    night.by_hand()
+    configured(night, CORDOBA)
+    before(night)
+    for path, _ in harvest.saved_answers(night.profile):
+        path.unlink()
+    captured(night, kept=(), memory='the bridge, on 2026-10-18')
+    told = dates(night, apply=True)
+    assert 'written' not in told and sum(told['unknown'].values()) == 2
+    days = [one['text_says'] for one in told['look']['unknown']]  # when its messages were captured is no date of its text
+    assert days == [['2026-10-17'], ['2026-10-18']]
+
+
 def test_an_hour_of_no_zone_and_an_artifact_that_is_nothing_say_nothing(night):  # noqa: F811
     assert harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:59') and not harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:60')
     captured(night)
