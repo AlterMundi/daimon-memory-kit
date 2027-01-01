@@ -14,17 +14,32 @@ def references(metadata, source_kind=None):
     return list(dict.fromkeys(refs))
 
 
-def tells_the_same(con, uid, revision, row):
+# Notes that a record keeps of how its date or its place is known, or of which record a search gives in its place.
+NOTES = ('event-time:', 'event-date:', 'event-place:', 'same-as:')
+TIME = ('event_ts', 'event_end_ts', 'date_precision')
+
+
+def _said(row):
+    """What a version says, apart from its time and its place, and those two: who told it and what it rests on are in it."""
+    metadata = json.loads(row.get('source_metadata_json') or '{}')
+    time = {'event_ts': row.get('event_ts'), **{key: metadata.pop(key, None) for key in TIME[1:]}}
+    metadata.pop('source_uri', None)  # how its source is named
+    notes = metadata.pop('evidence', [])
+    rest = sorted({one for one in notes if not one.startswith(NOTES)})
+    place = json.loads(row.get('location_json') or 'null')
+    return [metadata, rest, *(row.get(key) for key in ('title', 'raw', 'spr', 'engram_type', 'actor', 'source_kind'))], time, place
+
+
+def tells_the_same(con, uid, revision):
     """Whether a record still says all that this revision of it said. A date or a place that was not known and was added since
-    takes nothing from who cited it, nor does how its source is named; another text, teller or date does."""
+    takes nothing from who cited it; anything else that is different does, and so does a known date that says another thing."""
     saved = con.execute('SELECT snapshot_json FROM chapter_revisions WHERE record_uid=? AND revision=?', (uid, revision)).fetchone()
     if saved is None:
         return False
-    old = json.loads(saved['snapshot_json'])
-    before, now = (json.loads(one.get('source_metadata_json') or '{}') for one in (old, row))
-    return (all(old.get(field) == row[field] for field in ('title', 'raw', 'spr', 'engram_type', 'actor'))
-            and all(old.get(field) in (None, row[field]) for field in ('event_ts', 'location_json'))
-            and all(before.get(field) == now.get(field) for field in ('mode', 'subject', 'actor', 'correction_of')))
+    row = con.execute('SELECT c.*,b.source_kind FROM chapters c JOIN books b ON b.id=c.book_id WHERE c.record_uid=?', (uid,)).fetchone()
+    (said, time, place), (says, times, placed) = _said(json.loads(saved['snapshot_json'])), _said(dict(row))
+    unknown = time['event_ts'] is None and time['event_end_ts'] is None  # a precision alone is of no date
+    return said == says and (unknown or time == times) and place in (None, placed)
 
 
 def check(con, refs):
@@ -51,13 +66,10 @@ def check(con, refs):
                 states[key] = 'cyclic'
                 continue
             uid, revision = key
-            row = con.execute('SELECT c.revision,c.source_metadata_json,c.title,c.raw,c.spr,c.engram_type,'
-                              'c.actor,c.event_ts,c.location_json,b.source_kind '
+            row = con.execute('SELECT c.revision,c.source_metadata_json,b.source_kind '
                               'FROM chapters c JOIN books b ON b.id=c.book_id '
                               'WHERE c.record_uid=?', (uid,)).fetchone()
-            if row:
-                row = dict(row)
-            if not row or (row['revision'] != revision and not (row['revision'] > revision and tells_the_same(con, uid, revision, row))):
+            if not row or (row['revision'] != revision and not (row['revision'] > revision and tells_the_same(con, uid, revision))):
                 states[key] = 'missing' if not row else 'changed'
                 continue
             children = references(json.loads(row['source_metadata_json'] or '{}'), row['source_kind'])
