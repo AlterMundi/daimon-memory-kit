@@ -480,7 +480,7 @@ def test_what_an_ended_session_lived_is_asked_to_the_one_that_goes_on(alone):
     record = harvest.pending_requests(s.profile)[again][1]
     assert record['earlier'] == dict(count=2, until=until)
     text = harvest.ingress_item(s.profile, again)['payload']['text']
-    assert f'2 turn(s) of that time, the last one of {until}, were lived in an earlier session' in text
+    assert f"2 turn(s) of that time, the last one of {until[:16].replace('T', ' ')} UTC, were lived in an earlier session" in text
 
 
 @pytest.mark.parametrize('where', ['standing', 'line'])

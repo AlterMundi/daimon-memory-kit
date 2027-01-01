@@ -62,7 +62,6 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-ART = dt.timezone(dt.timedelta(hours=-3))  # the fallback's local hours (no daylight saving time)
 UTC = dt.timezone.utc
 
 
@@ -144,6 +143,12 @@ def load(path):
     fb.setdefault('histogram_days', 14)
     fb.setdefault('guard_minutes', 30)
     return cfg
+
+
+def local_zone(cfg):
+    """The zone of the being's person, by its harvest profile: nothing else says it."""
+    import local_time
+    return local_time.zone(json.loads(Path(cfg['profile']).read_text()).get('timezone') if cfg.get('profile') else None)
 
 
 def open_ro(path):
@@ -530,13 +535,13 @@ def stop_present(cfg):
     return stop_file(cfg).exists()
 
 
-def quiet_hour(events, at, days):
-    """The Argentina hours with the fewest human turns over the last `days`, and their counts."""
+def quiet_hour(events, at, days, zone):
+    """The hours of the person (`local_zone`) with the fewest human turns over the last `days`, and their counts."""
     start = at - dt.timedelta(days=days)
     counts = [0] * 24
     for e in events:
         if e['at'] >= start:
-            counts[e['at'].astimezone(ART).hour] += 1
+            counts[e['at'].astimezone(zone).hour] += 1
     fewest = min(counts)
     return [h for h in range(24) if counts[h] == fewest], counts
 
@@ -601,13 +606,13 @@ def check(cfg, dry_run, close_asked=False):
             return wake_up(cfg, state, dry_run, 'fallback-latest', period,
                            dict(base, hours_since_last_sleep=round(waited, 2)))
         if waited >= fb['after_hours']:
-            hours, counts = quiet_hour(events, at, fb['histogram_days'])
+            hours, counts = quiet_hour(events, at, fb['histogram_days'], local_zone(cfg))
             guard = at - dt.timedelta(minutes=fb['guard_minutes'])
-            hour = at.astimezone(ART).hour
+            hour = at.astimezone(local_zone(cfg)).hour
             if hour in hours and last['at'] < guard and not running:
                 return wake_up(cfg, state, dry_run, 'fallback-quiet-hour', period,
-                               dict(base, hours_since_last_sleep=round(waited, 2), quiet_hour_art=hour,
-                                    histogram_art=counts))
+                               dict(base, hours_since_last_sleep=round(waited, 2), quiet_hour=hour,
+                                    histogram=counts))
     return report('awake: silence below threshold', threshold_hours=watch['silence_hours'], **base)
 
 
