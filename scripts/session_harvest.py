@@ -96,8 +96,10 @@ What from this conversation since {since} is worth keeping? Answer only from wha
 here; say "nothing new" if that is the case. Nothing said before that moment is asked, even if this
 session still holds it (a history it was handed): leave it out.
 {scope}
-Give in "happened" when what a dmk item tells happened, as YYYY-MM-DD or YYYY-MM-DD HH:MM. Leave it out if this
-conversation does not say it: the time of this question is never the answer.
+Give in "happened" when what a dmk item tells happened, as YYYY-MM-DD HH:MM, as YYYY-MM-DD or, if only its month is
+known, as YYYY-MM. Leave it out if this conversation does not say it: the time of this question is never the answer.
+If it happened before this period and was only told in it, give when it happened, and "told_later":"yes". Give "place"
+only if the conversation says that it happened away from where your person lives, and where; never guess it.
 Check memory with dmk_recall. In the block, a dmk item has destination "dmk"; a project item has kind
 "project" and destination "project", and this conversation keeps it in its own project record.
 Other destinations: skill_change (name the shared skill), new_skill, context (role contract or AGENTS),
@@ -109,7 +111,7 @@ decisions, state and traps from this period, the project items included. List wh
 or give "project_updates":"nothing to update". This harvest never writes project files itself.
 Do not include secrets, tokens, private keys or credentials.
 End with one block, exactly:
-<harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","title":"optional, for dmk: a short title saying what this memory is about, in the language of the text","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","happened":"for dmk: YYYY-MM-DD or YYYY-MM-DD HH:MM, if known","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
+<harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","title":"optional, for dmk: a short title saying what this memory is about, in the language of the text","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","happened":"for dmk: YYYY-MM-DD HH:MM, YYYY-MM-DD or YYYY-MM, if known","told_later":"optional, yes: it happened before this period","place":"optional: City, Country","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
 QUESTIONNAIRE = QUESTIONNAIRE.replace('{scope}', dmk_scope.SCOPE)  # the one scope text, never a copy
 
 EARLIER = ('\n{count} turn(s) of that time, the last one of {until}, were lived in an earlier session of this same conversation, '
@@ -143,41 +145,58 @@ update".
 HOURS = 'Every date and hour here is of {zone}, where {who} lives. Write with them the dates of your answer too.'
 HOURS_THERE = ('The hours of its headings are {there}, and {who} lives in {zone}: the dates that you write are those of where '
                '{who} lives, which can be the day before or after.')
+AWAY = ' From {since} to {until} {who} was in {place}: the hours of those days are of there ({timezone}), and say it.'
 
 
-def file_question(being, part, *, text=None, timezone=None):
+def hours_of(text, since, through, hours, who):
+    """`text`, with the stays of that time."""
+    return text + ''.join(AWAY.format(since=stay['from'], until=stay['to'], who=who, place=stay['place'], timezone=stay['timezone'])
+                          for stay in local_time.stays_between(parse_time(since), parse_time(through), hours))
+
+
+def asked_hours(profile, asked):
+    """The hours that a question was written in, which its answer is read in: those kept with it, also if since then the profile
+    says that the person was somewhere else. An earlier version kept none."""
+    kept = profile if asked.get('hours') is None else asked['hours']
+    return {key: kept[key] for key in ('timezone', 'stays') if kept.get(key)}
+
+
+def file_question(being, part, *, text=None, hours=None):
     """The question about a given text (`harvest_recovery`), the one new kind: with `text`, for a reader that
     has it in the question and has no tools; without it, for the Topic that lived it, which reads the file."""
-    person = part['person']
+    person, timezone, there = part['person'], local_time.usual(hours), local_time.hours(part)
     head = FILE_HEAD.format(
         being=being, person=person, title=part['title'], n=part['n'], of=part['of'],
-        since=local_time.stamp(parse_time(part['since']), timezone),
-        until=local_time.stamp(parse_time(part['through']), timezone),
+        since=local_time.stamp(parse_time(part['since']), hours),
+        until=local_time.stamp(parse_time(part['through']), hours),
         where='the text below' if text else f"the file {part['file']}",
         reader='Another session lived it, and you read it for the same being.' if text else
         'This Topic lived it before the time that its other questions ask about.',
-        hours=(HOURS if part.get('timezone') == timezone else HOURS_THERE).format(  # an exported part keeps its own zone
-            zone=timezone, who=person, there=part.get('timezone') or 'UTC')
-        if timezone else f"Its hours are {part.get('timezone') or 'UTC'}.", code='' if text else FILE_CODE,
+        hours=hours_of((HOURS if there == hours else HOURS_THERE).format(  # an exported part keeps its own hours
+            zone=timezone, who=person, there=local_time.usual(there) or 'UTC'), part['since'], part['through'], hours, person)
+        if timezone else f"Its hours are {local_time.usual(there) or 'UTC'}.", code='' if text else FILE_CODE,
         others=FILE_OTHERS.format(person=person, names=', '.join(part['others'])) if part.get('others') else '')
     _, tools, rest = QUESTIONNAIRE.partition('Check memory with dmk_recall.')
     rest, block = rest[:rest.index('Do not include secrets')], rest[rest.index('Do not include secrets'):]
-    block = re.sub('"happened":"[^"]*",', '', block.format()).replace('"already_in":', '"from":["e1","e2"],"said_by":"optional: who said it, when it was not the person","already_in":')
+    block = re.sub('"(happened|told_later|place)":"[^"]*",', '', block.format()).replace('"already_in":', '"from":["e1","e2"],"said_by":"optional: who said it, when it was not the person","already_in":')
     return (head + dmk_scope.SCOPE + '\n' + (FILE_NO_TOOLS if text else tools + rest) + block
             + (f'\n\nThe text:\n\n{text}' if text else ''))
 
 
-def question(being, asked, timezone=None):
+def question(being, asked, hours=None):
     """The text of one question, from its plan or its pending record."""
     if asked.get('recovered'):
-        return file_question(being, asked['recovered'], timezone=timezone)
+        return file_question(being, asked['recovered'], hours=hours)
     def local(at):
-        return local_time.stamp(parse_time(at), timezone)
+        return local_time.stamp(parse_time(at), hours)
     text, earlier = QUESTIONNAIRE.format(being=being, since=local(asked['since'])), asked.get('earlier')
     head, nothing, rest = text.partition('session still holds it (a history it was handed): leave it out.')
     if earlier:
         nothing += EARLIER.format(count=earlier['count'], until=local(earlier['until']))
-    return head + nothing + (f"\n{HOURS.format(zone=timezone, who='your person')}" if timezone else '') + rest
+    if local_time.usual(hours):
+        nothing += '\n' + hours_of(HOURS.format(zone=local_time.usual(hours), who='your person'), asked['since'],
+                                   asked['through_at'], hours, 'your person')
+    return head + nothing + rest
 
 
 SECRET_PATTERNS = [
@@ -302,7 +321,7 @@ def load_profile(path):
     if profile['mode'] not in {'dry-run', 'live'}:
         raise ValueError('mode must be dry-run or live')
     check_shapes(profile)
-    local_time.zone(profile.get('timezone'))
+    local_time.check(profile)
     for what, value in profile_path_inputs(profile):  # before any source, state or pool is read
         absolute_path(value, what)
     sources = inventory_sources(profile)
@@ -1178,7 +1197,8 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
                             reason='over the per-night session budget; next night'))
     blocked = quota['state'] == 'insufficient'
     for item in selected:
-        item['text'] = question(profile['being'], item, profile.get('timezone'))
+        item['hours'] = asked_hours(profile, {})
+        item['text'] = question(profile['being'], item, local_time.hours(item['hours']))
     result = dict(schema=PLAN_SCHEMA, being=profile['being'], mode=profile['mode'],
                   planned_at=now.isoformat(), quota=quota,
                   requests=[] if blocked else selected,
@@ -1202,7 +1222,7 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
                                             harness=item['harness'],
                                             since_turn=item['since_turn'], since=item['since'],
                                             through_turn=item['through_turn'],
-                                            through_at=item['through_at'], planned_at=now.isoformat(),
+                                            through_at=item['through_at'], planned_at=now.isoformat(), hours=item['hours'],
                                             **(dict(first=True) if item.get('first') else {}),
                                             **(dict(earlier=item['earlier']) if item.get('earlier') else {}),
                                             **(dict(wake=wake, wakes=[wake]) if wake else {}))
@@ -1252,15 +1272,17 @@ def parse_answer(raw):
         if not isinstance(text, str) or not text.strip():
             raise ValueError('harvest item needs text')
         entry = dict(kind=kind, destination=destination, text=text.strip()[:MAX_ITEM_CHARS])
-        for optional in ('target', 'corrects', 'why_durable', 'context', 'already_in', 'said_by', 'happened'):
+        for optional in ('target', 'corrects', 'why_durable', 'context', 'already_in', 'said_by', 'happened', 'place'):
             if isinstance(item.get(optional), str) and item[optional].strip():
                 entry[optional] = item[optional].strip()[:MAX_ITEM_CHARS]
+        if item.get('told_later') is True or str(item.get('told_later')).strip().lower() in ('yes', 'true'):
+            entry['told_later'] = True
         if isinstance(item.get('from'), list):  # the marks of a given text (`came_from`)
             entry['from'] = [str(mark).strip(' []')[:16] for mark in item['from'][:200]]
         if destination in {'skill_change', 'experiment'} and 'target' not in entry:
             raise ValueError(f'{destination} item needs a target')
         flagged = False
-        for field in ('text', 'target', 'corrects', 'why_durable', 'context', 'already_in', 'said_by'):
+        for field in ('text', 'target', 'corrects', 'why_durable', 'context', 'already_in', 'said_by', 'place'):
             if field in entry:
                 entry[field], hit = scrub(entry[field])
                 flagged = flagged or hit
@@ -1445,8 +1467,7 @@ def answer_record(profile, request, key, pending, raw_answer, *, harness, answer
                   consolidated=[])
     if pending.get('since'):  # with `through_at`, the days the answer is about
         record['since'] = pending['since']
-    if profile.get('timezone'):
-        record['timezone'] = profile['timezone']
+    record.update(asked_hours(profile, pending))
     if pending.get('first'):
         record['first'] = True
     if pending.get('recovered'):  # it was read in a text, and lived by who that says
@@ -1464,9 +1485,9 @@ def answer_record(profile, request, key, pending, raw_answer, *, harness, answer
     if since_turn is None:
         record['provenance'] = 'since_turn unavailable: the request kept no range and no plan names it'
     for item in items:
-        said = item.pop('happened', None)
+        said, later, place = (item.pop(key, None) for key in ('happened', 'told_later', 'place'))
         if item['destination'] == 'dmk':
-            item['when'] = happened(record, item, said)
+            item['when'] = happened(record, item, said, later=later, place=place)
     return record
 
 
@@ -1835,7 +1856,7 @@ def ingress_item(profile, request, *, now=None):
     dedup = harvest_dedup(request)
     return dict(request_id=request, entry=name, session_id=key, conversation=pending['destination'], dedup=dedup,
                 payload=dict(module=HARVEST_MODULE, dedup=dedup,
-                             text=question(profile['being'], pending, profile.get('timezone'))))
+                             text=question(profile['being'], pending, local_time.hours(asked_hours(profile, pending)))))
 
 
 # The phases in which the core never sends an original to a turn again by itself (daimon-core
@@ -2068,36 +2089,112 @@ def came_from(item, given, marks):
 
 
 HAPPENED = re.compile(r'(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?')
+MONTH = re.compile(r'\d{4}-\d{2}')
 
 
-def happened(answer, item, said=None):
-    """When what an item tells happened: {ts, precision, by, and end if it is another}, or {why} when it is not known. What
-    was read in a text has the hours of its own events, and what its reader says of them is not taken: it did not live them. What a
-    conversation says is taken only inside the time that it was
-    asked about; with nothing said, a time that is all of one day gives that day. The time of the harvest is never it."""
-    zone, came = answer.get('timezone'), item.get('came_from') or {}
+def happened(answer, item, said=None, *, later=False, place=None):
+    """When what an item tells happened: {ts, precision, by, and end if it is another}, or {why} when it is not known; and
+    `location`, when it was not where its person lives. What was read in a text has the hours of its own events, and what its
+    reader says of them is not taken: it did not live them. What a conversation says is taken only inside the time that it was
+    asked about, or before it if it says that it was told `later`, and then `told` is when; with nothing said, a time that is
+    all of one day gives that day. The time of the harvest is never it."""
+    hours, came = local_time.hours(answer), item.get('came_from') or {}
+    if answer.get('recovered'):
+        said, later, place = None, False, None
     if came.get('at'):
         first, last = (int(parse_time(at).timestamp()) for at in came['at'])
-        return dict(ts=first, precision='minute', by='its events', **(dict(end=last) if last > first else {}))
+        stay = local_time.stay_at(dt.datetime.fromtimestamp(first, dt.timezone.utc), hours)
+        where = (local_time.location(stay, inside(place, stay)) if stay and (not place or inside(place, stay)) else
+                 dict(place=place) if place else None)
+        return dict(ts=first, precision='minute', by='its events', **(dict(end=last) if last > first else {}),
+                    **(dict(location=where) if where else {}))
+    days = [local_day(answer, answer[key]) for key in ('since', 'through_at') if answer.get(key)]
+    if said:
+        found = told(answer, said, hours, later, place)
+    elif len(days) == 2 and days[0] == days[1] and not later:
+        found = told(answer, days[0], hours, False, place)
+        found.update(by='the one day asked about')
+    else:
+        found = dict(why='it was told later, and its day was not said' if later else
+                     'the hours of its events are not kept' if came.get('events') else 'nothing says it')
+    return dict(found, location=dict(place=place)) if place and 'why' in found else found
+
+
+def inside(place, stay):
+    """The place of a stay that somebody names as `City, Country`, or None if it is not of that country."""
+    city, _, country = (place or '').rpartition(',')
+    return city.strip() if city.strip() and country.strip().casefold() == stay['country'].casefold() else None
+
+
+def told(answer, said, hours, later, place):
+    """What a conversation says of when it happened, as `happened` gives it. The words name no zone, so they are of where the
+    person can have been then, in the time that was asked about or before it: with two such places, and none of them said, it
+    is not known in which, and of an hour only its day is kept. Of a month the same, if part of it was in a stay."""
+    match = HAPPENED.fullmatch(said)
+    try:
+        first = dt.date.fromisoformat(said + '-01' if MONTH.fullmatch(said) else match[1])
+        hour = match and match[2] and dt.time.fromisoformat(match[2])
+        if not 1 < first.year < 9999:  # a day before and one after are counted from it
+            raise ValueError(said)
+    except (TypeError, ValueError):
+        return dict(why='its date cannot be read')
     since, through = (answer.get(key) and parse_time(answer[key]) for key in ('since', 'through_at'))
-    days = [local_time.day(at, zone) for at in (since, through) if at]
-    if said and not answer.get('recovered'):
-        found = HAPPENED.fullmatch(said)
-        try:
-            date, hour = dt.date.fromisoformat(found[1]), found[2] and dt.time.fromisoformat(found[2])
-        except (TypeError, ValueError):
-            return dict(why='its date cannot be read')
-        if len(days) < 2:
-            return dict(why=f'it was said to be {said}, and what was asked kept no beginning')
-        at = dt.datetime.combine(date, hour, local_time.zone(zone)) if hour else local_time.noon(date, zone)
-        minute = dt.timedelta(minutes=1)
-        if not (since - minute < at <= through if hour else days[0] <= found[1] <= days[1]):
-            return dict(why=f'it was said to be {said}, which is not of the time that was asked about')
-        return dict(ts=int(at.timestamp()), precision='minute' if hour else 'day', by='its conversation')
-    if len(days) == 2 and days[0] == days[1]:
-        return dict(ts=int(local_time.noon(dt.date.fromisoformat(days[0]), zone).timestamp()), precision='day',
-                    by='the one day asked about')
-    return dict(why='the hours of its events are not kept' if came.get('events') else 'nothing says it')
+    if not through or not (since or later):
+        return dict(why=f'it was said to be {said}, and what was asked kept no beginning')
+    low, high = (None, since or through) if later else (since, through + dt.timedelta(microseconds=1))
+    out = dict(why=f"it was said to be {said}, which is not {'before' if later else 'of'} the time that was asked about")
+    last = first if match else local_time.month(first)[1]
+    start, end = dt.datetime.combine(first, dt.time()), dt.datetime.combine(last, dt.time()) + dt.timedelta(days=1)
+    # Whether the place that was said is of a stay of those days: if the bounds then leave that stay out, so they do the fact.
+    there = bool(place) and any(stay and inside(place, stay) for stay, *_ in local_time.lived(start, end, hours))
+    if hour and ((place and not there)  # the zone of there is not known, and its day is what was said
+                 or not local_time.lived_minute(dt.datetime.combine(first, hour), hours)):  # no clock said it where they were
+        hour = None
+    if hour:
+        could = local_time.lived_minute(dt.datetime.combine(first, hour), hours, low, high)
+    else:
+        could = local_time.lived_days(first, last, hours, low, high)
+    if place:
+        could = [one for one in could if one[0] and inside(place, one[0])]
+        # Somewhere else on earth, its day is that one from fourteen hours before the one of UTC until twelve after.
+        if not could and (hour or there or (low and end.replace(tzinfo=dt.timezone.utc) + dt.timedelta(hours=12) <= low)
+                          or start.replace(tzinfo=dt.timezone.utc) - dt.timedelta(hours=14) >= high):
+            return out
+    elif not could:
+        return out
+    wheres = [stay and local_time.location(stay, inside(place, stay)) for stay, *_ in could]
+    known = local_time.agreed(wheres)
+    where = wheres[0] if known else dict(place=place) if place else None
+    zone = local_time.zone((where or {}).get('timezone') or local_time.usual(hours))
+    hour = hour and known and len(could) == 1  # said twice by the same clock, it is of its day
+    if hour:
+        ts = could[0][1].timestamp()
+    else:
+        if known:
+            first = max(first, could[0][1].astimezone(zone).date())
+            last = min(last, (could[0][2] - dt.timedelta(microseconds=1)).astimezone(zone).date())
+        elif low:
+            first = min(last, max(first, low.astimezone(zone).date()))
+        ts = middle(first, last, zone, high)
+        if ts is None:
+            return out
+    return dict(ts=int(ts), precision='minute' if hour else 'day' if match else 'month',
+                by='its conversation, which told it later' if later else 'its conversation',
+                **(dict(told=int(through.timestamp())) if later else {}), **(dict(location=where) if where else {}))
+
+
+def middle(first, last, zone, high):
+    """What is kept of some days with no hour: the noon of the one of them in the middle of the month, or of the last one that
+    was before `high`, so that nothing happened after it was told. Of a day that had no noon yet, the middle of what it had.
+    None if none of it was before."""
+    def at(date, hour):
+        return dt.datetime.combine(date, dt.time(hour), zone)
+    date = min(max(first.replace(day=15), first), last)
+    while date > first and at(date, 12) >= high:
+        date -= dt.timedelta(days=1)
+    if at(date, 12) < high:
+        return at(date, 12).timestamp()
+    return (at(date, 0).timestamp() + high.timestamp()) / 2 if at(date, 0) < high else None
 
 
 def not_known(candidates):
@@ -2112,7 +2209,7 @@ def lived_by(answer, item):
 
 
 def local_day(answer, at):
-    return local_time.day(parse_time(at), answer.get('timezone'))
+    return local_time.day(parse_time(at), local_time.hours(answer))
 
 
 def lived_then(answer, item):
@@ -2172,6 +2269,8 @@ def dated(meta, when):
         ('event-time:by ' + when['by'] if 'ts' in when else f"event-time:not known, {when['why']}")[:512]])
     if 'end' in when:
         meta['event_end_ts'] = when['end']
+    if 'told' in when:
+        meta['reported_at'] = when['told']
     return meta
 
 
@@ -2231,7 +2330,8 @@ def route(profile, answer, item, index):
             'add-text', '--once', f"--shelf={dmk.get('shelf', 'library')}", f'--title={title}', f'--raw={raw}',
             f"--tags={','.join(tags)}", f"--type={ENGRAM_TYPES.get(item['kind'], 'semantic')}",
             '--metadata-json=' + json.dumps(native_metadata(answer, item, index), sort_keys=True),
-            *([f"--event-ts={item['when']['ts']}"] if 'ts' in (item.get('when') or {}) else [])]
+            *([f"--event-ts={item['when']['ts']}"] if 'ts' in (item.get('when') or {}) else []),
+            *(['--location-json=' + json.dumps(item['when']['location'], ensure_ascii=False)] if (item.get('when') or {}).get('location') else [])]
         return dict(destination='dmk', action='add-text', argv=argv, title=title, raw=raw,
                     database=answer['pool']['database'], metadata=native_metadata(answer, item, index),
                     shelf=dmk.get('shelf', 'library'), command=command,
@@ -2524,7 +2624,7 @@ def about(profile, answer, names):
     """The Topic of an answer and the days it is about, for the report."""
     conversation = answer.get('destination') or core_conversation_of(answer.get('session_id'))
     since = answer.get('since') or (planned_range(profile, answer['request_id']) or {}).get('since')
-    start, end = (local_time.stamp(parse_time(at), profile.get('timezone')) if at else 'an unknown moment'
+    start, end = (local_time.stamp(parse_time(at), local_time.hours(profile)) if at else 'an unknown moment'
                   for at in (since, answer.get('through_at')))
     part = answer.get('recovered')
     return (f"{names.get(conversation) or (part or {}).get('title') or conversation}, between {start} and {end}"
@@ -2922,11 +3022,11 @@ def night_report(result, profile):
         lines += ['## Would ask' if result['mode'] == 'dry-run' else '## Asked', '',
                   '| Session | New turns | Since | Through | Busy now | Request |', '|---|---|---|---|---|---|']
         for item in result['requests']:
-            since, through = (local_time.stamp(parse_time(item[key]), profile.get('timezone')) for key in ('since', 'through_at'))
+            since, through = (local_time.stamp(parse_time(item[key]), local_time.hours(profile)) for key in ('since', 'through_at'))
             lines.append(f"| {item['title']} | {item['new_turns']} | {since} | {through} | "
                          f"{'yes (held until idle)' if item['busy_now'] else 'no'} | {item['request_id'][:8]} |")
         lines += [''] + [f"{item['title']}: the first question of its session. What was said before "
-                         f"{local_time.stamp(parse_time(item['since']), profile.get('timezone'))} is not asked.\n"
+                         f"{local_time.stamp(parse_time(item['since']), local_time.hours(profile))} is not asked.\n"
                          for item in result['requests'] if item.get('first')]
     if result['deferred_by_quota']:
         lines += ['## Deferred by quota', ''] + [f"- {i['title']}" for i in result['deferred_by_quota']] + ['']

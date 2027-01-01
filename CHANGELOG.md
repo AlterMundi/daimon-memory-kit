@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+## [3.36.0] — 2027-01-01
+
+- What happened in another place has the hour of there and says where it was: `stays` in the harvest profile names the times that the
+  being's person was somewhere else ([docs](docs/session-harvest.md#in-another-place)). The questions, the texts to read, the reports
+  and the records follow it, and `harvest_dates.py` gives its place to what was written before with its
+  hour, and lists in `look.place` what has only its day or its month.
+- A conversation can say that what it tells happened before (`told_later`): the record has the time of the fact, and in `reported_at`
+  when it was told. Before, such a date was refused. Of a fact with only its month known (`2026-07`) that is kept, as `month`.
+- `memoryctl add-text` and `update` take a place (`--location-json`, and `--clear-location` in `update`).
+- The recall says when a record happened as who lived it says it (`event_time`): in the zone of its place, or in the `timezone` of
+  the harvest profile that the recall binding names (`harvest_profile`), and no finer than what is known of it.
+- **Before going back to an earlier version**, take `stays` out of the profile: it is not read there, and the hours of those days would
+  be the usual ones.
+
 ## [3.35.0] — 2027-01-01
 
 - What a sleep writes has the time at which it happened (`event_ts`, `date_precision`), from its own events or from what its

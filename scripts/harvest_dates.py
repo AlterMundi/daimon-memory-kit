@@ -9,13 +9,17 @@ Their hours are in the stores of the being's conversations. A record of the capt
 its messages by their hash, and the artifact that it was written with keeps them with their hours: with those of all of them
 it gets its time, and not with those of some. Nothing here asks a model or
 judges what was said. A record gets its time as a new revision of itself (memoryctl update, on the revision that was read): its
-text stays as it is, and so does what it was. One that has a time already is never touched, so this can be run again. One whose
+text stays as it is, and so does what it was. A time that is there already is never changed, nor a place: a record that has its
+time and no place gets only the place, if that time was in a stay. So this can be run again. One whose
 time nothing says stays without it, and is counted with why.
 
 `look`, in what it prints, is for a person or the being itself: the records whose text names a day that is not one of their
 events. In `utc` that day is the one that the same hours have in UTC, which is how an earlier version wrote them. In `other` it
 can be right, when what is told is from before the conversation. In `midnight`, whoever wrote the record: those that have as
-their time the midnight of a day in UTC and do not say that it is to the minute, which for who lives west of it is the day before. Documented in docs/session-harvest.md.
+their time the midnight of a day in UTC and do not say that it is to the minute, which for who lives west of it is the day before.
+In `place`, those that have only a day or a month as their time, and no place, when part of it was in a stay or in the hours of
+there it would be another date: where they were is for who knows it. And those that stay without their time because their day had
+not begun where they are read when it was told. Documented in docs/session-harvest.md.
 """
 import argparse
 import datetime as dt
@@ -65,7 +69,8 @@ def records(database):
     """Every record with its source metadata, as it is now."""
     with closing(sueno_watch.open_ro(database)) as con:
         con.row_factory = sqlite3.Row
-        for row in con.execute('SELECT record_uid, revision, title, raw, event_ts, source_metadata_json FROM chapters ORDER BY id'):
+        for row in con.execute('SELECT record_uid, revision, title, raw, event_ts, location_json, source_metadata_json '
+                               'FROM chapters ORDER BY id'):
             try:
                 meta = json.loads(row['source_metadata_json'] or '{}')
             except ValueError:
@@ -111,11 +116,11 @@ def quoted(con, record):
     return dict(ts=min(at), precision='minute', by='the messages that it quotes', **(dict(end=max(at)) if max(at) > min(at) else {}))
 
 
-def at_midnight(record, timezone):
+def at_midnight(record, hours):
     """Whether its time is the midnight in UTC of a day, which is another day for its person."""
     ts = record['event_ts']
     return (type(ts) is int and ts % 86400 == 0 and record['meta'].get('date_precision') != 'minute'
-            and local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), timezone)
+            and local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), hours)
             != local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), None))
 
 
@@ -140,7 +145,10 @@ def times(cfg, profile, found):
     return known
 
 
-def when(answer, item, known, timezone, text):
+DATES = 'day', 'month'  # what is known with no hour: of these the command gives no place by itself
+
+
+def when(answer, item, known, profile, text, zone):
     """As `session_harvest.happened`, with the hours that the answer did not keep, and with the one day that its text names if
     that is of the time that was asked about. An answer that was accepted with its time, or with why it has none, was already
     decided: only the hours of its own events, found since, say more than that."""
@@ -151,18 +159,51 @@ def when(answer, item, known, timezone, text):
         item = dict(item, came_from=dict(came, at=[min(at).isoformat(), max(at).isoformat()]))
     elif item.get('when'):
         return item['when']
-    answer = dict(answer, timezone=timezone)
+    answer = dict(answer, timezone=profile.get('timezone'), stays=profile.get('stays'))
     time, said = harvest.happened(answer, item), None
     if 'ts' not in time and not answer.get('recovered') and answer.get('since'):
         named = days_named(text, harvest.local_day(answer, answer['through_at'])[:4])
         said = harvest.happened(answer, item, str(*named)) if len(named) == 1 else None
-    return dict(said, by='the one day that its text names') if said and 'ts' in said else time
+    found = dict(said, by='the one day that its text names') if said and 'ts' in said else time
+    if found.get('precision') in DATES:  # made again here, and not accepted with its answer: `lived_in`
+        return unplaced(found, harvest.parse_time(answer['through_at']), zone, profile.get('timezone'))
+    return found
 
 
-def look(record, found, timezone):
+def read_in(record, hours):
+    """The zone in which a record is read (`deep_recall.event_time`): the one of its own place, or of where its person lives."""
+    try:
+        own = json.loads(record['location_json'] or '{}').get('timezone')
+        local_time.zone(own)
+    except (AttributeError, ValueError):  # not as a place is kept: its reader gives no time for it
+        own = None
+    return own or local_time.usual(hours)
+
+
+def unplaced(found, through, zone, home):
+    """A day that the command made again, without its place, in the zone in which its record is read: it is the same date there,
+    and not the same moment. One that had not begun there when it was told cannot be kept so: it gets no time, and is listed for
+    who knows where it was."""
+    where = found.pop('location', None) or {}
+    there = where.get('timezone') or home
+    if there == zone:
+        return found
+    date = dt.datetime.fromtimestamp(found['ts'], local_time.zone(there)).date()
+    ts = harvest.middle(date, date, local_time.zone(zone), through + dt.timedelta(microseconds=1))
+    if ts is None:
+        return dict(why=f'its day had not begun in {zone} when it was told, and nothing says that it was in a stay',
+                    undecided=found['precision'])
+    return dict(found, ts=int(ts))
+
+
+def look(record, found, hours, read):
     """('utc' or 'other', the days of its text, the days of its events) when its text names a day that is not of them."""
     first, last = (dt.datetime.fromtimestamp(ts, dt.timezone.utc) for ts in (found['ts'], found.get('end', found['ts'])))
-    here, there = ([dt.date.fromisoformat(local_time.day(at, zone)) for at in (first, last)] for zone in (timezone, None))
+    if found['precision'] == 'month':
+        return None
+    if found['precision'] == 'day':  # it is read in one zone, also where a moment of then would be of a stay
+        hours = read
+    here, there = ([dt.date.fromisoformat(local_time.day(at, zone)) for at in (first, last)] for zone in (hours, None))
     named = days_named(f"{record['title']}\n{record['raw']}", here[0].year)
     strange = sorted(day for day in named if not here[0] <= day <= here[1])
     if not strange:
@@ -171,13 +212,29 @@ def look(record, found, timezone):
     return 'utc' if utc else 'other', strange, here
 
 
+def lived_in(ts, precision, hours):
+    """Where a record that says no place was: (its stay or None, whether it can have been in one that it is not given). A moment
+    was where its person was then. Of a day or of a month with no more, the time that was asked about could say it when its answer
+    was accepted, and no record keeps it: it is given no place, and who knows where it was is told of it."""
+    at = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
+    if precision in (None, 'minute', 'hour'):
+        return local_time.stay_at(at, hours), False
+    if precision not in DATES:
+        return None, False
+    first = last = at.astimezone(local_time.zone(local_time.usual(hours))).date()
+    if precision == 'month':
+        first, last = local_time.month(first)
+    start, end = (dt.datetime.combine(day, dt.time()) for day in (first, last + dt.timedelta(days=1)))
+    return None, any(stay for stay, *_ in local_time.lived(start, end, hours))
+
+
 def run(cfg, profile, *, apply=False, runner=subprocess.run):
     owner, damaged = harvest.pool_owner(profile), []
     answers = {answer['request_id']: answer for _, answer in harvest.saved_answers(profile, damaged)}
-    timezone, mine, midnight = profile.get('timezone'), [], []
+    hours, mine, midnight = local_time.hours(profile), [], []
     with closing(sueno_watch.open_ro(owner['database'])) as con:
         for record in records(owner['database']):
-            if at_midnight(record, timezone):
+            if at_midnight(record, hours):
                 midnight.append(dict(record_uid=record['record_uid'], title=record['title'], day_in_utc=local_time.day(
                     dt.datetime.fromtimestamp(record['event_ts'], dt.timezone.utc), None)))
             if str(record['meta'].get('source_uri')).startswith(f"session-harvest:{profile['being']}:"):
@@ -185,39 +242,53 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
             elif str(record['meta'].get('source_event_id')).startswith('portable-batch:'):
                 mine.append((record, None, quoted(con, record) if record['event_ts'] is None else None))
     known = times(cfg, profile, [found for _, found, _ in mine if found])
-    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[], midnight=midnight), []
+    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[], place=[], midnight=midnight), []
     command, unbound = harvest.writer_command(profile.get('routing', {}).get('dmk', {}))
     if unbound:
         raise ValueError(unbound)
     for record, found, time in mine:
-        had = record['event_ts'] is not None
+        had, zone = record['event_ts'] is not None, read_in(record, hours)
         counts['had_it'] += had
-        if not found and not time:
-            unknown['its answer is not kept here'] += not had
-            continue
-        quotes, time = bool(time), time or when(*found, known, timezone, f"{record['title']}\n{record['raw']}")
+        quotes, time = bool(time), time or (when(*found, known, profile, f"{record['title']}\n{record['raw']}", zone) if found else
+                                            dict(why='its answer is not kept here'))
+        where = None
+        if record['location_json'] is None and (had or 'ts' in time):
+            ts, precision = (record['event_ts'], record['meta'].get('date_precision')) if had else (time['ts'], time['precision'])
+            stay, perhaps = lived_in(ts, precision, hours)
+            # What its answer says of the place is of the time of its answer: of a record with another one since, only its own.
+            said = time.get('location') if ts == time.get('ts') else None
+            if stay or not had:  # a record with its time was written with the place that was said, and somebody may have taken it out
+                where = said or (stay and local_time.location(stay))
+            if perhaps and not where:
+                looks['place'].append(dict(record_uid=record['record_uid'], title=record['title'], precision=precision))
+        give = ['--location-json=' + json.dumps(where, ensure_ascii=False)] if where else []
         if 'ts' not in time:
+            if time.get('undecided') and not had:
+                looks['place'].append(dict(record_uid=record['record_uid'], title=record['title'], precision=time['undecided']))
             unknown[time['why']] += not had
-            continue
-        strange = None if quotes else look(record, time, timezone)  # the text of those is the messages themselves
+            if not give:
+                continue
+        # Those that quote say the messages themselves.
+        strange = None if quotes or 'ts' not in time else look(record, time, hours, (where or {}).get('timezone') or zone)
         if strange:
             looks[strange[0]].append(dict(
                 record_uid=record['record_uid'], title=record['title'], text_says=[str(day) for day in strange[1]],
                 events=sorted({str(day) for day in strange[2]})))
-        if had:
+        if had and not give:
             continue
-        counts[f"by_{time['precision']}"] += 1
+        counts['placed'] += bool(give)
+        if not had:
+            counts[f"by_{time['precision']}"] += 1
+            give += [f"--event-ts={time['ts']}", '--metadata-json=' + json.dumps(harvest.dated(record['meta'], time), sort_keys=True)]
         if not apply:
             continue
-        argv = command + ['update', f"--record-uid={record['record_uid']}", f"--if-revision={record['revision']}",
-                          f"--event-ts={time['ts']}",
-                          '--metadata-json=' + json.dumps(harvest.dated(record['meta'], time), sort_keys=True)]
+        argv = command + ['update', f"--record-uid={record['record_uid']}", f"--if-revision={record['revision']}", *give]
         try:
             runner(argv, check=True, capture_output=True, text=True, env=harvest.pool_env(owner), timeout=harvest.WRITER_SECONDS)
             counts['written'] += 1
         except (subprocess.SubprocessError, OSError) as error:  # somebody revised it meanwhile, or the writer could not
             failed.append(dict(record_uid=record['record_uid'], why=harvest.failure(error)))
-    return dict(timezone=timezone or 'UTC', applied=apply, **counts, unknown={why: n for why, n in unknown.items() if n},
+    return dict(timezone=local_time.usual(hours) or 'UTC', applied=apply, **counts, unknown={why: n for why, n in unknown.items() if n},
                 unread_answers=len(damaged), failed=failed, look=looks)
 
 

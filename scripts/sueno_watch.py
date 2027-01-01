@@ -145,10 +145,11 @@ def load(path):
     return cfg
 
 
-def local_zone(cfg):
-    """The zone of the being's person, by its harvest profile: nothing else says it."""
+def local_hour(cfg):
+    """The hour of a moment where the being's person was, by its harvest profile: nothing else says it."""
     import local_time
-    return local_time.zone(json.loads(Path(cfg['profile']).read_text()).get('timezone') if cfg.get('profile') else None)
+    hours = local_time.hours(json.loads(Path(cfg['profile']).read_text())) if cfg.get('profile') else None
+    return lambda at: at.astimezone(local_time.zone_at(at, hours)).hour
 
 
 def open_ro(path):
@@ -535,13 +536,13 @@ def stop_present(cfg):
     return stop_file(cfg).exists()
 
 
-def quiet_hour(events, at, days, zone):
-    """The hours of the person (`local_zone`) with the fewest human turns over the last `days`, and their counts."""
+def quiet_hour(events, at, days, local):
+    """The hours of the person (`local_hour`) with the fewest human turns over the last `days`, and their counts."""
     start = at - dt.timedelta(days=days)
     counts = [0] * 24
     for e in events:
         if e['at'] >= start:
-            counts[e['at'].astimezone(zone).hour] += 1
+            counts[local(e['at'])] += 1
     fewest = min(counts)
     return [h for h in range(24) if counts[h] == fewest], counts
 
@@ -606,9 +607,10 @@ def check(cfg, dry_run, close_asked=False):
             return wake_up(cfg, state, dry_run, 'fallback-latest', period,
                            dict(base, hours_since_last_sleep=round(waited, 2)))
         if waited >= fb['after_hours']:
-            hours, counts = quiet_hour(events, at, fb['histogram_days'], local_zone(cfg))
+            local = local_hour(cfg)
+            hours, counts = quiet_hour(events, at, fb['histogram_days'], local)
             guard = at - dt.timedelta(minutes=fb['guard_minutes'])
-            hour = at.astimezone(local_zone(cfg)).hour
+            hour = local(at)
             if hour in hours and last['at'] < guard and not running:
                 return wake_up(cfg, state, dry_run, 'fallback-quiet-hour', period,
                                dict(base, hours_since_last_sleep=round(waited, 2), quiet_hour=hour,

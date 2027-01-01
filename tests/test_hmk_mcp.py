@@ -271,3 +271,28 @@ def test_binding_requires_owner_selected_unique_pools(setup, tmp_path):
     p.write_text(json.dumps(b))
     with pytest.raises(ValueError, match="unique"):
         load_binding(p)
+
+
+def test_a_read_says_when_it_happened_in_the_zone_of_the_harvest_profile(setup, tmp_path):
+    import hmk_mcp
+    mc, _ = setup
+    cid = mc.add_text("library", "Evening", "They met.", event_ts=1796260800)  # 01:20 UTC of the 3rd
+    uid = mc._read_chapter(cid)["record_uid"]
+    path = tmp_path / "binding.json"
+
+    def read(**more):
+        path.write_text(json.dumps(dict(binding(mc), **more)))
+        path.chmod(0o600)
+        return hmk_mcp.recall(hmk_mcp.load_binding(path), action="read", record_uid=uid, pool="main")["pools"][0]["result"]["event_time"]
+    utc = read()
+    assert utc["timezone"] == "UTC" and utc["at"].endswith(" UTC")
+    profile = tmp_path / "harvest.json"
+    for kept in (None, "{", "[]", "{}", '{"timezone": "Cordoba"}'):  # the recall goes on, and says that it is UTC
+        if kept:
+            profile.write_text(kept)
+        assert read(harvest_profile=str(profile)) == utc
+    profile.write_text('{"timezone": "America/Argentina/Cordoba"}')
+    assert read(harvest_profile=str(profile))["at"][:10] < utc["at"][:10]
+    for wrong in ("harvest.json", 5):
+        with pytest.raises(ValueError, match="absolute"):
+            read(harvest_profile=wrong)

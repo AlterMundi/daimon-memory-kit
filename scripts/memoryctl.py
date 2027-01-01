@@ -3002,6 +3002,17 @@ def doctor() -> dict:
     return out
 
 
+PLACE_HELP = ('where it happened, only if it was away from where its person lives: '
+              '{"place": "...", "country": "...", "timezone": "America/Costa_Rica"}')
+
+
+def place_given(text):
+    try:
+        return native_records.place(json.loads(text))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def main():
     parser = argparse.ArgumentParser(description="DaimonMemoryKit local memory control")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3020,6 +3031,7 @@ def main():
     p_add_text.add_argument("--type", choices=['episodic','semantic','procedural'])
     p_add_text.add_argument("--event-ts", type=int)
     p_add_text.add_argument("--actor")
+    p_add_text.add_argument("--location-json", type=place_given, help=PLACE_HELP)
     p_add_text.add_argument("--summary", help="Self-contained selected recall text; stored as SPR")
     p_add_text.add_argument("--metadata-json", help="Attributed native source metadata; never signed authority")
     add_mode = p_add_text.add_mutually_exclusive_group()
@@ -3080,6 +3092,9 @@ def main():
     event_time.add_argument('--event-ts', type=int)
     event_time.add_argument('--clear-event-time', action='store_true')
     p_update.add_argument('--actor')
+    happened_at = p_update.add_mutually_exclusive_group()
+    happened_at.add_argument('--location-json', type=place_given, help=PLACE_HELP)
+    happened_at.add_argument('--clear-location', action='store_true')
     p_update.add_argument('--summary')
     p_update.add_argument('--metadata-json')
     p_update.add_argument('--if-revision', type=int)
@@ -3176,7 +3191,7 @@ def main():
             args.shelf, args.title, args.raw,
             metadata=json.loads(args.metadata_json) if args.metadata_json else None,
             tags=parse_tags(args.tags), importance=args.importance,
-            engram_type=args.type, event_ts=args.event_ts, actor=args.actor, summary=args.summary,
+            engram_type=args.type, event_ts=args.event_ts, actor=args.actor, location=args.location_json, summary=args.summary,
         )
         print(json.dumps({"ok": True, **receipt}, indent=2, ensure_ascii=False))
     elif args.command == "add-text" and args.create_only:
@@ -3184,7 +3199,7 @@ def main():
             args.shelf, args.title, args.raw,
             tags=parse_tags(args.tags),
             importance=args.importance,
-            engram_type=args.type, event_ts=args.event_ts, actor=args.actor,
+            engram_type=args.type, event_ts=args.event_ts, actor=args.actor, location=args.location_json,
             metadata=json.loads(args.metadata_json) if args.metadata_json else None,
             summary=args.summary,
         )
@@ -3196,7 +3211,7 @@ def main():
             raw=args.raw,
             tags=parse_tags(args.tags),
             importance=args.importance,
-            engram_type=args.type, event_ts=args.event_ts, actor=args.actor,
+            engram_type=args.type, event_ts=args.event_ts, actor=args.actor, location=args.location_json,
             metadata=json.loads(args.metadata_json) if args.metadata_json else None,
             expected_revision=args.if_revision, summary=args.summary,
         )
@@ -3240,6 +3255,7 @@ def main():
             engram_type=args.type,
             event_ts=None if args.clear_event_time else (args.event_ts if args.event_ts is not None else _UNSET),
             actor=args.actor if args.actor is not None else _UNSET,
+            location=None if args.clear_location else (args.location_json if args.location_json is not None else _UNSET),
             metadata=json.loads(args.metadata_json) if args.metadata_json else None,
             expected_revision=args.if_revision, summary=args.summary,
             record_uid=args.record_uid,

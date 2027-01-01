@@ -382,20 +382,62 @@ The thresholds are constants in `scripts/session_harvest.py`, with tests in
 
 ## When it happened
 
-Each record of the sleep has the time of what it tells in `event_ts`, and in its source metadata `date_precision` (`minute` or
-`day`), `event_end_ts` when it has an end, and one line of evidence, `event-time:`, that says how it is known:
+Each record of the sleep has the time of what it tells in `event_ts`, and in its source metadata `date_precision` (`minute`,
+`day` or `month`), `event_end_ts` when it has an end, and one line of evidence, `event-time:`, that says how it is known:
 
 - **recovered from a text:** the hours of the events that the item comes from, from the first to the last. No model says them;
 - **told by its conversation:** the `happened` of its answer, only if it is inside the time that was asked about;
 - neither, and all that was asked about is of one day: that day.
 
 If nothing says it, `event_ts` stays empty, `date_precision` is `unknown` and the evidence says why. The time of the harvest is
-never used. A day with no hour is kept as its noon.
+never used. A day with no hour is kept as its noon, or, if what was asked about ended before, as a moment of it that was before.
 
 **The hours are of the being's person.** `timezone` in the profile is a name of the IANA database, as `America/Argentina/Cordoba`.
 What a model reads and writes, the reports and the notes are in it; what the machine keeps is in UTC. Without the key the hours
 are UTC, and say so. Two things stay in UTC: the names of the folders of the nights, and where a day of the cycle begins
 ([day-close.md](day-close.md)).
+
+### In another place
+
+`stays` in the profile names the times that the person was somewhere else, in order and with both days of there:
+
+    "timezone": "America/Argentina/Cordoba",
+    "stays": [{"from": "2026-07-01", "to": "2026-07-20", "place": "Kanazawa", "country": "Japan",
+               "timezone": "Asia/Tokyo"}]
+
+The hours of those days are of there, wherever they are written, and say the place: `2026-07-03 22:00 (Kanazawa)`. A record of
+what happened in a stay keeps where it was in `location_json`: `{place, country, timezone}`. What is at home has none. `to` is
+the last day that is known to be there: after a return whose day is not known the hours are the usual ones, and nothing is said of a
+place. Give a place only as exact as it holds for all of the stay; the city of one record goes in that record.
+
+A conversation can name the place of one item (`place`, as `City, Country`). Inside a stay of that country it is the place of
+the record. Anywhere else its zone is not known, so the record keeps what was said and only the day.
+
+When something from before is told, `told_later` in the answer says so: `event_ts` and the place are of the fact, and `reported_at` is
+the end of the time in which it was told. A date after that is never taken.
+
+Of something from before often only the month is known (`2026-07`). It is kept as its middle, with `date_precision` `month`. It was in
+a stay if all of that month is of it, or if the conversation names a place of that country; of any other month that was in part
+in a stay nobody knows, and nothing is said.
+
+On the day of a trip the same hour can be of two places, and a moment can be of the last day of one stay and of the first of the
+next. An hour that a conversation says is taken in the place where its person can have been then, in the time that was asked about.
+If that was possible in two, and it does not say which, only the day is kept, without a place. So is an hour that the clocks of there
+skipped, or had twice, when they changed: it keeps its day, and its place if it is known.
+
+A question keeps the hours that it was written in, and its answer is read with those, also if it comes after a stay was added. The
+records are given their place with the `stays` that the profile has now, so a stay that is added later reaches them with
+`harvest_dates.py`. It takes the time of the record as it is now, not the one of its answer, and never changes a place
+that is there. A record that has only its day or its month gets none: when its answer was accepted, the time that was asked about
+could say where it was, and the record does not keep that time. `look.place` lists those of a stay, each time anew, for who knows
+where they were. A day that the command finds itself is kept as that same date in the hours in which the record is read: those of
+the place that it has already, or of home. If that day had not begun there when it was told, the record stays without its time,
+and is listed there too.
+
+Of a place whose zone is not known, a day that had begun there and not yet at home can be left with no date.
+
+**Before going back to a version earlier than 3.36.0**, take `stays` out of the profile: it is not read there, and the hours of those
+days would be the usual ones, with nothing that says it.
 
 **What was written before** gets its time with a command of its own, in the memory of the being that runs it:
 
@@ -403,8 +445,9 @@ are UTC, and say so. Two things stay in UTC: the names of the folders of the nig
     python3 <runtime>/scripts/harvest_dates.py --config /abs/sueno.json --apply
 
 It reads which events each answer came from, asks their hours to the stores that gave them, and for a conversation takes also
-the one day that the text names if it is of the time asked about. Each record gets a new revision with its history kept. One that
-has a time is not touched, so it can be run again. In `look` it lists the records whose text names a day that is not of their
+the one day that the text names if it is of the time asked about. What happened in a stay and has no place gets it too; one that
+is there is never changed. Each record gets a new revision with its history kept. A time
+that is there is never changed, so it can be run again. In `look` it lists the records whose text names a day that is not of their
 events: `utc` is how an earlier version wrote the evenings, and `other` can be right. Those are corrected by hand.
 
 It does the same for what the capture of before the sleep wrote (`portable-batch`): each of those records quotes its messages by
@@ -474,7 +517,8 @@ answer block, is `QUESTIONNAIRE` in `scripts/session_harvest.py`.
 }
 ~~~
 
-`timezone` is where the being's person lives ([When it happened](#when-it-happened)).
+`timezone` is where the being's person lives, and `stays` the times that they were in another place
+([When it happened](#when-it-happened)).
 
 `inventory.owner` must equal `being`: a profile reads only its owner's own
 new-core entries. Another daimon uses the same mechanism with its own profile

@@ -350,7 +350,7 @@ def core_conversation(database, key, title, human, person, since, before, skip, 
     return one
 
 
-def cut(events, label, limit=PART_CHARS, *, timezone=None):
+def cut(events, label, limit=PART_CHARS, *, hours=None):
     """The events in order, as parts of at most `limit` characters. A longer message goes on in the next part. Each one has
     a mark in its heading, and `marks` says what it is: its event, its time, and who wrote it or the body that answered."""
     parts, limit = [], limit - len(THE_END) - 8
@@ -371,7 +371,7 @@ def cut(events, label, limit=PART_CHARS, *, timezone=None):
     for at, harness, name, text, who, event in sorted(events, key=lambda e: e[0]):
         body = label(harness) if harness else None
         text = harvest.scrub(harvest.CONTROL.sub('', text))[0]
-        head = f"## {local_time.stamp(at, timezone)} · {name if who else 'the daimon (' + (body or 'body not known') + ')'}"
+        head = f"## {local_time.stamp(at, hours)} · {name if who else 'the daimon (' + (body or 'body not known') + ')'}"
         room = limit - len(head) - 16
         for start in range(0, len(text), room):
             add(at, head, text[start:start + room], body, who, event)
@@ -566,7 +566,7 @@ def export(cfg, profile, *, apply=False):
     chosen, now = settings(cfg), sueno_watch.now()
     if chosen is None:
         raise ValueError('sueno.json has no recovery block')
-    person, since, asleep, timezone = chosen['person'], chosen['since'], sueno_watch.moved_asleep(cfg), profile.get('timezone')
+    person, since, asleep, hours = chosen['person'], chosen['since'], sueno_watch.moved_asleep(cfg), local_time.hours(profile)
     state = load(profile) or dict(schema=SCHEMA, parts=[], left_out=[])
     taken, wanted = defaultdict(set), set(state.get('wanted', []))
     for part in state['parts']:
@@ -595,11 +595,11 @@ def export(cfg, profile, *, apply=False):
         by_hand, by_topic = [], events
         if key in asleep:
             by_hand, by_topic = ([e for e in events if (e[5].startswith(permission.OLD) or e[5] in conversation.get('earlier', ())) is old] for old in (True, False))
-        by_hand = cut(by_hand, label, timezone=timezone)
-        parts, had = by_hand + cut(by_topic, label, timezone=timezone), [p for p in state['parts'] if p['conversation'] == key]
+        by_hand = cut(by_hand, label, hours=hours)
+        parts, had = by_hand + cut(by_topic, label, hours=hours), [p for p in state['parts'] if p['conversation'] == key]
         for part in not_whole[key]:  # a message that was cut between parts is in each of them by the same id: the code says which piece it is
             again_cut = [''.join(one['text']) for one in cut([
-                e for e in conversation['events'] if e[5] in part['events']], label, timezone=part.get('timezone'))]
+                e for e in conversation['events'] if e[5] in part['events']], label, hours=local_time.hours(part))]
             files.update({part['id']: text + THE_END.format(part['code']) for text in again_cut if code_of(text) == part['code']})
         first = max((p['n'] for p in had), default=0) + 1
         for n, part in enumerate(parts, first):
@@ -612,7 +612,7 @@ def export(cfg, profile, *, apply=False):
             state['parts'].append(dict(
                 part, id=pid, conversation=key, title=conversation['title'], person=person, n=n, of=len(had) + len(parts),
                 since=part['since'].isoformat(), through=part['through'].isoformat(), code=code,
-                **(dict(timezone=timezone) if timezone else {}),
+                **{kept: profile[kept] for kept in ('timezone', 'stays') if profile.get(kept)},
                 reader='topic' if key in named and n - first >= len(by_hand) else 'hand', file=str(folder(profile) / 'parts' / f'{pid}.txt')))
     for key, lost in not_whole.items():
         gave = sum(p['id'] in files for p in lost)
@@ -726,7 +726,8 @@ def ask(cfg, profile, chosen, wake, now):
     entry['pending_request'] = dict(
         request_id=rid, destination=part['conversation'], harness=None, since_turn=0, since=part['since'],
         through_turn=1, through_at=part['through'], planned_at=now.isoformat(), first=True, wake=wake, wakes=[wake],
-        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'events', 'marks', 'core', 'file', 'code', 'timezone') if k != 'timezone' or part.get(k)})
+        hours=harvest.asked_hours(profile, {}),
+        recovered={k: part.get(k) for k in ('id', 'title', 'person', 'n', 'of', 'since', 'through', 'lived', 'others', 'events', 'marks', 'core', 'file', 'code', 'timezone', 'stays') if k not in ('timezone', 'stays') or part.get(k)})
     checkpoint(path, state)
     mine = load(profile)
     mine.setdefault('last', {})[part['conversation']] = None
@@ -912,7 +913,7 @@ def by_hand(cfg, profile, state):
 def ask_reader(cfg, profile, part, number):
     """Give one part to its reader, and return the place of its turn. ValueError: it did not go, and there is no turn."""
     reader = reader_of(profile)
-    text = harvest.file_question(profile['being'], part, text=whole_text(cfg, part), timezone=profile.get('timezone'))
+    text = harvest.file_question(profile['being'], part, text=whole_text(cfg, part), hours=local_time.hours(profile))
     place, went = folder(profile) / 'turns' / part['id'] / f"{number}-{reader['harness']}", False
 
     def send(do):

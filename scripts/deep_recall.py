@@ -13,6 +13,7 @@ import sqlite3
 import time
 
 import codex_projection as projection
+import local_time
 import memoryctl as memory
 import memory_navigation
 
@@ -74,6 +75,28 @@ def navigation(route):
     )
 
 
+def event_time(record, usual=None):
+    """When what a record tells happened, as who lived it says it: in the zone of its place, or in the one where its person
+    lives, and no finer than what is known of it. Without either zone it is in UTC, and says so."""
+    at = record.get("event_ts")
+    if type(at) is not int:
+        return None
+    try:  # an earlier revision has its own metadata as it was kept, and no origin
+        metadata = (record.get("origin") or {}).get("source") or json.loads(record.get("source_metadata_json") or "{}")
+        where = json.loads(record.get("location_json") or "{}")
+        zone = where.get("timezone") or usual
+        end = metadata.get("event_end_ts")
+        said = [local_time.stamp(datetime.fromtimestamp(one, timezone.utc), zone) for one in (at, end) if type(one) is int]
+    except (AttributeError, OverflowError, OSError, ValueError):
+        return None
+    precision = metadata.get("date_precision")
+    if precision in ("day", "month", "year", "unknown"):  # of an hour that nobody knows, its day is what there is
+        said = [one[:dict(month=7, year=4).get(precision, 10)] for one in said]
+    elif precision == "hour":
+        said = [one[:13] + "h" + one[16:] for one in said]
+    return dict(at=said[0], **(dict(until=said[1]) if len(said) > 1 else {}), timezone=zone or "UTC", **({"place": where["place"]} if where.get("place") else {}))
+
+
 class Reader:
     """One host-bound selection, checked against current revisions on every call.
 
@@ -95,7 +118,7 @@ class Reader:
         self.retrieval = retrieval
 
     @classmethod
-    def live_pool(cls, database, *, being_ref, body_ref, max_bytes=12000, retrieval='lexical', backend=None):
+    def live_pool(cls, database, *, being_ref, body_ref, max_bytes=12000, retrieval='lexical', backend=None, timezone=None):
         """One request against an owner-selected live pool, including later writes.
 
         Applicability stays unknown unless retained explicitly. Matrix rows keep
@@ -118,6 +141,7 @@ class Reader:
             raise ValueError('unsupported retrieval mode')
         result.retrieval = retrieval
         result.live = True
+        result.timezone = timezone
         return result
 
     def _result(self, status, **fields):
@@ -304,6 +328,9 @@ class Reader:
                         except (OverflowError, OSError, ValueError):
                             pass
                 result["local_storage_time_utc"] = storage
+                happened = event_time(record, getattr(self, 'timezone', None))
+                if happened:
+                    result["event_time"] = happened
             result["seconds"] = round(time.monotonic() - started, 6)
             # Optional navigation quotes must not turn a previously fitting
             # search into a budget failure. Full evidence remains paginated.

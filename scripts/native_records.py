@@ -6,6 +6,7 @@ import sqlite3
 import time
 import uuid
 
+import local_time
 from sqlite_snapshot import verified_snapshot
 
 SHELF_TYPES = {"episodes": "episodic", "mc-episodic": "episodic",
@@ -34,6 +35,17 @@ def metadata(value):
                                  or not all(isinstance(x, str) for x in result["evidence"])):
         raise ValueError("evidence must be a list of attributed references")
     return result
+
+
+def place(value):
+    """Where what a record tells happened, when it was not where its person lives: {place, country, timezone}, the
+    first always. Its day and its hour are read in that zone."""
+    if (not isinstance(value, dict) or set(value) - {"place", "country", "timezone"} or not value.get("place")
+            or not all(isinstance(one, str) and one.strip() for one in value.values())):
+        raise ValueError("a location is {place, country, timezone}, all of them text, and place is needed")
+    if "timezone" in value:
+        local_time.zone(value["timezone"])
+    return value
 
 
 def ensure_schema(con, db_path, *, snapshot=True):

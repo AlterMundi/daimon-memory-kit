@@ -30,6 +30,11 @@ not writable by group or others):
 }
 ```
 
+`"harvest_profile": "/absolute/harvest-profile.json"` (optional) says where the being's person lives: its `timezone`, read in each
+recall, so it is written in one place. A record that is read then says when it
+happened in `event_time`, in that zone; one that happened in another place, in the zone of there and with the place. With only its
+day or its month known, it says no more. Without the profile, or if it cannot be read, it is in UTC, and says so.
+
 Names and references are routing labels supplied by the owner, not identity or
 Matrix authority grants. Select only the intended being's live stores; exclude
 preserved backups and other beings. Between one and eight pools are supported.
