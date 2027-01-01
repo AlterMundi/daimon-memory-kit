@@ -29,7 +29,7 @@ from sueno_watch import absolute_path, write_json  # noqa: E402
 READING_SECONDS = 15 * 60  # for all the members: day_close.py ends this process then
 MEMBER_SECONDS = 90        # daimon-matrix ends a reading by itself after 30, and its client waits 60
 STARTS_IN = 20  # a body that has just started again takes connections after some 15 seconds
-DAYS = 14    # after which the rows of a being that nobody was told are added up in one, with no detail
+DAYS = 14    # for which the rows that were told are kept
 REASONS = 5
 CUT = 'cut'  # of a reading that is going, or that nobody ended
 TROUBLES = ('not_read', 'in_part', 'unknown', 'withheld', 'not_served')
@@ -93,7 +93,8 @@ def good(row):
                 and all(state in TROUBLES and type(one['times']) is int and all(isinstance(why, str) for why in one['reasons'])
                         for state, one in row['troubles'].items())
                 and (row['asked'] is True or row['asked'] is False and row['state'] == 'not_read' and not row['counts']
-                     and {*row['troubles']} == {'not_read'} and {*row['troubles']['not_read']['reasons']} <= {*NOT_SENT}))
+                     and {*row['troubles']} == {'not_read'}
+                     and row['troubles']['not_read']['reasons'] in [[why] for why in NOT_SENT]))
     except (AttributeError, KeyError, TypeError):
         return False
 
@@ -109,7 +110,7 @@ def put(book, row):
 
 
 def added(rows):
-    """Several rows of a being as one: for the report, and for what gets old untold."""
+    """Several rows of a being as one, for the report."""
     total = dict(rows[-1], readings=sum(row['readings'] for row in rows), counts={}, troubles={},
                  withheld=next((row['withheld'] for row in reversed(rows) if row['withheld']), 0))  # the last that is known
     for kind in KINDS:
@@ -125,12 +126,10 @@ def added(rows):
 
 
 def age(book, told):
-    """Of the rows of more than DAYS days ago, take off the ones that were told (`told`, by id) and add up the others. The sum
-    has the id of its newest row: a report that is being sent now, with all of them, tells it."""
+    """Take off the rows of more than DAYS days ago that were told (`told`, by id). One that was not stays as it is until then:
+    it is a few bytes for each being and day."""
     recent = sorted({row['day'] for row in book['rows']})[-DAYS:]
-    old = [row for row in book['rows'] if row['day'] not in recent and row['id'] not in told]
-    book['rows'] = [dict(added(rows), asked=True, day=min(row['day'] for row in rows)) for rows in by_being(old).values()] + [
-        row for row in book['rows'] if row['day'] in recent]
+    book['rows'] = [row for row in book['rows'] if row['day'] in recent or row['id'] not in told]
 
 
 def by_being(rows):

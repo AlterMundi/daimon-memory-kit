@@ -309,6 +309,37 @@ def test_a_row_that_is_not_one_is_said_and_told_when_it_is_repaired(being, break
     assert ('1 new' in text) != told and 'no_route' not in text
 
 
+@pytest.mark.parametrize('cut_first', [True, False])
+def test_what_gets_old_while_a_report_is_made_is_told_once(being, cut_first):
+    """A report at the cut, with sixteen days that nobody was told, one of them of a reading that was cut."""
+    import tribe_reading
+    tribe, real = Tribe(being), tribe_reading.ledger
+    being.at(20).tries(latest=dict(began_at=being.now.isoformat()))
+    rows = [dict(tribe_reading.row_of(OLIVE, 'olive', f'2026-11-{n:02}'), id=f'r{n}', state='read') for n in range(1, 17)]
+    cut, came = rows[:2] if cut_first else rows[1::-1]
+    cut.update(state='unknown', troubles=dict(unknown=dict(times=1, reasons=['cut'])))
+    came['counts'] = dict(came=7)
+    file = tribe_reading.ledger_file(being.watch)
+    sueno_watch.write_json(file, dict(rows=rows, gone={}))
+
+    def ledger(state_dir):  # what the report saw gets old before it keeps what it told
+        book = real(state_dir)
+        aged = json.loads(json.dumps(book))
+        tribe_reading.age(aged, set())
+        sueno_watch.write_json(file, aged)
+        return book
+    with sueno_watch.turn(being.cfg, sueno_watch.CLOSE), being.env.context() as crossed:
+        crossed.setattr(tribe_reading, 'ledger', ledger)
+        texts = being.at(21).check()
+    for hours in (25, 49):
+        being.at(hours)
+        tribe.reads()
+        being.closes(day_close.day_of(being.now))
+        texts += being.check()
+    text = '\n'.join(texts)
+    assert len(texts) == 3 and text.count(': 7 new') == 1 and text.count('is not known (cut)') == 1
+
+
 def test_a_report_sent_before_there_was_a_ledger_loses_nothing_of_it(being):
     import tribe_reading
     tribe, texts = Tribe(being), []

@@ -86,8 +86,8 @@ no longer offered or could not be taken, how the reading went and why. A being i
 for reading, and can change. A reason that is not a plain code is kept as `other_reason`. Something told as no longer offered is
 not told again if its author withdraws it later.
 
-The report of the day keeps which rows it told, by their `id`, and tells each one once, whichever try or day read it. After 14
-days with readings, the rows of a being that nobody was told are added up in one, and the report says of how many days it is.
+The report of the day keeps which rows it told, by their `id`, and tells each one once, whichever try or day read it. If
+it tells several days of a being together, it says how many. Rows that were told go after 14 days; one that was not stays.
 
 **Each member is asked once in a day.** That it is going to be is kept before; if that cannot be, it is not asked. A reading that
 was cut, or whose answer was lost, is `unknown`: something may have arrived that is not told. It is not asked again until the

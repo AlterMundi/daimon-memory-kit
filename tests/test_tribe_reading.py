@@ -221,38 +221,31 @@ def test_all_that_came_is_counted(tribe):
     assert row['counts'] == dict(came=1400, withdrawn=90)
 
 
-def test_what_nobody_was_told_is_added_up_when_it_gets_old_and_what_was_told_goes(tribe, monkeypatch):
+def test_what_was_told_goes_when_it_gets_old_and_what_was_not_stays_as_it_is(tribe, monkeypatch):
     monkeypatch.setattr(tribe_reading, 'DAYS', 2)
     tribe.says(source(('told', NEW)))
     tribe.read('2026-01-01')
     tribe.told()
-    for n in range(2, 8):
-        tribe.says(source(('a', NEW), ('b', NEW)), state='in_part' if n == 3 else 'read', reason='no_route' if n == 3 else None)
+    for n in range(2, 6):
         tribe.read(f'2026-01-0{n}')
-    old, *recent = tribe_reading.ledger(tribe.state)['rows']
-    assert (old['readings'], old['counts']) == (4, dict(came=8))
-    assert [row['day'][-1] for row in recent] == ['6', '7']
-    assert all(map(tribe_reading.good, [old, *recent]))
-    assert old['troubles'] == dict(in_part=dict(times=1, reasons=['no_route']))
-    assert tribe_reading.added([old, *recent])['counts'] == dict(came=12)
+    rows = tribe_reading.ledger(tribe.state)['rows']
+    assert [row['day'][-1] for row in rows] == ['2', '3', '4', '5']
+    assert tribe_reading.added(rows)['counts'] == dict(came=4)
     (tribe.state / 'daily-report.json').write_text('{broken')  # what was told is not known: all stays
-    tribe.read('2026-01-08')
-    assert len(tribe_reading.ledger(tribe.state)['rows']) == 4
+    tribe.read('2026-01-06')
+    assert tribe_reading.ledger(tribe.state)['rows'][:4] == rows
 
 
-def test_a_sum_is_told_by_the_report_that_was_being_sent(tribe, monkeypatch):
-    monkeypatch.setattr(tribe_reading, 'DAYS', 1)
-    tribe.says(source(('a', NEW)))
-    for n in 1, 2:
-        tribe.read(f'2026-01-0{n}')
-    book = tribe_reading.ledger(tribe.state)
-    older = dict(book['rows'][0], day='2025-12-31', id='older')
-    told = {older['id'], book['rows'][0]['id']}  # both in a report that has not been kept yet
-    book['rows'].insert(0, older)
-    tribe_reading.age(book, set())
-    assert book['rows'][0]['counts'] == dict(came=2) and book['rows'][0]['id'] in told
-    tribe_reading.age(book, told)
-    assert len(book['rows']) == 1
+@pytest.mark.parametrize('reasons', [[], ['no_route'], ['daemon_unavailable', 'cut']])
+def test_a_row_that_says_that_nothing_was_sent_and_not_why_is_not_one(tribe, reasons):
+    row = dict(tribe_reading.row_of(OLIVE, 'olive', '2026-01-01', asked=False), id='x', state='not_read')
+    assert tribe_reading.good(dict(row, troubles=dict(not_read=dict(times=1, reasons=['daemon_unavailable']))))
+    row['troubles'] = dict(not_read=dict(times=1, reasons=reasons))
+    tribe.state.mkdir()
+    tribe_reading.ledger_file(tribe.state).write_text(json.dumps(dict(rows=[row], gone={})))
+    with pytest.raises(ValueError):
+        tribe_reading.read(tribe.state, tribe.block, '2026-01-01')
+    assert tribe.calls() == []
 
 
 @pytest.mark.parametrize('intent', ['missing', None, '', False, 0])
