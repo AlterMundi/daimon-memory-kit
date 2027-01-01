@@ -304,6 +304,24 @@ def test_what_is_not_only_quotes_stays_without_its_time(night):  # noqa: F811
     assert dates(night, apply=True)['unknown'] == {'not all of it is messages that it quotes': 1}
 
 
+@pytest.mark.parametrize('text, days', [
+    ('Nic (22/12/2026): the river is theirs', ['2026-12-22']), ('We meet on 2026-12-17, he said on 2026-12-09', ['2026-12-09', '2026-12-17']),
+    ('the river, on 22/12', None), ('the river', None)])
+def test_the_date_that_its_text_names_is_listed_and_never_taken(night, monkeypatch, text, days):  # noqa: F811
+    evening(night, says=text)
+    night.export()
+    night.by_hand()
+    configured(night, CORDOBA)
+    before(night)
+    monkeypatch.setattr(recovery, 'event_times', lambda *_: {})
+    [record], why = records(night).values(), 'the hours of its events are not kept'
+    for _ in range(2):
+        told = dates(night, apply=True)
+        assert told['unknown'] == {why: 1} and 'written' not in told and list(records(night).values()) == [record]
+        assert told['look']['unknown'] == (
+            [dict(record_uid=record['record_uid'], title=record['title'], why=why, text_says=days)] if days else [])
+
+
 def test_an_hour_of_no_zone_and_an_artifact_that_is_nothing_say_nothing(night):  # noqa: F811
     assert harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:59') and not harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:60')
     captured(night)

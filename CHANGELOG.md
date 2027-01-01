@@ -16,6 +16,8 @@
   out with its links, the rest goes, and what the run says has how many and why ([docs](docs/we-exchange.md#what-a-run-does)). The
   command that serves a memory with records of the exchange of before needs the `--legacy-…` options of its `we.json`. The body
   that receives needs this version to say it; an older one takes the rest and says nothing of what was left out.
+- `harvest_dates.py` lists in `look.unknown` the records that stay without their time and whose text names a date, for who reads them
+  to decide.
 - The check of a receipt of the exchange says so when the receiving binding of one of its records is gone.
 
 ## [3.35.0] — 2027-01-01

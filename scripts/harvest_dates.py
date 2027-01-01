@@ -200,7 +200,7 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
             elif str(record['meta'].get('source_event_id')).startswith('portable-batch:'):
                 mine.append((record, None, quoted(con, record) if record['event_ts'] is None else None))
     known = times(cfg, profile, [found for _, found, _ in mine if found])
-    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[], midnight=midnight), []
+    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[], unknown=[], midnight=midnight), []
     command, unbound = harvest.writer_command(profile.get('routing', {}).get('dmk', {}))
     if unbound:
         raise ValueError(unbound)
@@ -218,6 +218,10 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
         give = ['--location-json=' + json.dumps(where, ensure_ascii=False)] if where else []
         if 'ts' not in time:
             unknown[time['why']] += not had
+            named = days_named(f"{record['title']}\n{record['raw']}", 0) if found and not had else ()  # with their year: no other is known
+            if named:
+                looks['unknown'].append(dict(record_uid=record['record_uid'], title=record['title'], why=time['why'],
+                                             text_says=[str(day) for day in sorted(named)]))
             if not give:
                 continue
         strange = None if quotes or 'ts' not in time else look(record, time, hours)  # those quote the messages themselves

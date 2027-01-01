@@ -435,7 +435,9 @@ It reads which events each answer came from, asks their hours to the stores that
 the one day that the text names if it is of the time asked about. What happened in a stay and has no place gets it too; one that
 is there is never changed. Each record gets a new revision with its history kept. One that
 has a time is not touched, so it can be run again. In `look` it lists the records whose text names a day that is not of their
-events: `utc` is how an earlier version wrote the evenings, and `other` can be right. Those are corrected by hand.
+events: `utc` is how an earlier version wrote the evenings, and `other` can be right. `unknown` are the ones that stay without
+their time and whose text names whole dates. Any of them can be the day of a meeting to come, or the one on which it was told:
+who knows what the record tells reads it, and corrects it by hand. The command never does.
 
 It does the same for what the capture of before the sleep wrote (`portable-batch`): each of those records quotes its messages by
 their hash, and the artifact that it names keeps them with their hours. It needs those of all of them, also of the ones that came
