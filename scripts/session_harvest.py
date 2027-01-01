@@ -2153,7 +2153,7 @@ def told(answer, said, hours, later, place):
     if hour:
         could = local_time.lived_minute(dt.datetime.combine(first, hour), hours, low, high)
     else:
-        could = local_time.of_days(local_time.lived(start, end, hours, low, high), first, last)
+        could = local_time.lived_days(first, last, hours, (low, high))
     if place:
         could = [one for one in could if one[0] and inside(place, one[0])]
         # Somewhere else on earth, its day is that one from fourteen hours before the one of UTC until twelve after.
@@ -2163,7 +2163,7 @@ def told(answer, said, hours, later, place):
     elif not could:
         return out
     wheres = [stay and local_time.location(stay, inside(place, stay)) for stay, *_ in could]
-    known = bool(wheres) and all(where == wheres[0] for where in wheres)
+    known = local_time.agreed(wheres)
     where = wheres[0] if known else dict(place=place) if place else None
     zone = local_time.zone((where or {}).get('timezone') or local_time.usual(hours))
     hour = hour and known and len(could) == 1  # said twice by the same clock, it is of its day

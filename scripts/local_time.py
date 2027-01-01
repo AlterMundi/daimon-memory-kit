@@ -116,10 +116,22 @@ def lived_minute(at, hours, low=None, high=None):
     return [(stay, one, one + until) for stay, one in found if (not low or one + until > low) and (not high or one < high)]
 
 
-def of_days(could, first, last):
-    """Of what `lived` gives for whole days: only the stay that has all of them, if there is one. The hours that the same days
-    had at home, before or after it, are of the trip."""
-    return [one for one in could if one[0] and one[0]['from'] <= first.isoformat() and last.isoformat() <= one[0]['to']] or could
+def lived_days(first, last, hours, asked=None):
+    """As `lived`, of whole days that somebody names with no hour; `asked` is the time that was asked about, (from or None, until).
+
+    A place is written only if all the possible ones agree (`agreed`), and whoever knows less never decides more. By agreement, a
+    day that is named whole is of the stay that has it in its `from` and `to`, also the day of the trip, because its person said so
+    there; but never of one that the time that was asked about leaves out. Without that time (None) nobody knows if it does: the
+    first and the last day of a stay can then have been at home too."""
+    start, end = dt.datetime.combine(first, dt.time()), dt.datetime.combine(last, dt.time()) + dt.timedelta(days=1)
+    could = lived(start, end, hours, *(asked or ()))
+    of_it = [one for one in could if one[0] and one[0]['from'] <= first.isoformat() and last.isoformat() <= one[0]['to']]
+    return of_it if asked and of_it else could
+
+
+def agreed(wheres):
+    """Whether all the possible places are one, home too."""
+    return bool(wheres) and all(where == wheres[0] for where in wheres)
 
 
 def month(date):
