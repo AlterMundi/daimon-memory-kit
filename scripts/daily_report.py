@@ -48,7 +48,7 @@ WORDS = dict(
         learned='New in the memory: {n}.', nothing='Nothing new in the memory.',
         kept='Kept apart from the memory (project notes and proposals): {n}.', more='and {n} more',
         not_asked='Topics with something that was not asked yet: {n}.', not_applied='Not written yet: {n}.',
-        unread='Parts of old conversations still to be read: {n}.',
+        old_parts='Parts of old conversations still to be read: {n}.',
         others='And {n} more lines.',
         skills='**Skills.**', skill_states=dict(
             compared='Compared.', not_compared='Not compared this day.', begun='The comparison was cut.',
@@ -80,7 +80,7 @@ WORDS = dict(
         learned='Nuevo en la memoria: {n}.', nothing='Nada nuevo en la memoria.',
         kept='Guardado aparte de la memoria (notas de proyecto y propuestas): {n}.', more='y {n} más',
         not_asked='Topics con algo que todavía no se preguntó: {n}.', not_applied='Sin escribir todavía: {n}.',
-        unread='Partes de conversaciones viejas que faltan leer: {n}.',
+        old_parts='Partes de conversaciones viejas que faltan leer: {n}.',
         others='Y {n} líneas más.',
         skills='**Skills.**', skill_states=dict(
             compared='Comparados.', not_compared='Sin comparar este día.', begun='La comparación se cortó.',
@@ -250,7 +250,7 @@ def sleep_lines(lines, say, whole=True):
         out.append(f"- {name}: " + ', '.join(f'"{title}"' for title in titles[:TITLES]) + (
             f", {say['more'].format(n=rest)}" if rest > 0 else ''))
     out += [say[key].format(n=n) for key, n in (('kept', apart), ('not_asked', waiting), ('not_applied', unwritten),
-                                                ('unread', unread)) if n]
+                                                ('old_parts', unread)) if n]
     out += [f'- {line}' for line in others[:OTHERS]]
     return out + ([say['others'].format(n=len(others) - OTHERS)] if len(others) > OTHERS else [])
 

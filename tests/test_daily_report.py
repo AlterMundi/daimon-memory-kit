@@ -317,8 +317,7 @@ def test_what_a_sleep_did_is_told_in_short(being):
     [text] = being.check()
     assert '- Alpha, the Topic: "one", "a "quoted": title", "three", and 1 more\n' in text
     for said in ('New in the memory: 4.', 'proposals): 1.', 'not asked yet: 1.', 'Not written yet: 1.', 'to be read: 21.',
-                 '- not asked: Delta',
-                 '- something that went wrong'):
+                 '- not asked: Delta', '- something that went wrong'):
         assert said in text, text
     assert not any(quiet in text for quiet in ('12345678', 'recovery', 'planned', 'notices', 'nothing to decide', 'x' * 300))
 
