@@ -302,9 +302,9 @@ def closing_lines(tries, say, day=None):
         began = any('began_at' in one for one in tries.values())
         we = dict(state='unsure' if not_seen == 'none' and began else not_seen)
     copy = done and done['backup']
-    made, closed = copy and iso_time(copy['created_at']), done and local_time.day(iso_time(done['closed_at']), say['zone'])
-    copy = say['verified'].format(at=dated(say, made, local_time.day(made, say['zone']) in (day, closed)), size=round(copy['bytes'] / 1e9, 2)) if copy else \
-        say['copies'][not_seen]
+    made = copy and iso_time(copy['created_at'])
+    copy = say['verified'].format(at=dated(say, made, local_time.day(made, say['zone']) == day),
+                                  size=round(copy['bytes'] / 1e9, 2)) if copy else say['copies'][not_seen]
     return lines, [f"{say['we']} " + say['we_states'][we['state']].format(missing=', '.join(we.get('missing', [])))], \
         [f"{say['backup']} {copy}"]
 

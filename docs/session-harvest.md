@@ -408,11 +408,13 @@ has a time is not touched, so it can be run again. In `look` it lists the record
 events: `utc` is how an earlier version wrote the evenings, and `other` can be right. Those are corrected by hand.
 
 It does the same for what the capture of before the sleep wrote (`portable-batch`): each of those records quotes its messages by
-their hash, and the artifact that it names keeps them with their hours. `received` is when they were captured, and is not used.
+their hash, and the artifact that it names keeps them with their hours. It needs those of all of them, also of the ones that came
+with a memory that it took in: with some, nobody knows when it began or ended, and it stays without its time, counted with why.
+A hash that a message only mentions is not a source, and a day without its hour is no hour. `received` is when they were captured, and is not used.
 
 A day with no hour, whoever writes it, is kept as an hour of that day where the person lives, and its noon is of that day almost
-everywhere. Midnight in UTC is not: in Córdoba it is the evening before. `look.midnight` lists every record of the memory that has
-such a time; whether it is wrong is for who knows what it tells, and nothing changes it here.
+everywhere. Midnight in UTC is not: in Córdoba it is the evening before. `look.midnight` lists the records of the memory that have
+such a time and do not say that it is to the minute; whether it is wrong is for who knows what it tells, and nothing changes it here.
 
 ## Project knowledge converges in the project's own record
 

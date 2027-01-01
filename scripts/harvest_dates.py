@@ -6,7 +6,8 @@
 
 Each record of the sleep names its answer and its item, and the answer that is kept names the events that the item comes from.
 Their hours are in the stores of the being's conversations. A record of the capture of before the sleep (`portable-batch`) quotes
-its messages by their hash, and the artifact that it was written with keeps them with their hours. Nothing here asks a model or
+its messages by their hash, and the artifact that it was written with keeps them with their hours: with those of all of them
+it gets its time, and not with those of some. Nothing here asks a model or
 judges what was said. A record gets its time as a new revision of itself (memoryctl update, on the revision that was read): its
 text stays as it is, and so does what it was. One that has a time already is never touched, so this can be run again. One whose
 time nothing says stays without it, and is counted with why.
@@ -14,12 +15,11 @@ time nothing says stays without it, and is counted with why.
 `look`, in what it prints, is for a person or the being itself: the records whose text names a day that is not one of their
 events. In `utc` that day is the one that the same hours have in UTC, which is how an earlier version wrote them. In `other` it
 can be right, when what is told is from before the conversation. In `midnight`, whoever wrote the record: those that have as
-their time the midnight of a day in UTC, which for who lives west of it is the day before. Documented in docs/session-harvest.md.
+their time the midnight of a day in UTC and do not say that it is to the minute, which for who lives west of it is the day before. Documented in docs/session-harvest.md.
 """
 import argparse
-import base64
 import datetime as dt
-import hashlib
+import functools
 import json
 import re
 import sqlite3
@@ -30,6 +30,8 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
+import assertion_review  # noqa: E402
+import codex_projection  # noqa: E402
 import harvest_recovery as recovery  # noqa: E402
 import local_time  # noqa: E402
 import session_harvest as harvest  # noqa: E402
@@ -39,6 +41,7 @@ MONTHS = {name: n for names in ('january february march april may june july augu
                                 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre')
           for n, name in enumerate(names.split(), 1)} | {'setiembre': 9}
 NAME = '|'.join(MONTHS)
+HOUR = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)')  # of a message, with its zone
 DAYS = (re.compile(r'(?<![\d-])(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})(?![\d-])'),
         re.compile(r'(?<![\d/])(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<y>\d{4})(?![\d/])'),
         re.compile(rf'\b(?P<d>\d{{1,2}})(?: de | )(?P<m>{NAME})\b(?:(?: de | del |,? )(?P<y>\d{{4}}))?', re.I),
@@ -71,28 +74,41 @@ def records(database):
                 yield dict(row, meta=meta)
 
 
+@functools.lru_cache(maxsize=32)
+def kept_hours(envelope):
+    """{sha256 of a message: when it was}, of those that an artifact keeps with a whole hour: a day alone is none."""
+    hours = {}
+    for name, content in codex_projection.restore_learning(json.loads(envelope)).items():
+        for line in content.splitlines(keepends=True) if name.startswith('sources/') else ():
+            try:
+                said = json.loads(line)['timestamp']
+                if HOUR.fullmatch(said):
+                    hours[codex_projection.sha(line)] = int(harvest.parse_time(said).timestamp())
+            except (ValueError, KeyError, TypeError):  # a line without its hour
+                pass
+    return hours
+
+
 def quoted(con, record):
-    """When what a record of the capture tells happened: the hours of the messages that it quotes, in the artifacts that it
-    names. What it quotes and is not there, as another record, says nothing."""
-    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='native_learning_artifacts'").fetchone():
-        return dict(why='its messages are not kept with their hours')
-    quotes, hours = set(re.findall(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])', record['raw'])), {}
-    evidence = record['meta'].get('evidence') or []
-    names = [one.removeprefix('artifact:sha256:') for one in evidence if one.startswith('artifact:sha256:')]
-    for name in names:
-        kept = con.execute('SELECT envelope_json FROM native_learning_artifacts WHERE artifact_id=?', (name,)).fetchone()
-        for member, content in (json.loads(kept[0])['members'] if kept else {}).items():
-            for line in base64.b64decode(content['base64']).splitlines(keepends=True) if member.startswith('sources/') else ():
-                one = hashlib.sha256(line).hexdigest()
-                if one in quotes:
-                    try:
-                        hours[one] = int(harvest.parse_time(json.loads(line)['timestamp']).timestamp())
-                    except (ValueError, KeyError, TypeError, AttributeError):  # a message without its hour
-                        pass
-    if not hours:
-        return dict(why='its messages are not kept with their hours')
-    first, last = min(hours.values()), max(hours.values())
-    return dict(ts=first, precision='minute', by='the messages that it quotes', **(dict(end=last) if last > first else {}))
+    """When what a record of the capture tells happened: from the first to the last of the messages that it quotes. Those are the
+    sources of its envelopes, also of a memory that it took in; a hash that one of them only mentions is not. With the hour of
+    only some of them it is not known when it began or ended, and it stays without its time."""
+    text, hours = record['raw'], {}
+    sources = [block.get('source') for block in assertion_review.source_blocks(text)]
+    if not assertion_review.complete_source_envelopes(text) or not all(sources):
+        return dict(why='not all of it is messages that it quotes')
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='native_learning_artifacts'").fetchone():
+        for name in record['meta'].get('evidence') or []:
+            kept = con.execute('SELECT envelope_json FROM native_learning_artifacts WHERE artifact_id=?',
+                               (name.removeprefix('artifact:sha256:'),)).fetchone()
+            try:
+                hours.update(kept_hours(kept[0]) if kept else {})
+            except (ValueError, KeyError, TypeError):  # it is not as it was kept
+                pass
+    at = [hours.get(source.rpartition(':')[2]) for source in sources]
+    if None in at:
+        return dict(why='only some of its messages are kept with their hours' if any(at) else 'its messages are not kept with their hours')
+    return dict(ts=min(at), precision='minute', by='the messages that it quotes', **(dict(end=max(at)) if max(at) > min(at) else {}))
 
 
 def at_midnight(record, timezone):
