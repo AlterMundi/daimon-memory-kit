@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.34.0] — 2027-01-01
+
 - The close of the day reads what the others of the tribe published, between the exchange and the backup, and the report of the day
   tells who shared what, what they no longer offer, and who could not be read ([docs](docs/day-close.md#the-tribe)). It needs a
   daimon-matrix with `source pull --member`. What arrives stays in quarantine. Nothing runs until `day` has its `tribe` block.
