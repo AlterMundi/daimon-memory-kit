@@ -21,6 +21,10 @@ given = dict(zip(argv, argv[1:]))
 key = os.read(int(given['--capability-key-fd']), 99).decode()
 with open(here / 'calls', 'a') as calls:
     calls.write(json.dumps(dict(given, key=key)) + chr(10))
+if (here / 'starting').exists():
+    if (here / 'starting').read_text() == 'once':
+        (here / 'starting').unlink()
+    sys.exit(4)
 print((here / given['--member'][-1]).read_text())
 ''')
     (tmp_path / 'key').write_text('the key')
@@ -106,6 +110,17 @@ def test_a_refusal_is_told_by_its_code_and_holds_nobody(tribe, tmp_path):
     answers(tmp_path, EMMA)
     found = tribe_reading.read(tribe, {})['members']
     assert found['olive']['reasons'] == ['source_member_reading_unavailable'] and found['emma']['state'] == 'read'
+
+
+@pytest.mark.parametrize('starting, state', [('once', 'read'), ('for long', 'unknown')])
+def test_a_body_that_is_starting_is_asked_twice_at_most(tribe, tmp_path, monkeypatch, starting, state):
+    tribe['members'].pop('emma')
+    monkeypatch.setattr(tribe_reading.time, 'sleep', lambda seconds: None)
+    (tmp_path / 'starting').write_text(starting)
+    answers(tmp_path, OLIVE)
+    one = tribe_reading.read(tribe, {})['members']['olive']
+    assert one['state'] == state and one['reasons'] == ([] if state == 'read' else ['daemon_unavailable'])
+    assert len((tmp_path / 'calls').read_text().splitlines()) == 2
 
 
 @pytest.mark.parametrize('change', [dict(command=['daimon']), dict(key_file='k'), dict(members={}), dict(members=dict(a='b')),

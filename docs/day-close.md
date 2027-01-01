@@ -83,7 +83,7 @@ arriving: no model runs, no memory is written and nobody is woken. The record of
 - `gone`: what it no longer offers, `withdrawn` or not, and when it was last seen. It is told once.
 - `refused`: how many could not be taken.
 - `state`: `read`, `in_part`, `not_read`, or `unknown` if no answer came: then something may have arrived that is not told. With
-  `reasons`. It is asked again the next day, not before.
+  `reasons`. It is asked again the next day, not before; only a body here that is just starting is asked twice.
 
 If the being names itself, what comes is which of its own sources are not offered, and why. The step has 15 minutes for all the
 members; the time of the backup is apart.
