@@ -18,7 +18,8 @@ events. In `utc` that day is the one that the same hours have in UTC, which is h
 can be right, when what is told is from before the conversation. In `midnight`, whoever wrote the record: those that have as
 their time the midnight of a day in UTC and do not say that it is to the minute, which for who lives west of it is the day before.
 In `place`, those that have only a day or a month as their time, and no place, when part of it was in a stay or in the hours of
-there it would be another date: where they were is for who knows it. Documented in docs/session-harvest.md.
+there it would be another date: where they were is for who knows it. And those that stay without their time because their day had
+not begun at home when it was told. Documented in docs/session-harvest.md.
 """
 import argparse
 import datetime as dt
@@ -165,8 +166,24 @@ def when(answer, item, known, profile, text):
         said = harvest.happened(answer, item, str(*named)) if len(named) == 1 else None
     found = dict(said, by='the one day that its text names') if said and 'ts' in said else time
     if found.get('precision') in DATES:  # made again here, and not accepted with its answer: `lived_in`
-        found.pop('location', None)
+        return unplaced(found, harvest.parse_time(answer['through_at']), local_time.hours(profile))
     return found
+
+
+def unplaced(found, through, hours):
+    """A day that the command made again, without its place. Who reads a record with no place reads it in the hours of where its
+    person lives, so it is the same date there, and not the same moment. One that had not begun there when it was told cannot be
+    kept so: it gets no time, and is listed for who knows where it was."""
+    where = found.pop('location', None) or {}
+    there, home = where.get('timezone'), local_time.usual(hours)
+    if not there or there == home:
+        return found
+    date = dt.datetime.fromtimestamp(found['ts'], local_time.zone(there)).date()
+    ts = harvest.middle(date, date, local_time.zone(home), through + dt.timedelta(microseconds=1))
+    if ts is None:
+        return dict(why=f'its day had not begun in {home} when it was told, and nothing says that it was in a stay',
+                    undecided=found['precision'])
+    return dict(found, ts=int(ts))
 
 
 def look(record, found, hours):
@@ -174,6 +191,8 @@ def look(record, found, hours):
     first, last = (dt.datetime.fromtimestamp(ts, dt.timezone.utc) for ts in (found['ts'], found.get('end', found['ts'])))
     if found['precision'] == 'month':
         return None
+    if found['precision'] == 'day':  # it is read in the hours of its place, or of home if it says none
+        hours = (found.get('location') or {}).get('timezone') or local_time.usual(hours)
     here, there = ([dt.date.fromisoformat(local_time.day(at, zone)) for at in (first, last)] for zone in (hours, None))
     named = days_named(f"{record['title']}\n{record['raw']}", here[0].year)
     strange = sorted(day for day in named if not here[0] <= day <= here[1])
@@ -234,6 +253,8 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
                 looks['place'].append(dict(record_uid=record['record_uid'], title=record['title'], precision=precision))
         give = ['--location-json=' + json.dumps(where, ensure_ascii=False)] if where else []
         if 'ts' not in time:
+            if time.get('undecided') and not had:
+                looks['place'].append(dict(record_uid=record['record_uid'], title=record['title'], precision=time['undecided']))
             unknown[time['why']] += not had
             if not give:
                 continue

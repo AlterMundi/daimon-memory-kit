@@ -370,6 +370,48 @@ def test_the_command_gives_no_place_to_a_day_and_lists_it_each_time(night):  # n
     assert 'written' not in told and not told['look']['place'] and records(s)[text]['location_json'] == there['location_json']
 
 
+def as_read(record):
+    return deep_recall.event_time(dict(event_ts=record['event_ts'], location_json=record['location_json'],
+                                       source_metadata_json=json.dumps(record['meta'])), CORDOBA)['at']
+
+
+def undated_answer(s, since, through, stays, accepted=None):
+    for path, answer in harvest.saved_answers(s.profile):  # of an ordinary question, as it was kept before
+        answer.pop('recovered')
+        answer.update(since=since + ':00+00:00', through_at=through + ':00+00:00')
+        for item in answer['items']:
+            item.pop('came_from')
+            if accepted:
+                item['when'] = harvest.happened(dict(answer, timezone=CORDOBA, stays=stays), item, accepted)
+        path.write_text(json.dumps(answer))
+
+
+@pytest.mark.parametrize('zone, since, through, kept', [
+    ('Pacific/Auckland', '2026-06-28T15:00', '2026-07-03T12:00', True),  # the day that its text names
+    ('Europe/London', '2026-06-30T23:05', '2026-07-01T10:00', True),  # the one day asked about, with no noon at home yet
+    ('Europe/London', '2026-06-30T23:05', '2026-07-01T02:00', False),  # it was still June at home
+    ('Asia/Tokyo', '2026-06-30T15:05', '2026-06-30T20:00', False)])
+def test_a_day_that_loses_its_place_is_read_as_the_same_day(night, zone, since, through, kept):  # noqa: F811
+    s = night
+    evening(s, says='Ada waited on 2026-07-01')
+    s.export()
+    s.by_hand()
+    configured(s, CORDOBA)
+    before(s)
+    s.profile['stays'] = [{'from': '2026-07-01', 'to': '2026-07-20', 'place': 'Away', 'country': 'Far', 'timezone': zone}]
+    configured(s, CORDOBA)
+    undated_answer(s, since, through, s.profile['stays'])
+    told = [dates(s, apply=True) for _ in range(2)]
+    [record] = records(s).values()
+    assert record['location_json'] is None and [one.get('written') for one in told] == [1 if kept else None, None]
+    assert [[one['precision'] for one in run['look']['place']] for run in told] == [['day']] * 2
+    assert not told[0]['look']['other'] and not told[1]['look']['other']
+    if kept:
+        assert as_read(record) == '2026-07-01' and record['event_ts'] <= at(through + '+00:00')
+    else:
+        assert record['event_ts'] is None and [list(run['unknown'].values()) for run in told] == [[1], [1]]
+
+
 @pytest.mark.parametrize('since, through, accepted, by, place', [
     ('2026-07-19T12:00', '2026-07-23T12:00', None, 'event-time:by the one day that its text names', None),
     ('2026-07-21T10:00', '2026-07-21T20:00', None, 'event-time:by the one day asked about', None),
@@ -383,19 +425,11 @@ def test_a_day_that_the_command_finds_brings_no_place_with_it(night, since, thro
     before(s)
     s.profile['stays'] = [LIMA]
     configured(s, CORDOBA)
-    for path, answer in harvest.saved_answers(s.profile):  # of an ordinary question, as it was kept before
-        answer.pop('recovered')
-        answer.update(since=since + ':00+00:00', through_at=through + ':00+00:00')
-        for item in answer['items']:
-            item.pop('came_from')
-            if accepted:
-                item['when'] = harvest.happened(dict(answer, **LIFE), item, accepted)
-        path.write_text(json.dumps(answer))
+    undated_answer(s, since, through, [LIMA], accepted)
     told = [dates(s, apply=True) for _ in range(2)]
     [record] = records(s).values()
     assert [one.get('written') for one in told] == [1, None] and record['meta']['date_precision'] == 'day'
-    assert by in record['meta']['evidence'] and harvest.local_day(dict(LIFE), dt.datetime.fromtimestamp(
-        record['event_ts'], dt.timezone.utc).isoformat()) == '2026-07-21'
+    assert by in record['meta']['evidence'] and as_read(record) == '2026-07-21'
     assert (json.loads(record['location_json'])['place'] if record['location_json'] else None) == place
     assert [[one['precision'] for one in run['look']['place']] for run in told] == [[] if place else ['day']] * 2
 
