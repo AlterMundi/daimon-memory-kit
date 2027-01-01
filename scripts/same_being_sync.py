@@ -9,6 +9,7 @@ credentials, startup attention or whole-database replacement.
 from __future__ import annotations
 
 from contextlib import closing
+import functools
 import hashlib
 import inspect
 import json
@@ -33,6 +34,7 @@ BINDING_FIELDS = {
 }
 VOLATILE = {"last_access", "access_count"}
 PREFIX = "dmk:same-being:"
+RECEIVED = re.compile("^(Sync [0-9a-f]{16} )+")  # before the title of a record that came from another body
 
 
 def wire(value):
@@ -174,6 +176,9 @@ def _references(doc):
 def _represented(saved, row):
     """Which of its bound origins a record is now, or None if it was changed here since."""
     exact = [item for item in saved if item["applied_hash"] == digest(row)]
+    # A correction that changed nothing here leaves the record as both: it is the one that follows from the other.
+    before = {old for item in exact for old in json.loads(item["document"])["prior_origins"]}
+    exact = [item for item in exact if item["origin_hash"] not in before]
     # One same version can have been reached by two histories; any other coincidence is not decided here.
     if len({_version(json.loads(item["document"])["record"]) for item in exact}) > 1:
         raise ValueError("ambiguous native origin representation; preserve variants")
@@ -648,7 +653,43 @@ def _continues(con, doc, previous):
     return _version(old) in map(_version, _history_rows(con, doc))
 
 
-def _import(memory, con, entry, owner, legacy=None):
+def _own_origins(con, owner, legacy=None):
+    """{origin: (chapter, its digest)} of what this memory would give now. What was written here has no binding until it
+    returns."""
+    found = {}
+    for (chapter_id,) in con.execute("SELECT id FROM chapters ORDER BY id").fetchall():
+        try:
+            doc = _document(con, chapter_id, owner, {}, legacy)
+        except ValueError:  # its provenance cannot be told, so nothing is said to come from it
+            continue
+        if doc:
+            found[digest(doc)] = chapter_id, digest(record(con, chapter_id))
+    return found
+
+
+def _corrected(con, doc, own_origins):
+    """The record here that another body corrected, if it is still exactly what that body had before its correction.
+
+    A body that corrects a record it was given writes it as its own, and names the origins that the record was. Whoever has
+    one of them as it was goes on in the same record; changed here since, or held here by two records, both stay.
+    """
+    targets = set()
+    for origin in doc["prior_origins"]:
+        try:
+            target = _bound_record(con, origin)
+        except ValueError:  # changed here since
+            continue
+        if target is None:
+            target, was = own_origins().get(origin, (None, None))
+            if target is not None and digest(record(con, target)) != was:
+                continue
+        if target is not None:
+            targets.add(target)
+    target = targets.pop() if len(targets) == 1 else None
+    return None if target is None or protected(con, target) else target
+
+
+def _import(memory, con, entry, owner, legacy=None, own_origins=dict):
     origin, doc = entry["origin_hash"], entry["document"]
     old = con.execute(
         "SELECT document FROM dmk_sync_origins WHERE origin_hash=?", (origin,)
@@ -718,7 +759,7 @@ def _import(memory, con, entry, owner, legacy=None):
                 restored = own["id"]
     title = str(source["title"] or source["book_title"])
     if restored is None:
-        title = "Sync " + origin[:16] + " " + title
+        title = "Sync " + origin[:16] + " " + RECEIVED.sub("", title)
     if restored is None and con.execute(
         "SELECT 1 FROM books b JOIN shelves s ON s.id=b.shelf_id WHERE s.name=? AND b.slug=?",
         (source["shelf_name"], memory.slugify(title)),
@@ -757,26 +798,38 @@ def _import(memory, con, entry, owner, legacy=None):
             continuing.append(native["id"])
     if len(set(continuing)) > 1:
         raise ValueError("ambiguous receiving correction; preserve variants")
+    corrected = None
+    if restored is None and not continuing and legacy_target is None:
+        corrected = _corrected(con, doc, own_origins)
     if legacy_target is not None and protected(con, legacy_target):
         raise ValueError("signed receiving row is not native memory")
-    if restored is not None or continuing or legacy_target is not None:
+    if restored is not None or continuing or legacy_target is not None or corrected is not None:
         target = (
             restored
             if restored is not None
             else continuing[0]
             if continuing
             else legacy_target
+            if legacy_target is not None
+            else corrected
         )
         before = record(con, target)
+        source_path = source["book_source_path"] if restored is not None else PREFIX + origin
+        if (continuing or corrected is not None) and not (before["book_source_path"] or "").startswith(PREFIX):
+            # It was written here: it keeps its own title and source, and not the ones that it was received with there.
+            title = RECEIVED.sub("", str(source["title"] or source["book_title"]))
+            had = str(before["title"] or before["book_title"])
+            title = had if RECEIVED.sub("", had) == title else title
+            source_path = source["book_source_path"]
+            if (source_path or "").startswith(PREFIX):
+                source_path = before["book_source_path"]
         memory.update_chapter(
             target,
             content=source["raw"],
             title=title,
             tags=json.loads(source["tags_json"]),
             importance=source["importance"],
-            source_path=source["book_source_path"]
-            if restored is not None
-            else PREFIX + origin,
+            source_path=source_path,
             source_kind=source["book_source_kind"],
             engram_type=source.get("engram_type"),
             event_ts=source.get("event_ts"),
@@ -995,8 +1048,9 @@ def apply(memory, packet, owner, *, operation_id, after_effect=None, legacy=None
                 source_authority="unsigned-native",
                 models_started=0,
             )
+            written_here = functools.cache(lambda: _own_origins(con, owner, legacy))
             for entry in packet["records"]:
-                target, added = _import(memory, con, entry, owner, legacy)
+                target, added = _import(memory, con, entry, owner, legacy, written_here)
                 result["imported" if added else "reused_origins"] += 1
                 variants = con.execute(
                     "SELECT count(*) FROM dmk_sync_origins WHERE logical_key=?",

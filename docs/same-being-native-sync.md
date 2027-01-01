@@ -30,6 +30,9 @@ A return to the original pool reuses its native record. Unrelated additions,
 access counters and queries do not require stopping consumers or replaying work.
 An untouched mirror accepts an explicitly linked source correction through the
 native revision API; local edits remain variants rather than being overwritten.
+The same holds for what a body corrects of a record that it was given: its correction names the origins that the record
+was (`prior_origins`), and a body whose record is still exactly one of them goes on in it, also the body that wrote it
+first, which keeps its own title and source. Changed here since, or held here by two records, both stay.
 
 A record that comes back to the pool where it was lived is recognized by history, not by its UID alone. The current
 version is bound, and one the pool already went through is refused. After a restore, a version that follows from the

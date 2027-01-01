@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- What a body corrects, or only dates, of a record that came from another body goes on in the same record in all of them
+  ([docs](docs/same-being-native-sync.md)). Before, each of the others kept its own and got the corrected one beside it, as a
+  copy. Changed in two bodies since, both stay, as before. The body that receives needs this version; the one that gives does not.
+
 ## [3.34.0] — 2027-01-01
 
 - The close of the day reads what the others of the tribe published, between the exchange and the backup, and the report of the day
