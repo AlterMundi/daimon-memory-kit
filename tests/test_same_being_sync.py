@@ -779,6 +779,187 @@ def pull(memory, me, other, body):
     return written
 
 
+@pytest.fixture
+def three(pools, tmp_path, monkeypatch):
+    """A record that the first body wrote, and that the second gave to the third."""
+    bodies = [(pools[0], "first"), (pools[1], "second"), (load_memory(monkeypatch, tmp_path / "third", "sync_memory_third"), "third")]
+    bodies[0][0].add_text("library", "a song", "as it was")
+    assert pull(*bodies[1], *bodies[0]) == pull(*bodies[2], *bodies[1]) == 1
+    return bodies
+
+
+def correct(memory, **change):
+    with memory.connect() as con:
+        (chapter,) = con.execute("SELECT id FROM chapters ORDER BY id").fetchone()
+    memory.update_chapter(chapter, **change)
+
+
+def test_what_a_body_corrects_of_another_goes_on_in_the_same_record_everywhere(three):
+    first, second, third = three
+    for change in (dict(event_ts=123), dict(content="as it is")):
+        correct(second[0], **change)
+        assert pull(*first, *second) == pull(*third, *second) == 1
+    correct(first[0], tags=["sung"])
+    assert pull(*second, *first) == pull(*third, *first) == 1
+    for memory, _ in three:
+        (row,) = canonical_rows(memory)
+        assert (row["raw"], row["event_ts"], row["tags_json"]) == ("as it is", 123, '["sung"]')
+        assert "as it was" in [old["raw"] for old in memory.history(row["id"])]
+    (row,) = canonical_rows(first[0])
+    assert row["title"] == row["book_title"] == "a song" and row["book_source_path"] is None
+    assert [pull(*here, *there) for here in three for there in three if here != there] == [0] * 6
+
+
+def test_what_was_corrected_in_two_bodies_stays_twice(three):
+    first, second, third = three
+    correct(second[0], content="one way")
+    correct(third[0], content="another")
+    assert pull(*third, *second) == pull(*second, *third) == 1
+    for memory, _ in (second, third):
+        rows = canonical_rows(memory)
+        assert sorted(row["raw"] for row in rows) == ["another", "one way"]
+        assert all(row["title"].count("Sync ") == 1 for row in rows)
+    assert pull(*second, *third) == pull(*third, *second) == 0
+
+
+def whole(three):
+    """Every body still gives what it has, and no record of it stands for two versions."""
+    for memory, body in three:
+        assert packet(memory, body)["records"]
+    return [sorted(row["raw"] for row in canonical_rows(memory)) for memory, _ in three]
+
+
+@pytest.mark.parametrize("echo", [True, False])
+@pytest.mark.parametrize("other", [["another"], ["another", "as it was"]])
+def test_a_correction_that_was_undone_is_a_version_and_what_comes_from_before_it_stays_beside(three, echo, other):
+    """The bytes are the same as before, so they do not say what the record stands for. `echo`: the first had got its own
+    back unchanged."""
+    first, second, third = three
+    if echo:
+        assert pull(*first, *second) == 0
+    for text in ("one way", "as it was"):
+        correct(second[0], content=text)
+    assert pull(*first, *second) == 1
+    given = packet(first[0], "first")["records"][0]
+    assert given["document"]["record"]["revision"] == 3
+    for text in other:
+        correct(third[0], content=text)
+    assert pull(*first, *third) == 1
+    assert whole(three)[0] == sorted(["as it was", other[-1]])
+    correct(first[0], content="and on")
+    [went_on] = [one["document"] for one in packet(first[0], "first")["records"] if one["document"]["record"]["raw"] == "and on"]
+    assert went_on["prior_origins"] == [given["origin_hash"]]
+    if not echo:
+        assert pull(*first, *second) == 0
+        whole(three)
+
+
+def test_the_receipt_of_an_echo_that_was_superseded_when_it_came_holds_until_something_changes(three):
+    """A page with what the first had written, which a correction had already followed here, and something new."""
+    first, second, third = three
+    for text in ("one way", "as it was"):
+        correct(second[0], content=text)
+    assert pull(*first, *second) == 1
+    third[0].add_text("library", "unrelated", "another thing")
+    known = sync.inventory(first[0].DB_PATH, owner("first"))
+    page = sync.serve(third[0].DB_PATH, owner("third"), dict(after=0, known=known["origins"], known_content=known["content"]))
+    assert len(page["records"]) == 2
+    done = sync.apply(first[0], page, owner("first"), operation_id="echo")
+    assert (done["imported"], done["reused_origins"]) == (1, 1)
+    assert [bool(entry.get("superseded")) for entry in done["entries"]] == [True, False]
+    again = dict(done, reused=True)
+    assert sync.apply(first[0], page, owner("first"), operation_id="echo") == again
+    assert sync.status(first[0], operation_id="echo", packet=page, owner=owner("first")) == again
+    correct(first[0], content="the corrected one may go on")
+    assert sync.status(first[0], operation_id="echo")["reused"]  # it was no effect of this receipt
+    first[0].update_chapter(done["entries"][1]["target_chapter_id"], content="changed here")
+    for check in (lambda: sync.status(first[0], operation_id="echo"),
+                  lambda: sync.apply(first[0], page, owner("first"), operation_id="echo")):
+        with pytest.raises(ValueError, match="changed"):
+            check()
+
+
+def test_the_receipt_of_a_page_with_a_record_and_its_correction_holds(three):
+    """The third has both: it corrected its own in another way, and then got the one of the second."""
+    first, second, third = three
+    fresh = third[0]
+    correct(fresh, content="another")
+    correct(second[0], content="one way")
+    assert pull(*third, *second) == 1
+    page = packet(fresh, "third")
+    for operation in ("whole", "whole"):
+        done = sync.apply(first[0], page, owner("first"), operation_id=operation)
+    assert done["reused"] and sync.status(first[0], operation_id="whole")["reused"]
+    whole(three)
+
+
+def test_a_body_that_was_restored_and_went_another_way_does_not_put_away_what_it_gave(three):
+    first, second, _ = three
+    assert pull(*first, *second) == 0
+    with second[0].connect() as con, sqlite3.connect(str(second[0].DB_PATH) + ".copy") as before:
+        con.backup(before)
+    for text in ("one way", "as it was"):
+        correct(second[0], content=text)
+    assert pull(*first, *second) == 1
+    with second[0].connect() as con, sqlite3.connect(str(second[0].DB_PATH) + ".copy") as before:
+        before.backup(con)
+    for text in ("another", "and another", "as it was", "another"):
+        correct(second[0], content=text)
+        pull(*first, *second)
+        whole(three)
+    assert whole(three)[0] == ["another", "as it was"]
+
+
+@pytest.mark.parametrize("seed", range(SEEDS))
+def test_three_bodies_lose_no_live_version_and_go_on_giving(three, seed):
+    """Corrections, undone ones too, restores and pulls in any order, between three."""
+    chance = random.Random(seed)
+    parent, copies = {}, {body: [] for _, body in three}
+
+    def lives_on(version, versions):
+        seen, look = set(), list(versions)
+        while look:
+            one = look.pop()
+            if one not in seen:
+                seen.add(one)
+                look += parent.get(one, ())
+        return version in seen
+
+    for step in range(14):
+        memory, body = chance.choice(three)
+        what = chance.choice(["edit", "edit", "undo", "pull", "pull", "pull", "copy", "restore"])
+        if what in ("edit", "undo"):
+            with memory.connect() as con:
+                chapters = [r[0] for r in con.execute("SELECT id FROM chapters ORDER BY id")]
+            index = chance.randrange(len(chapters))
+            had = canonical_rows(memory)[index]["raw"]
+            for text in [chance.choice(["north", "east"]), *([had] if what == "undo" else [])]:
+                before = alive(memory)[index]
+                if not memory.update_chapter(chapters[index], content=text).get("noop"):
+                    parent.setdefault(alive(memory)[index], set()).add(before)
+        elif what == "pull":
+            other = chance.choice([one for one in three if one[1] != body])
+            before = alive(memory)
+            pull(memory, body, *other)
+            assert all(lives_on(version, alive(memory)) for version in before)
+        elif what == "copy" or not copies[body]:
+            copies[body].append(f"{memory.DB_PATH}.{step}")
+            with memory.connect() as con, sqlite3.connect(copies[body][-1]) as now:
+                con.backup(now)
+        else:
+            with memory.connect() as con, sqlite3.connect(chance.choice(copies[body])) as past:
+                past.backup(con)
+    live = [version for memory, _ in three for version in alive(memory)]
+    for _ in range(2):
+        for here in three:
+            for there in three:
+                if here != there:
+                    pull(*here, *there)
+    assert [pull(*here, *there) for here in three for there in three if here != there] == [0] * 6
+    for version in live:
+        assert all(lives_on(version, alive(memory)) for memory, _ in three), version
+
+
 def alive(memory):
     """Each version that is live, as the one that lived it wrote it: (record, number, text, source and its path)."""
     with memory.connect() as con:

@@ -30,6 +30,13 @@ A return to the original pool reuses its native record. Unrelated additions,
 access counters and queries do not require stopping consumers or replaying work.
 An untouched mirror accepts an explicitly linked source correction through the
 native revision API; local edits remain variants rather than being overwritten.
+The same holds for what a body corrects of a record that it was given: its correction names the origins that the record
+was (`prior_origins`), and a body whose record is still exactly one of them goes on in it, also the body that wrote it
+first. There the title and the source that it was received with are not taken, and a title or source that the other body
+changed on purpose is. Changed here since, or held here by two records, both stay. A record stands for one version, the
+last that it took: one that undid another left the same text and is not the version of before it, so what comes from that
+one stays beside it. What arrives before the correction that it follows from is kept beside too, and is not joined later.
+An origin that is already superseded when it arrives is kept, and its receipt says so (`superseded`): it was no effect.
 
 A record that comes back to the pool where it was lived is recognized by history, not by its UID alone. The current
 version is bound, and one the pool already went through is refused. After a restore, a version that follows from the
