@@ -62,7 +62,7 @@ wait for it. It has no text of a memory.
   `not_run`, also when a condition of its unit held it; `unknown`, if what it did could not be read; or `no_other_bodies`. None of
   them holds the backup or the file.
 - `tribe`: `whole`, if each member was read whole this day; `not_whole`, with how each went (`read`, `in_part`, `not_read`,
-  `unknown`, or `own` for the being itself); `unknown`, if the step itself failed; or `no_automatic_step`, without its block. None
+  `unknown`, or `own` for the being itself); `unknown`, if the step itself failed or was ended; `wrong`, if its block is; or `no_automatic_step`, without one. None
   of them holds the backup or the file.
 - `backup`: always `verified`. The worker says that this run's backup phase ended well, no attempt is left open, and the copy was
   begun after the exchange; or it is of before and the memory is known to be as it was then.
@@ -80,18 +80,21 @@ If that cannot be proved the file is not written, the unit fails and says why in
 member published as `tribe-shared` and is new lands in quarantine in this body, signed by its author. Nothing is used by
 arriving: no model runs, no memory is written and nobody is woken.
 
-What came is kept in a ledger of its own, `tribe.json` beside the watcher's state, as numbered news: what is new, what was
-withdrawn or is no longer offered, what could not be taken, and who could not be read and why. The report of the day tells each
-number once, whichever try or day read it. The last 500 are kept. Where a publication says it is from was written by its author:
-it is kept in one line of 200 characters. A reason that is not a plain code is kept as `other_reason`.
+How each reading went is kept in a ledger, `tribe.json` beside the watcher's state; what came is in the quarantine. It has one row
+for each being and day: how many publications are new, were withdrawn, are no longer offered or could not be taken, how the
+reading went and why. The counts are whole. Of each kind a row names 12 places as detail. A being is its reference in all of it;
+its name is only for reading, and can change. The report of the day tells each row once, whichever try or day read it. After 14
+days with readings, the rows of a being that nobody was told are added up in one, with no detail, and the report says of how many
+days it is. Where a publication says it is from was written by its author: it is kept in one line of 200 characters. A reason that
+is not a plain code is kept as `other_reason`. Something told as no longer offered is not told again if its author withdraws it
+later.
 
-**Each member is asked once in a day.** That it is going to be is kept before; if that cannot be, it is not asked. A reading that
-was cut, or whose answer was lost, is `unknown`: something may have arrived that is not told. It is not asked again until the
-next day. If the body here does not take connections it may be starting: it is waited for, 20 seconds at most, before anything
-is sent. One that was never asked can be by the next try of the day.
+Nothing that goes wrong here holds the backup or changes what is kept of the exchange. The step is a process of its own, which is
+ended after 15 minutes whatever it waits for; the time of the backup is apart. A `tribe` block that is wrong turns off only this
+step, and the report says why. With a ledger that cannot be read, or has a row that is not one, nobody is asked: it could be the
+one that says who was asked already. The report says it every day until it is repaired, and tells the rows that are right.
 
-Nothing that goes wrong here holds the backup or changes what is kept of the exchange. The step has 15 minutes for all the
-members; the time of the backup is apart. If the being names itself, what comes is how many of its own sources are not offered,
+If the being names itself, what comes is how many of its own sources are not offered,
 and why.
 
 Once a body has read another being, an earlier daimon-matrix can fail on its sources: turn this on only when that version is not

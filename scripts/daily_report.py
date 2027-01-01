@@ -66,10 +66,12 @@ WORDS = dict(
             unknown='What others share could not be read.', none='It was not reached.',
             going='The close has not ended: what comes now is told tomorrow.',
             unsure='It is not known whether it was read.'),
-        no_news='Nothing new.', came='{who}: {n} new, kept apart until they are judged: {places}.',
-        withdrawn='{who} withdrew: {places}.', not_offered='{who} no longer offers: {places}.',
+        no_news='Nothing new.', came='{who}: {n} new, kept apart until they are judged',
+        withdrawn='{who} withdrew {n}', not_offered='{who} no longer offers {n}', times='({n} of {of} days)',
+        of_days='{who} ({n} days)', bad_rows='{n} rows of the ledger cannot be read: nobody is asked until it is repaired.',
+        tribe_wrong='What others share is not read: its configuration is wrong ({why}).',
         seen='{place} (last seen on {day})',
-        refused='{who}: {n} could not be taken.', not_read='{who}: not read ({why}).', in_part='{who}: read in part ({why}).',
+        refused='{who}: {n} could not be taken', not_read='{who}: not read ({why}).', in_part='{who}: read in part ({why}).',
         unknown_reading='{who}: what came of the reading is not known ({why}).',
         withheld='Of what we share, {n} sources are not offered ({why}).', not_served='What we share is not offered ({why}).',
         backup='**Backup.**', verified='Verified, of {at} ({size} GB).', copies=dict(
@@ -108,10 +110,12 @@ WORDS = dict(
             no_automatic_step='No se lee lo que comparten otros: no está encendido para este ser.',
             unknown='No se pudo leer lo que comparten otros.', none='No se llegó a ese paso.',
             going='El cierre no terminó: lo que llegue ahora se cuenta mañana.', unsure='No se sabe si se leyó.'),
-        no_news='Nada nuevo.', came='{who}: {n} para decidir, aparte hasta entonces: {places}.',
-        withdrawn='{who} retiró: {places}.', not_offered='{who} ya no ofrece: {places}.',
+        no_news='Nada nuevo.', came='{who}: {n} para decidir, aparte hasta entonces',
+        withdrawn='{who} retiró {n}', not_offered='{who} ya no ofrece {n}', times='({n} de {of} días)',
+        of_days='{who} ({n} días)', bad_rows='{n} filas del registro no se pueden leer: no se pregunta a nadie hasta repararlo.',
+        tribe_wrong='No se lee lo que comparten otros: su configuración está mal ({why}).',
         seen='{place} (visto por última vez el {day})',
-        refused='{who}: {n} no se pudieron tomar.', not_read='{who}: sin leer ({why}).', in_part='{who}: leído en parte ({why}).',
+        refused='{who}: {n} no se pudieron tomar', not_read='{who}: sin leer ({why}).', in_part='{who}: leído en parte ({why}).',
         unknown_reading='{who}: no se sabe qué dejó la lectura ({why}).',
         withheld='De lo que compartimos, {n} fuentes no se ofrecen ({why}).',
         not_served='Lo que compartimos no se ofrece ({why}).',
@@ -305,41 +309,53 @@ def closing_lines(tries, say, late=False):
 
 
 def tribe_lines(cfg, day, tries, say, after):
-    """(what the others shared, the number of the last news that is told by now). Each one is told once, whichever try or day
-    read it."""
-    block = day_close.settings(cfg).get('tribe')
-    if block is None:
+    """(what the others shared, the number of the last row of the ledger that is told by now). Each row is told once, whichever
+    try or day read it."""
+    configured = day_close.settings(cfg)
+    if 'tribe' not in configured:
         return f"{say['tribe']} {say['tribe_states']['no_automatic_step']}", after
     import tribe_reading
     hows = {one['how'] for one in tries.values()}
+    went = next((one['tribe'] for one in reversed(tries.values()) if 'tribe' in one), None)  # also when its ledger could not
     try:
-        book = tribe_reading.ledger(cfg)
-        last, today = book['last'], book['days'].get(day)
-        news = [one for one in book['news'] if one['n'] > after or after > last]
-        if 'going' in hows and news and news[-1].get('reasons') == [tribe_reading.CUT]:
-            last = news.pop()['n'] - 1  # that one is being read now
-        lines = [line for who in dict.fromkeys(one['who'] for one in news)
-                 for line in news_lines(who, [one for one in news if one['who'] == who], say)]
+        block, wrong = day_close.tribe_block(configured)
+        book = tribe_reading.ledger(cfg['watch']['state_dir'])
+        sound = [row for row in book['rows'] if tribe_reading.good(row)]
+        last, rows = book['last'], [row for row in sound if row['n'] > after]
+        if 'going' in hows and rows and tribe_reading.CUT in rows[-1]['troubles'].get('unknown', {}).get('reasons', []):
+            last = rows.pop()['n'] - 1  # that one is being read now
+        lines = [line for of_one in tribe_reading.by_being(rows).values()
+                 for line in member_lines(tribe_reading.added(of_one), say)]
+        if len(sound) < len(book['rows']):
+            lines.append(say['bad_rows'].format(n=len(book['rows']) - len(sound)))
+        wrong = wrong or (went or {}).get('state') == 'wrong' and went['reason']
+        if wrong:
+            return '\n- '.join([f"{say['tribe']} {say['tribe_wrong'].format(why=wrong)}", *lines]), last
+        if 'going' in hows:
+            went = dict(state='going')
+        elif went is None:
+            here = any(row['day'] == day for row in sound)
+            went = tribe_reading.summary(block, dict(rows=sound), day) if here else dict(
+                state='unsure' if hows & {'cut', 'unknown'} else 'none')
+        quiet = f" {say['no_news']}" if went['state'] == 'whole' and not lines else ''
+        return '\n- '.join([f"{say['tribe']} {say['tribe_states'].get(went['state'], went['state'])}{quiet}", *lines]), last
     except Exception as error:  # noqa: BLE001 - said, and the rest of the report stands
         return f"{say['tribe']} {say['tribe_states']['unknown']} ({type(error).__name__})", after
-    state = 'going' if 'going' in hows else tribe_reading.summary(block, today)['state'] if today else (
-        'unsure' if hows & {'cut', 'unknown'} else 'none')
-    quiet = f" {say['no_news']}" if state == 'whole' and not lines else ''
-    return '\n- '.join([f"{say['tribe']} {say['tribe_states'][state]}{quiet}", *lines]), last
 
 
-def news_lines(who, news, say):
-    """What is new of one member: a line for each kind, with how many, and one for each different trouble."""
-    lines = []
-    for kind in ('came', 'withdrawn', 'not_offered'):
-        these = [one for one in news if one['kind'] == kind]
+def member_lines(row, say):
+    """What is told of one being: a line for each kind, with how many, and one for each way in which it was not read."""
+    who, lines = row['name'] if row['readings'] == 1 else say['of_days'].format(who=row['name'], n=row['readings']), []
+    for kind, n in row['counts'].items():
         named = [say['seen'].format(place=one['place'], day=iso_time(one['seen_at']).astimezone(sueno_watch.ART).strftime(
-            say['date'])) if one.get('seen_at') else one['place'] for one in these[:OTHERS]]
-        named += [say['more'].format(n=len(these) - OTHERS)] if len(these) > OTHERS else []
-        lines += [say[kind].format(who=who, n=len(these), places=', '.join(named))] if these else []
-    rest = [say['unknown_reading' if one['kind'] == 'unknown' else one['kind']].format(
-        who=who, n=one.get('count'), why=', '.join(one.get('reasons', []))) for one in news if 'place' not in one]
-    return lines + list(dict.fromkeys(rest))
+            say['date'])) if one.get('seen_at') else one['place'] for one in row['places'].get(kind, [])]
+        named += [say['more'].format(n=n - len(named))] if named and n > len(named) else []
+        lines.append(say[kind].format(who=who, n=n) + (f": {', '.join(named)}." if named else '.'))
+    for state, one in row['troubles'].items():
+        lines.append(say['unknown_reading' if state == 'unknown' else state].format(
+            who=row['name'], n=row['withheld'], why=', '.join(one['reasons'])) + (
+            f" {say['times'].format(n=one['times'], of=row['readings'])}" if row['readings'] > 1 else ''))
+    return lines
 
 
 def skill_lines(cfg, day, say, before):

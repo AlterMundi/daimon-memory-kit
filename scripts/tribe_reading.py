@@ -1,11 +1,17 @@
-"""What the others of the tribe published, read in the close of a being's day (day_close.py).
+#!/usr/bin/env python3
+"""What the others of the tribe published, read in the close of a being's day.
+
+  tribe_reading.py read < {state_dir, tribe, day}   ask each member that was not asked this day, and say how it went
 
 It is only the trigger, and it has no model. What reads another being is daimon-matrix's `source pull --member`: what arrives
 lands in quarantine, signed by its author, and nothing of it is used by arriving.
 
-What came is kept in one ledger of its own, and told from there by its number, whichever try of the close read it. Each member
-is asked once in a day: that it is going to be is kept before, so one that was cut, or whose answer was lost, is said as not
-known and is not asked again until the next day. Documented in docs/day-close.md.
+Its ledger says what this being did, and the quarantine has what came: one row for each being and day, with whole counts, how it
+went, and some of the places as detail. Only detail is ever cut. A being is its reference everywhere; its name is for reading.
+Each one is asked once in a day: that it is going to be is kept before, so a reading that was cut, or whose answer was lost, is
+said as not known and is not asked again until the next day.
+
+day_close.py runs it as a process of its own and ends it at READING_SECONDS, whatever it waits for. In docs/day-close.md.
 """
 import datetime as dt
 import json
@@ -21,14 +27,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
 from sueno_watch import absolute_path, now, write_json  # noqa: E402
 
-READING_SECONDS = 15 * 60  # for all the members
+READING_SECONDS = 15 * 60  # for all the members: day_close.py ends this process then
 MEMBER_SECONDS = 90        # daimon-matrix ends a reading by itself after 30, and its client waits 60
 STARTS_IN = 20  # a body that has just started again takes connections after some 15 seconds
-NEWS = 500   # kept: what is not told by then is still in quarantine
-DAYS = 14
+DAYS = 14    # after which the rows of a being that nobody was told are added up in one, with no detail
+KEPT = 12    # places of each kind that a row names
 PLACE = 200  # characters of where a publication says it is from
 REASONS = 5
 CUT = 'cut'  # of a reading that is going, or that nobody ended
+TROUBLES = ('not_read', 'in_part', 'unknown', 'withheld', 'not_served')
+KINDS = ('came', 'withdrawn', 'not_offered', 'refused')
 BEING = re.compile(r'dm:being:v1:[A-Za-z0-9_-]{43}')
 CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
 
@@ -45,21 +53,94 @@ def check(tribe):
     if not isinstance(members, dict) or not members or not all(
             NAME.fullmatch(name) and isinstance(ref, str) and BEING.fullmatch(ref) for name, ref in members.items()):
         raise ValueError('day.tribe.members must name who is read: {name of small letters: being reference}')
+    if len(set(members.values())) < len(members):
+        raise ValueError('day.tribe.members has one being under two names')
 
 
 # --- the ledger
 
-def ledger_file(cfg):
-    return Path(cfg['watch']['state_dir']) / 'tribe.json'
+def ledger_file(state_dir):
+    return Path(state_dir) / 'tribe.json'
 
 
-def ledger(cfg):
-    """news: what came, what is no longer offered and what could not be read, each with its number, for the report to tell
-    once. days: of each day, how the asking of each member went. gone: by member and source, what its last whole reading said that is no longer offered: it says it each time."""
+def opened(path):
+    """The descriptor of a file. What is not one could be waited for with no end."""
+    found = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    if not stat.S_ISREG(os.fstat(found).st_mode):
+        os.close(found)
+        raise ValueError('not_a_file')
+    return found
+
+
+def read_file(path, default):
     try:
-        return json.loads(ledger_file(cfg).read_text())
-    except FileNotFoundError:  # any other error is not an empty ledger
-        return dict(last=0, news=[], days={}, gone={})
+        with open(opened(path)) as file:
+            return json.load(file)
+    except FileNotFoundError:  # any other error is not an empty one
+        return default
+
+
+def ledger(state_dir):
+    """rows: one for each being and day. `n` is its number, for the report to tell it once: it is a new one each time that the
+    row says something else. gone: by being and source, until when its withdrawals are known, and how many there were."""
+    return read_file(ledger_file(state_dir), dict(last=int(now().timestamp() * 1000), rows=[], gone={}))
+
+
+def good(row):
+    """Whether a row of the ledger is one, so that one that is not takes nothing from the others."""
+    try:
+        places = [one for kind in row['places'] for one in row['places'][kind]]
+        return (all(isinstance(row[key], str) for key in ('ref', 'name', 'day', 'state'))
+                and all(type(n) is int for n in (row['n'], row['readings'], row['withheld'], *row['counts'].values()))
+                and {*row['counts'], *row['places']} <= {*KINDS} and all(isinstance(one['place'], str) for one in places)
+                and all(one.get('seen_at') is None or dt.datetime.fromisoformat(one['seen_at']) for one in places)
+                and all(state in TROUBLES and type(one['times']) is int and all(isinstance(why, str) for why in one['reasons'])
+                        for state, one in row['troubles'].items()))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def row_of(ref, name, day, **more):
+    return dict(ref=ref, name=name, day=day, readings=1, counts={}, places={}, withheld=0, troubles={}, **more)
+
+
+def put(book, row):
+    """Keep the row of a being and day, in the place of the one that it had."""
+    book['last'] += 1
+    book['rows'] = [one for one in book['rows'] if (one['ref'], one['day']) != (row['ref'], row['day'])] + [
+        dict(row, n=book['last'])]
+
+
+def added(rows):
+    """Several rows of a being as one: for the report, and for what gets old untold."""
+    total = dict(rows[-1], readings=sum(row['readings'] for row in rows), counts={}, places={}, troubles={},
+                 withheld=next((row['withheld'] for row in reversed(rows) if row['withheld']), 0))  # the last that is known
+    for kind in KINDS:
+        count = sum(row['counts'].get(kind, 0) for row in rows)
+        if count:
+            total['counts'][kind] = count
+            total['places'][kind] = [one for row in rows for one in row['places'].get(kind, [])][:KEPT]
+    for row in rows:
+        for state, one in row['troubles'].items():
+            before = total['troubles'].get(state, dict(times=0, reasons=[]))
+            total['troubles'][state] = dict(times=before['times'] + one['times'],
+                                            reasons=sorted({*before['reasons'], *one['reasons']})[:REASONS])
+    return total
+
+
+def age(book, told):
+    """Take off the rows of more than DAYS days ago that were told (`told`, the last number), and add up the others."""
+    recent = sorted({row['day'] for row in book['rows']})[-DAYS:]
+    old = [row for row in book['rows'] if row['day'] not in recent and row['n'] > told]
+    book['rows'] = [dict(added(rows), places={}, n=max(row['n'] for row in rows), day=min(row['day'] for row in rows))
+                    for rows in by_being(old).values()] + [row for row in book['rows'] if row['day'] in recent]
+
+
+def by_being(rows):
+    found = {}
+    for row in sorted(rows, key=lambda row: row['n']):
+        found.setdefault(row['ref'], []).append(row)
+    return found
 
 
 # --- one member
@@ -67,25 +148,15 @@ def ledger(cfg):
 def up(command):
     """Whether the body here takes connections. Nothing is sent, so this can be asked again while it starts."""
     path, until = command[command.index('--socket') + 1], time.monotonic() + STARTS_IN
-    while True:
+    while (left := until - time.monotonic()) > 0:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as body:
-                body.settimeout(5)
+                body.settimeout(min(5, left))
                 body.connect(path)
             return True
         except OSError:
-            if time.monotonic() >= until:
-                return False
-        time.sleep(2)
-
-
-def key_of(path):
-    """The open key. One that is not a file could be waited for with no end."""
-    key = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    if not stat.S_ISREG(os.fstat(key).st_mode):
-        os.close(key)
-        raise ValueError('key_not_a_file')
-    return key
+            time.sleep(min(2, max(0, until - time.monotonic())))
+    return False
 
 
 def ask(tribe, member, key):
@@ -113,89 +184,103 @@ def place(row):
     return said if len(said) <= PLACE else said[:PLACE] + '…'
 
 
-def new(book, name, kind, **more):
-    book['last'] += 1
-    book['news'].append(dict(n=book['last'], who=name, kind=kind, **more))
-
-
-def taken(book, name, result):
-    """Put in the ledger what is new in a reading."""
+def taken(row, gone, result):
+    """What a reading brought, in the row of its day. `gone` is what was known of that being's withdrawals."""
+    reasons = [result['reason']]
     if result['state'] == 'own':
+        row['withheld'] = len(result['withheld'])
+        if row['withheld']:
+            row['troubles']['withheld'] = dict(times=1, reasons=codes(one['reason'] for one in result['withheld']))
         if result['reason']:
-            new(book, name, 'not_served', reasons=codes([result['reason']]))
-        if result['withheld']:
-            new(book, name, 'withheld', count=len(result['withheld']), reasons=codes(row['reason'] for row in result['withheld']))
-        return
-    refused, gone = 0, book['gone'].setdefault(name, {})
+            row['troubles']['not_served'] = dict(times=1, reasons=codes(reasons))
+        return dict(row, state='own')
+
+    def count(kind, *named, n=1):
+        row['counts'][kind] = row['counts'].get(kind, 0) + n
+        row['places'].setdefault(kind, []).extend(named[:KEPT - len(row['places'].get(kind, []))])
     for source in result['sources']:
-        for row in source['publications']:
-            if row['outcome'] in ('admitted-to-quarantine', 'already-present'):
-                new(book, name, 'came', place=place(row))
+        reasons.append(source['reason'])
+        for one in source['publications']:
+            if one['outcome'] in ('admitted-to-quarantine', 'already-present'):
+                count('came', dict(place=place(one)))
             else:
-                refused += 1
+                count('refused')
         if source['not_offered'] is None:
-            continue  # not read whole: what it had said before stands
-        known, here = gone.get(source['source_id'], []), []
-        for row in source['not_offered']:
-            here.append(f"{row['publication_id']} {row['noticed_at_ms']}")
-            if here[-1] not in known:
-                seen = row['last_offered_at_ms']
-                new(book, name, 'withdrawn' if row['change'] == 'withdrawn' else 'not_offered', place=place(row),
-                    seen_at=seen and dt.datetime.fromtimestamp(seen / 1000, dt.timezone.utc).isoformat())
-        gone[source['source_id']] = here
-    if refused:
-        new(book, name, 'refused', count=refused)
+            continue  # not read whole: what was known stands
+        # It says each time all that it no longer offers, each with when it was noticed.
+        known = gone.get(source['source_id'], dict(until=0, count=0))
+        old = [one for one in source['not_offered'] if one['noticed_at_ms'] <= known['until']]
+        for one in source['not_offered']:
+            if one['noticed_at_ms'] > known['until']:
+                seen = one['last_offered_at_ms']
+                count('withdrawn' if one['change'] == 'withdrawn' else 'not_offered', dict(
+                    place=place(one), seen_at=seen and dt.datetime.fromtimestamp(seen / 1000, dt.timezone.utc).isoformat()))
+        if len(old) > known['count']:  # noticed since, by a clock that went back: which ones is not known
+            count('not_offered', n=len(old) - known['count'])
+        gone[source['source_id']] = dict(count=len(source['not_offered']), until=max(
+            [known['until'], *(one['noticed_at_ms'] for one in source['not_offered'])]))
     if result['state'] != 'read':
-        new(book, name, result['state'], reasons=codes([result['reason'], *(source['reason'] for source in result['sources'])]))
+        row['troubles'][result['state']] = dict(times=1, reasons=codes(reasons))
+    return dict(row, state=result['state'])
 
 
 # --- the step
 
-def read(cfg, tribe, day):
-    """Ask each member that was not asked this day. What goes wrong with one holds neither the others nor what comes after."""
-    until, file, book = time.monotonic() + READING_SECONDS, ledger_file(cfg), ledger(cfg)
-    book['days'].setdefault(day, {})
-    for name, member in tribe['members'].items():
-        today = book['days'][day]
-        if 'asked_at' in today.get(name, {}):
+def read(state_dir, tribe, day):
+    """Ask each member that was not asked this day. What goes wrong with one does not hold the others."""
+    until, file, book = time.monotonic() + READING_SECONDS, ledger_file(state_dir), ledger(state_dir)
+    if not all(map(good, book['rows'])):  # it could be the one that says who was asked already
+        raise ValueError('a row of the ledger is not one')
+    for name, ref in tribe['members'].items():
+        if any((row['ref'], row['day']) == (ref, day) and row.get('asked_at') for row in book['rows']):
             continue
 
-        def not_asked(why):
-            today[name] = dict(state='not_read')
-            new(book, name, 'not_read', reasons=codes([why]))
+        def trouble(state, reason, **more):
+            row = dict(row_of(ref, name, day, **more), state=state)
+            row['troubles'][state] = dict(times=1, reasons=codes([reason]))
+            return row
         try:
             if time.monotonic() + STARTS_IN + MEMBER_SECONDS > until:
                 raise ValueError('no_time_left')
-            key = key_of(tribe['key_file'])
+            key = opened(tribe['key_file'])
         except (OSError, ValueError) as error:
-            not_asked(str(error) if type(error) is ValueError else 'key_not_read')
+            put(book, trouble('not_read', str(error) if 'time' in str(error) else 'key_not_read'))
             continue
         try:
             if not up(tribe['command']):
-                not_asked('daemon_unavailable')
+                put(book, trouble('not_read', 'daemon_unavailable'))
                 continue
-            today[name] = dict(state='unknown', asked_at=now().isoformat())
-            new(book, name, 'unknown', reasons=[CUT])
+            asked_at = now().isoformat()
+            put(book, trouble('unknown', CUT, asked_at=asked_at))
             write_json(file, book)  # before it is asked: if this cannot be kept, it is not
             try:
-                result, after = ask(tribe, member, key), json.loads(json.dumps(book))  # all of a reading is kept, or nothing
-                after['news'].pop()
-                taken(after, name, result)
-                after['days'][day][name]['state'] = result['state']
-                book = after
+                gone = json.loads(json.dumps(book['gone'].get(ref, {})))  # all of a reading is kept, or nothing
+                row = taken(row_of(ref, name, day, asked_at=asked_at), gone, ask(tribe, ref, key))
+                book['gone'][ref] = gone
             except Exception as error:  # noqa: BLE001 - it may have brought something, and nobody knows what
-                book['news'][-1]['reasons'] = codes([getattr(error, 'code', None) or 'no_answer'])
+                row = trouble('unknown', getattr(error, 'code', None) or 'no_answer', asked_at=asked_at)
+            put(book, row)
         finally:
             os.close(key)
         write_json(file, book)
-    book['news'] = book['news'][-NEWS:]
-    book['days'] = {day: book['days'][day] for day in sorted(book['days'])[-DAYS:]}
-    book['gone'] = {name: book['gone'][name] for name in book['gone'] if name in tribe['members']}
+    try:
+        age(book, read_file(Path(state_dir) / 'daily-report.json', {}).get('tribe', 0))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass  # what was told is not known, so nothing gets old
     write_json(file, book)
-    return summary(tribe, book['days'][day])
+    return summary(tribe, book, day)
 
 
-def summary(tribe, today):
+def summary(tribe, book, day):
     """How the reading of a day went: no text of anybody."""
-    states = {name: today.get(name, {}).get('state', 'not_read') for name in tribe['members']}
+    found = {row['ref']: row['state'] for row in book['rows'] if row['day'] == day}
+    states = {name: found.get(ref, 'not_read') for name, ref in tribe['members'].items()}
     return dict(state='whole' if set(states.values()) <= {'own', 'read'} else 'not_whole', members=states)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] != ['read']:
+        sys.exit(__doc__)
+    os.umask(0o077)
+    asked = json.load(sys.stdin)
+    print(json.dumps(read(asked['state_dir'], asked['tribe'], asked['day'])))

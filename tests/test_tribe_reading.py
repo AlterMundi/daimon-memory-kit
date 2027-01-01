@@ -16,7 +16,7 @@ class Tribe:
     """One whose `daimon` answers with what the test left for that member, and keeps how it was called."""
 
     def __init__(self, path):
-        self.path, self.cfg = path, dict(watch=dict(state_dir=str(path / 'watch')))
+        self.path, self.state = path, path / 'watch'
         script = path / 'daimon.py'
         script.write_text('''import json, os, sys
 from pathlib import Path
@@ -44,10 +44,14 @@ print((here / given['--member'][-1]).read_text())
             dict(member=member, state='read', reason=None, sources=sources), **more)))))
 
     def read(self, day='2026-01-01'):
-        """How the day went, and the news of this reading."""
-        before = tribe_reading.ledger(self.cfg)['last']
-        said = tribe_reading.read(self.cfg, self.block, day)
-        return said, [one for one in tribe_reading.ledger(self.cfg)['news'] if one['n'] > before]
+        """How the day went, and the rows that this reading wrote."""
+        before = tribe_reading.ledger(self.state)['last']
+        said = tribe_reading.read(self.state, self.block, day)
+        return said, [row for row in tribe_reading.ledger(self.state)['rows'] if row['n'] > before]
+
+    def told(self):
+        """As the report does when it has told all."""
+        (self.state / 'daily-report.json').write_text(json.dumps(dict(tribe=tribe_reading.ledger(self.state)['last'])))
 
     def calls(self):
         path = self.path / 'calls'
@@ -66,8 +70,12 @@ def source(*came, name='s', gone=(), reason=None):
         dict(publication_id=uri, source_uri=uri, change=change, last_offered_at_ms=None, noticed_at_ms=at) for uri, change, at in gone])
 
 
-def kinds(news):
-    return [(one['who'], one['kind'], one.get('place') or one.get('count') or one['reasons']) for one in news]
+def kinds(rows):
+    return [(row['name'], row['counts'], {state: one['reasons'] for state, one in row['troubles'].items()}) for row in rows]
+
+
+def places(row, kind):
+    return [one['place'] for one in row['places'][kind]]
 
 
 def test_each_member_is_asked_once_a_day_with_the_key_apart_and_an_operation_of_its_own(tribe):
@@ -77,7 +85,7 @@ def test_each_member_is_asked_once_a_day_with_the_key_apart_and_an_operation_of_
     tribe_reading.check(tribe.block)
     said, news = tribe.read()
     assert said == dict(state='not_whole', members=dict(olive='read', emma='not_read'))
-    assert kinds(news) == [('olive', 'came', 'a'), ('olive', 'refused', 1), ('emma', 'not_read', ['no_route'])]
+    assert kinds(news) == [('olive', dict(came=1, refused=1), {}), ('emma', {}, dict(not_read=['no_route']))]
     assert tribe.read() == (said, [])
     calls = tribe.calls()
     assert [call['--member'] for call in calls] == [OLIVE, EMMA] and {call['key'] for call in calls} == {'the key'}
@@ -90,35 +98,42 @@ def test_what_is_no_longer_offered_is_news_once_whenever_it_was_noticed(tribe):
     gone = [('a', 'withdrawn', 5), ('b', 'not_offered', 5)]
     tribe.says(source(gone=gone))
     (tribe.path / 'O').rename(tribe.path / 'later')
-    assert kinds(tribe.read('2026-01-01')[1]) == [('olive', 'unknown', ['no_answer'])]  # it may have been noticed there
+    assert kinds(tribe.read('2026-01-01')[1]) == [('olive', {}, dict(unknown=['no_answer']))]  # it may have been noticed there
     tribe.says(source(gone=None, reason='more_another_day'), state='in_part')
-    assert kinds(tribe.read('2026-01-02')[1]) == [('olive', 'in_part', ['more_another_day'])]
+    assert kinds(tribe.read('2026-01-02')[1]) == [('olive', {}, dict(in_part=['more_another_day']))]
     (tribe.path / 'later').rename(tribe.path / 'O')
-    assert kinds(tribe.read('2026-01-03')[1]) == [('olive', 'withdrawn', 'a'), ('olive', 'not_offered', 'b')]
-    assert tribe.read('2026-01-04')[1] == []
+    [row] = tribe.read('2026-01-03')[1]
+    assert places(row, 'withdrawn') == ['a'] and places(row, 'not_offered') == ['b'] and row['troubles'] == {}
+    assert kinds(tribe.read('2026-01-04')[1]) == [('olive', {}, {})]
     tribe.says(source(gone=[('a', 'withdrawn', 9)]))  # offered again meanwhile, and withdrawn again
-    assert kinds(tribe.read('2026-01-05')[1]) == [('olive', 'withdrawn', 'a')]
+    assert kinds(tribe.read('2026-01-05')[1]) == [('olive', dict(withdrawn=1), {})]
+    tribe.says(source(gone=[('a', 'withdrawn', 9), ('c', 'withdrawn', 8)]))  # by a clock that went back
+    assert kinds(tribe.read('2026-01-06')[1]) == [('olive', dict(not_offered=1), {})]
+    assert kinds(tribe.read('2026-01-07')[1]) == [('olive', {}, {})]
+    assert tribe_reading.ledger(tribe.state)['gone'] == {OLIVE: dict(s=dict(count=2, until=9))}
 
 
 def test_what_a_source_gave_before_it_was_cut_is_news(tribe):
     tribe.says(source(('a', NEW), gone=None, reason='more_another_day'), state='in_part')
-    assert kinds(tribe.read()[1]) == [('olive', 'came', 'a'), ('olive', 'in_part', ['more_another_day'])]
+    assert kinds(tribe.read()[1]) == [('olive', dict(came=1), dict(in_part=['more_another_day']))]
 
 
 def test_nothing_that_another_wrote_is_kept_as_it_came(tribe):
     wrong = 'x\n\n## \x1b' + 'y' * 999
     tribe.says(source((wrong, NEW), reason=wrong), state='in_part', reason=wrong)
-    came, how = tribe.read()[1]
-    assert came['place'].startswith('x ## y') and len(came['place']) <= tribe_reading.PLACE + 1 and came['place'].isprintable()
-    assert how['reasons'] == ['other_reason']
+    [row] = tribe.read()[1]
+    [place] = places(row, 'came')
+    assert place.startswith('x ## y') and len(place) <= tribe_reading.PLACE + 1 and place.isprintable()
+    assert row['troubles']['in_part']['reasons'] == ['other_reason']
     tribe.says(source(*[], reason=None), *[source(name=str(n), reason=f'reason_{n}') for n in range(50)], state='in_part')
-    assert len(tribe.read('2026-01-02')[1][0]['reasons']) == tribe_reading.REASONS
+    assert len(tribe.read('2026-01-02')[1][0]['troubles']['in_part']['reasons']) == tribe_reading.REASONS
 
 
 def test_of_oneself_it_says_what_is_not_offered_and_why(tribe):
     tribe.says(state='own', withheld=[dict(source_id='s', reason='holds_a_fork')] * 2)
     said, [one] = tribe.read()
-    assert said['state'] == 'whole' and (one['kind'], one['count'], one['reasons']) == ('withheld', 2, ['holds_a_fork'])
+    assert said['state'] == 'whole' and (one['withheld'], one['troubles']) == (
+        2, dict(withheld=dict(times=1, reasons=['holds_a_fork'])))
 
 
 def test_an_answer_that_was_lost_is_not_asked_for_again_that_day(tribe):
@@ -135,7 +150,7 @@ def test_a_reading_that_was_killed_is_not_asked_for_again_that_day(tribe, monkey
         power.setattr(tribe_reading, 'ask', killed)
         with pytest.raises(KeyboardInterrupt):
             tribe.read()
-    assert kinds(tribe_reading.ledger(tribe.cfg)['news']) == [('olive', 'unknown', ['cut'])]
+    assert kinds(tribe_reading.ledger(tribe.state)['rows']) == [('olive', {}, dict(unknown=['cut']))]
     tribe.says(source(('a', NEW)))
     assert tribe.read()[0]['members'] == dict(olive='unknown') and tribe.calls() == []
 
@@ -145,7 +160,7 @@ def test_what_cannot_be_kept_before_is_not_asked(tribe, monkeypatch):
         raise OSError(28, 'No space left on device')
     monkeypatch.setattr(tribe_reading, 'write_json', full)
     with pytest.raises(OSError):
-        tribe_reading.read(tribe.cfg, tribe.block, '2026-01-01')
+        tribe_reading.read(tribe.state, tribe.block, '2026-01-01')
     assert tribe.calls() == []
 
 
@@ -165,53 +180,86 @@ def test_a_body_that_is_starting_is_waited_for_before_anything_is_sent(tribe, mo
     monkeypatch.setattr(tribe_reading.time, 'sleep', sleep)
     said, news = tribe.read()
     assert said['members'] == dict(olive='read' if comes_up else 'not_read') and len(tribe.calls()) == comes_up
-    assert slept.count(2) <= tribe_reading.STARTS_IN / 2 and (comes_up or news[0]['reasons'] == ['daemon_unavailable'])
+    assert sum(one for one in slept if one > .1) <= tribe_reading.STARTS_IN
+    assert comes_up or kinds(news) == [('olive', {}, dict(not_read=['daemon_unavailable']))]
     if not comes_up:  # nothing was sent, so the next try of the day asks
         tribe.listens()
         assert tribe.read()[0]['members'] == dict(olive='read')
+        assert kinds(tribe_reading.ledger(tribe.state)['rows']) == [('olive', {}, {})]
 
 
 def test_with_no_time_left_nobody_else_is_asked(tribe, monkeypatch):
     monkeypatch.setattr(tribe_reading, 'READING_SECONDS', 0)
-    assert kinds(tribe.read()[1]) == [('olive', 'not_read', ['no_time_left'])] and tribe.calls() == []
+    assert kinds(tribe.read()[1]) == [('olive', {}, dict(not_read=['no_time_left']))] and tribe.calls() == []
 
 
 def test_a_key_that_is_not_a_file_is_not_waited_for(tribe):
     (tribe.path / 'key').unlink()
     os.mkfifo(tribe.path / 'key')
-    assert kinds(tribe.read()[1]) == [('olive', 'not_read', ['key_not_a_file'])] and tribe.calls() == []
+    assert kinds(tribe.read()[1]) == [('olive', {}, dict(not_read=['key_not_read']))] and tribe.calls() == []
 
 
 def test_a_refusal_is_told_by_its_code_and_holds_nobody(tribe):
     tribe.block['members']['emma'] = EMMA
     (tribe.path / 'O').write_text(json.dumps(dict(response=dict(error=dict(code='source_reading_unavailable')))))
     tribe.says(member=EMMA)
-    said, [one] = tribe.read()
-    assert one['reasons'] == ['source_reading_unavailable'] and said['members']['emma'] == 'read'
+    said, [one, _] = tribe.read()
+    assert one['troubles']['unknown']['reasons'] == ['source_reading_unavailable'] and said['members']['emma'] == 'read'
 
 
-def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(tribe):
+@pytest.mark.parametrize('broken', ['{broken', '{"last": 1, "rows": [null], "gone": {}}', None])
+def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(tribe, broken):
     tribe.says(source(('a', NEW)))
     tribe.read()
-    file = tribe_reading.ledger_file(tribe.cfg)
-    file.write_text('{broken')
+    file = tribe_reading.ledger_file(tribe.state)
+    file.unlink()
+    os.mkfifo(file) if broken is None else file.write_text(broken)
     with pytest.raises(ValueError):
-        tribe_reading.read(tribe.cfg, tribe.block, '2026-01-02')
-    assert file.read_text() == '{broken' and len(tribe.calls()) == 1
+        tribe_reading.read(tribe.state, tribe.block, '2026-01-02')
+    assert (broken is None or file.read_text() == broken) and len(tribe.calls()) == 1
 
 
-def test_the_ledger_has_an_end(tribe, monkeypatch):
-    monkeypatch.setattr(tribe_reading, 'NEWS', 3)
+def test_more_than_the_detail_fits_is_counted_whole(tribe):
+    many = [(f'{n}', NEW) for n in range(700)]
+    tribe.says(source(*many), source(*many, name='other', gone=[(f'{n}', 'withdrawn', 5) for n in range(90)]))
+    [row] = tribe.read()[1]
+    assert row['counts'] == dict(came=1400, withdrawn=90)
+    assert len(places(row, 'came')) == len(places(row, 'withdrawn')) == tribe_reading.KEPT
+
+
+def test_what_nobody_was_told_is_added_up_when_it_gets_old_and_what_was_told_goes(tribe, monkeypatch):
     monkeypatch.setattr(tribe_reading, 'DAYS', 2)
-    for n in range(1, 5):
-        tribe.says(source(*[(f'{n}{letter}', NEW) for letter in 'ab']))
+    tribe.says(source(('told', NEW)))
+    tribe.read('2026-01-01')
+    tribe.told()
+    for n in range(2, 8):
+        tribe.says(source(('a', NEW), ('b', NEW)), state='in_part' if n == 3 else 'read', reason='no_route' if n == 3 else None)
         tribe.read(f'2026-01-0{n}')
-    book = tribe_reading.ledger(tribe.cfg)
-    assert [one['place'] for one in book['news']] == ['3b', '4a', '4b'] and len(book['days']) == 2 and book['last'] > 8
+    old, *recent = tribe_reading.ledger(tribe.state)['rows']
+    assert (old['readings'], old['counts'], old['places']) == (4, dict(came=8), {})
+    assert [row['day'][-1] for row in recent] == ['6', '7']
+    assert old['troubles'] == dict(in_part=dict(times=1, reasons=['no_route'])) and old['n'] < recent[0]['n']
+    assert tribe_reading.added([old, *recent])['counts'] == dict(came=12)
+    (tribe.state / 'daily-report.json').write_text('{broken')  # what was told is not known: all stays
+    tribe.read('2026-01-08')
+    assert len(tribe_reading.ledger(tribe.state)['rows']) == 4
+
+
+def test_a_being_is_its_reference_and_not_its_name(tribe):
+    tribe.says(source(('a', NEW), gone=[('b', 'withdrawn', 5)]))
+    tribe.read()
+    tribe.block['members'] = dict(oliva=OLIVE)
+    assert tribe.read() == (dict(state='whole', members=dict(oliva='read')), []) and len(tribe.calls()) == 1
+    tribe.says(source(gone=[('b', 'withdrawn', 5)]))
+    assert kinds(tribe.read('2026-01-02')[1]) == [('oliva', {}, {})]
+    tribe.says(member=EMMA)
+    tribe.block['members'] = dict(oliva=EMMA)  # another one under a name that was asked already
+    assert tribe.read('2026-01-02')[0]['members'] == dict(oliva='read') and tribe.calls()[-1]['--member'] == EMMA
 
 
 @pytest.mark.parametrize('change', [dict(command=['daimon']), dict(command=['daimon', '--client-config', '/c']), dict(key_file='k'),
-                                    dict(members={}), dict(members=dict(a='b')), dict(members={'A b': OLIVE}), dict(more=1)])
+                                    dict(members={}), dict(members=dict(a='b')),
+                                    dict(members=dict(a=OLIVE, b=OLIVE)), dict(members={'A b': OLIVE}), dict(more=1)])
 def test_a_block_that_is_not_whole_is_refused(tribe, change):
     with pytest.raises(ValueError):
         tribe_reading.check(dict(tribe.block, **change))
