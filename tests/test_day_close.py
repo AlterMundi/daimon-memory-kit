@@ -188,7 +188,8 @@ def test_a_reading_that_goes_wrong_holds_no_backup_and_loses_no_exchange(being, 
     if wrong == 'an answer that does not come':
         assert said['tribe']['reason'] == 'it did not answer in time'
         [row] = tribe_reading.ledger(being.path / 'watch')['rows']  # kept before it was asked, so it is not asked again
-        assert row['troubles'] == dict(unknown=dict(times=1, reasons=['cut'])) and row['asked_at']
+        assert row['troubles'] == dict(unknown=dict(times=1, reasons=['cut'])) and row['asked'] is True
+        os.close(os.open(being.path / 'O', os.O_RDWR | os.O_NONBLOCK))  # its client ends
 
 
 @pytest.mark.parametrize('answers', [True, False])

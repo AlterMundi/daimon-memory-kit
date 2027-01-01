@@ -80,22 +80,27 @@ If that cannot be proved the file is not written, the unit fails and says why in
 member published as `tribe-shared` and is new lands in quarantine in this body, signed by its author. Nothing is used by
 arriving: no model runs, no memory is written and nobody is woken.
 
-How each reading went is kept in a ledger, `tribe.json` beside the watcher's state; what came is in the quarantine. It has one row
-for each being and day: how many publications are new, were withdrawn, are no longer offered or could not be taken, how the
-reading went and why. The counts are whole. Of each kind a row names 12 places as detail. A being is its reference in all of it;
-its name is only for reading, and can change. The report of the day tells each row once, whichever try or day read it. After 14
-days with readings, the rows of a being that nobody was told are added up in one, with no detail, and the report says of how many
-days it is. Where a publication says it is from was written by its author: it is kept in one line of 200 characters. A reason that
-is not a plain code is kept as `other_reason`. Something told as no longer offered is not told again if its author withdraws it
-later.
+How each reading went is kept in a ledger, `tribe.json` beside the watcher's state; what came is in the quarantine of Matrix, and
+which ones they were is asked there. It has one row for each being and day: how many publications are new, were withdrawn, are
+no longer offered or could not be taken, how the reading went and why. A being is its reference in all of it; its name is only
+for reading, and can change. A reason that is not a plain code is kept as `other_reason`. Something told as no longer offered is
+not told again if its author withdraws it later.
+
+The report of the day keeps which rows it told, by their `id`, and tells each one once, whichever try or day read it. After 14
+days with readings, the rows of a being that nobody was told are added up in one, and the report says of how many days it is.
+
+**Each member is asked once in a day.** That it is going to be is kept before; if that cannot be, it is not asked. A reading that
+was cut, or whose answer was lost, is `unknown`: something may have arrived that is not told. It is not asked again until the
+next day. If the body here does not take connections it may be starting: it is waited for, 20 seconds at most, before anything is
+sent. Only one whose row says that nothing was sent (`asked`) can be asked by the next try of the day.
 
 Nothing that goes wrong here holds the backup or changes what is kept of the exchange. The step is a process of its own, which is
 ended after 15 minutes whatever it waits for; the time of the backup is apart. A `tribe` block that is wrong turns off only this
 step, and the report says why. With a ledger that cannot be read, or has a row that is not one, nobody is asked: it could be the
-one that says who was asked already. The report says it every day until it is repaired, and tells the rows that are right.
+one that says who was asked already. The report says it every day until it is repaired, and tells the rows that are right; the
+one that was repaired is told then.
 
-If the being names itself, what comes is how many of its own sources are not offered,
-and why.
+If the being names itself, what comes is how many of its own sources are not offered, and why.
 
 Once a body has read another being, an earlier daimon-matrix can fail on its sources: turn this on only when that version is not
 what the body would go back to.

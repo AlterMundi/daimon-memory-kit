@@ -232,9 +232,9 @@ def test_what_the_tribe_shared_is_told_once_with_who_and_what(being):
     being.closes()
     [text] = being.check()
     assert """**The tribe.** Not all that others share could be read.
-- olive: 1 new, kept apart until they are judged: https://o.example/new.
-- olive withdrew 1: https://o.example/old (last seen on 2026-01-02).
-- olive no longer offers 1: https://o.example/lost.
+- olive: 1 new, in the quarantine of Matrix until they are judged.
+- olive withdrew 1.
+- olive no longer offers 1.
 - olive: 1 could not be taken.
 - emma: not read (no_route).
 
@@ -246,18 +246,18 @@ def test_what_the_tribe_shared_is_told_once_with_who_and_what(being):
     assert '**The tribe.** What others share was read. Nothing new.' in being.check()[0]
 
 
-def test_more_than_the_detail_fits_is_told_whole_before_the_first_report_and_across_the_cut(being):
+def test_all_that_came_is_told_before_the_first_report_and_across_the_cut(being):
     tribe = Tribe(being)
     being.at(20).tries(latest=dict(began_at=being.now.isoformat()))
     tribe.reads([(f'https://o.example/{n}', NEW) for n in range(700)])
     with sueno_watch.turn(being.cfg, sueno_watch.CLOSE):
         [text] = being.at(21).check()
-    assert 'olive: 700 new' in text and text.count('https://o.example/') == 12 and 'and 688 more' in text
+    assert 'olive: 700 new' in text
     being.at(25)
     tribe.reads([(f'https://o.example/more{n}', NEW) for n in range(20)])
     being.closes(day_close.day_of(being.now))
     [text] = being.check()
-    assert 'olive: 20 new' in text and 'and 8 more' in text
+    assert 'olive: 20 new' in text
 
 
 def test_days_that_were_not_told_are_one_line_that_says_how_many_they_are(being):
@@ -280,18 +280,54 @@ def test_a_block_that_is_wrong_is_said_and_takes_nothing_from_the_report(being):
     assert 'its configuration is wrong (day.tribe.members has one being under two names).' in text and 'Verified' in text
 
 
-@pytest.mark.parametrize('bad', [None, {}, dict(n=1)])
-def test_a_row_that_is_not_one_is_said_and_takes_nothing_from_the_others(being, bad):
+def breaks_the_first(book):
+    return dict(book, rows=[dict(book['rows'][0], counts=None), *book['rows'][1:]])
+
+
+@pytest.mark.parametrize('breaks', [breaks_the_first, lambda book: dict(book, rows=[None, *book['rows'][1:]])])
+@pytest.mark.parametrize('told', [False, True])
+def test_a_row_that_is_not_one_is_said_and_told_when_it_is_repaired(being, breaks, told):
     import tribe_reading
-    tribe = Tribe(being)
+    tribe, file = Tribe(being), tribe_reading.ledger_file(being.watch)
     being.at(1)
-    tribe.reads([('https://o.example/new', NEW)])
-    file = tribe_reading.ledger_file(being.watch)
-    book = json.loads(file.read_text())
-    file.write_text(json.dumps(dict(book, rows=[bad, *book['rows']])))
-    being.closes()
+    tribe.reads([('https://o.example/new', NEW)], emma=('not_read', 'no_route'))
+    if told:
+        being.closes()
+        assert 'olive: 1 new' in being.check()[0]
+        being.at(25)
+    whole = file.read_text()
+    file.write_text(json.dumps(breaks(json.loads(whole))))
+    being.closes(day_close.day_of(being.now))
     [text] = being.check()
-    assert 'https://o.example/new' in text and '1 rows of the ledger cannot be read' in text and 'Verified' in text
+    assert '1 rows of the ledger cannot be read' in text and 'Verified' in text and 'olive: 1 new' not in text
+    assert ('emma: not read (no_route).' in text) != told
+    file.write_text(whole)
+    being.at(49)
+    tribe.reads()
+    being.closes(day_close.day_of(being.now))
+    [text] = being.check()
+    assert ('1 new' in text) != told and 'no_route' not in text
+
+
+def test_a_report_sent_before_there_was_a_ledger_loses_nothing_of_it(being):
+    import tribe_reading
+    tribe, texts = Tribe(being), []
+    being.at(20.99).tries(latest=dict(began_at=being.now.isoformat()))
+
+    def up(command):  # the report is due while the first one that is asked is waited for
+        if not texts:
+            texts.extend(being.at(21).check())
+        return True
+    being.env.setattr(tribe_reading, 'up', up)
+    with sueno_watch.turn(being.cfg, sueno_watch.CLOSE):
+        tribe.reads([('https://o.example/new', NEW)], emma=('not_read', 'no_route'))
+    [text] = texts
+    assert 'what comes now is told tomorrow' in text and 'olive' not in text
+    being.at(25)
+    tribe.reads()
+    being.closes(day_close.day_of(being.now))
+    [text] = being.check()
+    assert 'olive (2 days): 1 new' in text and 'emma: not read (no_route). (1 of 2 days)' in text
 
 
 def test_what_came_before_the_cut_is_not_told_again_when_the_close_ends_late(being):
@@ -300,13 +336,13 @@ def test_what_came_before_the_cut_is_not_told_again_when_the_close_ends_late(bei
     with sueno_watch.turn(being.cfg, sueno_watch.CLOSE):
         tribe.reads([('https://o.example/new', NEW)])
         [text] = being.at(21).check()
-        assert text.count('https://o.example/new') == 1 and 'The close has not ended' in text
+        assert text.count('olive: 1 new') == 1 and 'The close has not ended' in text
     being.at(22).tries(latest=dict(result='not_closed', reason='the backup did not run'))
     being.at(25)
     tribe.reads()
     being.closes(day_close.day_of(being.now))
     [text] = being.check()
-    assert 'https://o.example/new' not in text and 'Nothing new.' in text
+    assert 'olive: 1 new' not in text and 'Nothing new.' in text
 
 
 def test_a_reading_in_progress_is_told_when_it_ends_and_one_that_was_cut_as_not_known(being):
@@ -343,7 +379,7 @@ def test_a_ledger_that_cannot_be_read_is_said_and_loses_nothing(being):
     being.at(25)
     tribe.reads()
     being.closes(day_close.day_of(being.now))
-    assert 'https://o.example/new' in being.check()[0]
+    assert '1 new' in being.check()[0]
 
 
 def test_a_day_in_which_nothing_could_start_says_so_at_the_cut(being):
