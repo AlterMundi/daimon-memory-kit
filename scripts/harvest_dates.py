@@ -181,10 +181,9 @@ def look(record, found, hours):
 
 
 def lived_in(ts, precision, hours):
-    """Where a record that says no place was: (its stay or None, whether it can have been in one that it is not given).
-    Of a day or of a month with no more, the date is the one that it has where the person usually lives, as it is read now: it is
-    given a stay only if all of it was there, and if it goes on being that date in the hours of there. It is the rule of when
-    it was accepted (`local_time.lived_days`), without the time that was asked about, which no record keeps."""
+    """Where a record that says no place was: (its stay or None, whether it can have been in one that it is not given). A moment
+    was where its person was then. Of a day or of a month with no more, the time that was asked about could say it when its answer
+    was accepted, and no record keeps it: it is given no place, and who knows where it was is told of it."""
     at = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
     if precision in (None, 'minute', 'hour'):
         return local_time.stay_at(at, hours), False
@@ -193,11 +192,8 @@ def lived_in(ts, precision, hours):
     first = last = at.astimezone(local_time.zone(local_time.usual(hours))).date()
     if precision == 'month':
         first, last = local_time.month(first)
-    could = local_time.lived_days(first, last, hours)
-    stay = could[0][0] if local_time.agreed([one and local_time.location(one) for one, *_ in could]) else None
-    if stay and first <= at.astimezone(local_time.zone(stay['timezone'])).date() <= last:
-        return stay, False
-    return None, any(one for one, *_ in could)
+    start, end = (dt.datetime.combine(day, dt.time()) for day in (first, last + dt.timedelta(days=1)))
+    return None, any(stay for stay, *_ in local_time.lived(start, end, hours))
 
 
 def run(cfg, profile, *, apply=False, runner=subprocess.run):
@@ -232,7 +228,7 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
             said = time.get('location') if ts == time.get('ts') else None
             if stay or not had:  # a record with its time was written with the place that was said, and somebody may have taken it out
                 where = said or (stay and local_time.location(stay))
-            elif perhaps:
+            if perhaps and not where:
                 looks['place'].append(dict(record_uid=record['record_uid'], title=record['title'], precision=precision))
         give = ['--location-json=' + json.dumps(where, ensure_ascii=False)] if where else []
         if 'ts' not in time:

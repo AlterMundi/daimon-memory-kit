@@ -2153,7 +2153,7 @@ def told(answer, said, hours, later, place):
     if hour:
         could = local_time.lived_minute(dt.datetime.combine(first, hour), hours, low, high)
     else:
-        could = local_time.lived_days(first, last, hours, (low, high))
+        could = local_time.lived_days(first, last, hours, low, high)
     if place:
         could = [one for one in could if one[0] and inside(place, one[0])]
         # Somewhere else on earth, its day is that one from fourteen hours before the one of UTC until twelve after.
