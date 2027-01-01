@@ -1220,6 +1220,8 @@ def parse_answer(raw):
         item = {k: CONTROL.sub('', v) if isinstance(v, str) else v for k, v in item.items()}
         kind, destination, text = item.get('kind'), item.get('destination'), item.get('text')
         kind = LEGACY_KINDS.get(kind, kind) if isinstance(kind, str) else None
+        if kind == destination and kind in DESTINATIONS and kind != 'dmk':
+            kind = 'project'  # it named twice where the item goes, which is not memory: the other items stand
         if kind not in KINDS or destination not in DESTINATIONS:
             raise ValueError('harvest item has an unsupported kind or destination')
         if kind == 'project' and destination == 'dmk':

@@ -61,6 +61,15 @@ def test_operational_and_project_knowledge_never_routes_to_dmk(kind):
     assert (parsed['kind'], parsed['destination']) == ('project', 'project')
 
 
+@pytest.mark.parametrize('place', ['skill_change', 'new_skill', 'context', 'experiment'])
+def test_a_kind_that_repeats_its_destination_does_not_lose_the_answer(place):
+    first, second = harvest.parse_answer(answer(item(**DURABLE), item(kind=place, destination=place, target='a skill')))
+    assert (first['kind'], first['destination']) == ('lesson', 'dmk')
+    assert (second['kind'], second['destination']) == ('project', place)
+    with pytest.raises(ValueError, match='kind or destination'):
+        harvest.parse_answer(answer(item(kind=place, destination='dmk')))
+
+
 def test_the_project_destination_lists_items_under_their_topic_and_writes_nothing_to_dmk(core_profile, pool):
     db, run = pool
     accepted(core_profile, answer(item(kind='project', text='The relay keeps its queue in the core store.',

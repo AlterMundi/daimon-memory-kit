@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## [3.33.1] — 2027-01-01
+
+- An item of a harvest whose kind repeats its destination (`skill_change` in both) is taken as what it is, and no longer makes the
+  whole answer invalid. An answer that was held only for that is taken by the next sleep, which reads the expired ones again.
+- The report of the day says in the person's language how many parts of old conversations are left to read; before, two lines of the
+  night's detail went as they were.
+
 ## [3.33.0] — 2026-12-31
 
 - The one report of the day ([docs](docs/daily-report.md)): how the day closed, its sleeps, skills, exchange, tribe and backup, in one

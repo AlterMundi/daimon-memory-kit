@@ -307,7 +307,7 @@ def test_the_record_and_the_texts_do_not_grow(being):
 def test_what_a_sleep_did_is_told_in_short(being):
     being.at(1).sleeps(
         'request 12345678: collected, 3 item(s)', 'written: 5 item(s)', 'planned: 1, 2', 'notices: 3 open',
-        'skills: nothing to decide',
+        'skills: nothing to decide', 'recovery: asked Alpha, part 1 of 2, 12345678', 'recovery: 21 part(s) not read yet',
         learned('Alpha, the Topic', 'one', 'a "quoted": title', 'three', 'four'),
         'learned in Beta, between a and b, by a body:\n  - "a proposal": a skill proposal, for review [r#1]',
         'not asked: Gamma, 3 turn(s) never asked about, waiting since 2026-01-01: no time',
@@ -316,10 +316,11 @@ def test_what_a_sleep_did_is_told_in_short(being):
     being.closes()
     [text] = being.check()
     assert '- Alpha, the Topic: "one", "a "quoted": title", "three", and 1 more\n' in text
-    for said in ('New in the memory: 4.', 'proposals): 1.', 'not asked yet: 1.', 'Not written yet: 1.', '- not asked: Delta',
+    for said in ('New in the memory: 4.', 'proposals): 1.', 'not asked yet: 1.', 'Not written yet: 1.', 'to be read: 21.',
+                 '- not asked: Delta',
                  '- something that went wrong'):
         assert said in text, text
-    assert not any(quiet in text for quiet in ('12345678', 'planned', 'notices', 'nothing to decide', 'x' * 300))
+    assert not any(quiet in text for quiet in ('12345678', 'recovery', 'planned', 'notices', 'nothing to decide', 'x' * 300))
 
 
 @pytest.mark.parametrize('state, says', [('interrupted', 'because you came back'), ('stopped', 'One was stopped')])
