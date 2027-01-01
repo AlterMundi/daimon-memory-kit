@@ -354,7 +354,8 @@ def test_the_command_gives_no_place_to_a_day_and_lists_it_each_time(night):  # n
     for stay in (LIMA, LONDON, MONTEVIDEO):
         s.profile['stays'] = [stay]
         configured(s, CORDOBA)
-        for date, precision in ((stay['from'], 'day'), (stay['to'], 'day'), ('2026-07-10', 'month'), ('2026-07-25', 'month')):
+        inside = '2026-07-26' if stay is LIMA else '2026-07-06'
+        for date, precision in ((stay['from'], 'day'), (inside, 'day'), (stay['to'], 'day'), ('2026-07-10', 'month')):
             becomes(f'{date}T12:00-03:00', precision)
             for _ in range(2):
                 told = dates(s, apply=True)
@@ -367,6 +368,36 @@ def test_the_command_gives_no_place_to_a_day_and_lists_it_each_time(night):  # n
     becomes('2026-07-10T12:00-03:00', 'day')  # and a place that it has stays, and is not listed
     told = dates(s, apply=True)
     assert 'written' not in told and not told['look']['place'] and records(s)[text]['location_json'] == there['location_json']
+
+
+@pytest.mark.parametrize('since, through, accepted, by, place', [
+    ('2026-07-19T12:00', '2026-07-23T12:00', None, 'event-time:by the one day that its text names', None),
+    ('2026-07-21T10:00', '2026-07-21T20:00', None, 'event-time:by the one day asked about', None),
+    ('2026-07-21T10:00', '2026-07-21T20:00', '2026-07-21', 'event-time:by its conversation', 'Lima')])  # its answer said it then
+def test_a_day_that_the_command_finds_brings_no_place_with_it(night, since, through, accepted, by, place):  # noqa: F811
+    s = night
+    evening(s, says='Ada waited on 2026-07-21')
+    s.export()
+    s.by_hand()
+    configured(s, CORDOBA)
+    before(s)
+    s.profile['stays'] = [LIMA]
+    configured(s, CORDOBA)
+    for path, answer in harvest.saved_answers(s.profile):  # of an ordinary question, as it was kept before
+        answer.pop('recovered')
+        answer.update(since=since + ':00+00:00', through_at=through + ':00+00:00')
+        for item in answer['items']:
+            item.pop('came_from')
+            if accepted:
+                item['when'] = harvest.happened(dict(answer, **LIFE), item, accepted)
+        path.write_text(json.dumps(answer))
+    told = [dates(s, apply=True) for _ in range(2)]
+    [record] = records(s).values()
+    assert [one.get('written') for one in told] == [1, None] and record['meta']['date_precision'] == 'day'
+    assert by in record['meta']['evidence'] and harvest.local_day(dict(LIFE), dt.datetime.fromtimestamp(
+        record['event_ts'], dt.timezone.utc).isoformat()) == '2026-07-21'
+    assert (json.loads(record['location_json'])['place'] if record['location_json'] else None) == place
+    assert [[one['precision'] for one in run['look']['place']] for run in told] == [[] if place else ['day']] * 2
 
 
 NEW_YORK = {'from': '2026-03-01', 'to': '2026-11-10', 'place': 'New York', 'country': 'United States', 'timezone': 'America/New_York'}
