@@ -676,6 +676,30 @@ def _continues(con, doc, previous):
     return _version(old) in map(_version, _history_rows(con, doc))
 
 
+def _superseded(con, origin):
+    """Whether this origin is kept here as what a record was, and no more as what it is."""
+    saved = con.execute(
+        "SELECT 1 FROM dmk_sync_bindings b JOIN chapters c ON c.record_uid=b.target_uid WHERE b.origin_hash=?", (origin,)
+    ).fetchone()
+    if saved is None:
+        raise ValueError("native origin lost its receiving binding")
+    try:
+        _bound_record(con, origin)
+    except ValueError:
+        return True
+    return False
+
+
+def _reconcile(con, entries):
+    """The effects of a receipt, as they are now. What it took already as superseded was no effect on a record: of that, only
+    that it is kept."""
+    for entry in entries:
+        if entry.get("superseded"):
+            _superseded(con, entry["origin_hash"])
+        else:
+            _bound_record(con, entry["origin_hash"])
+
+
 def _own_origins(con, owner, legacy=None):
     """{origin: chapter} of what this memory gives now. What was written here has no binding until it returns."""
     found = {}
@@ -1035,8 +1059,7 @@ def apply(memory, packet, owner, *, operation_id, after_effect=None, legacy=None
                 ):
                     raise ValueError("retained operation selection changed")
                 result = json.loads(previous["result"])
-                for entry in packet["records"]:
-                    _bound_record(con, entry["origin_hash"])
+                _reconcile(con, result["entries"])
                 current_links = _link_states(con, packet, verify=True)
                 con.rollback()
                 return dict(result, reused=True, current_links=current_links)
@@ -1067,6 +1090,9 @@ def apply(memory, packet, owner, *, operation_id, after_effect=None, legacy=None
                 )
                 if after_effect:
                     after_effect(entry["origin_hash"])
+            for entry in result["entries"]:  # once all are in: one can follow from another of this same packet
+                if _superseded(con, entry["origin_hash"]):
+                    entry["superseded"] = True
             for edge in packet["links"]:
                 key = digest(edge)
                 con.execute(
@@ -1185,8 +1211,7 @@ def status(memory, *, operation_id, packet=None, owner=None):
             ] != digest(binding(owner)):
                 raise ValueError("retained operation selection changed")
         result = json.loads(saved["result"])
-        for entry in result["entries"]:
-            _bound_record(con, entry["origin_hash"])
+        _reconcile(con, result["entries"])
         current_links = (
             _link_states(con, packet, verify=True) if packet is not None else None
         )

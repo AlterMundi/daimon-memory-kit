@@ -854,6 +854,45 @@ def test_a_correction_that_was_undone_is_a_version_and_what_comes_from_before_it
         whole(three)
 
 
+def test_the_receipt_of_an_echo_that_was_superseded_when_it_came_holds_until_something_changes(three):
+    """A page with what the first had written, which a correction had already followed here, and something new."""
+    first, second, third = three
+    for text in ("one way", "as it was"):
+        correct(second[0], content=text)
+    assert pull(*first, *second) == 1
+    third[0].add_text("library", "unrelated", "another thing")
+    known = sync.inventory(first[0].DB_PATH, owner("first"))
+    page = sync.serve(third[0].DB_PATH, owner("third"), dict(after=0, known=known["origins"], known_content=known["content"]))
+    assert len(page["records"]) == 2
+    done = sync.apply(first[0], page, owner("first"), operation_id="echo")
+    assert (done["imported"], done["reused_origins"]) == (1, 1)
+    assert [bool(entry.get("superseded")) for entry in done["entries"]] == [True, False]
+    again = dict(done, reused=True)
+    assert sync.apply(first[0], page, owner("first"), operation_id="echo") == again
+    assert sync.status(first[0], operation_id="echo", packet=page, owner=owner("first")) == again
+    correct(first[0], content="the corrected one may go on")
+    assert sync.status(first[0], operation_id="echo")["reused"]  # it was no effect of this receipt
+    first[0].update_chapter(done["entries"][1]["target_chapter_id"], content="changed here")
+    for check in (lambda: sync.status(first[0], operation_id="echo"),
+                  lambda: sync.apply(first[0], page, owner("first"), operation_id="echo")):
+        with pytest.raises(ValueError, match="changed"):
+            check()
+
+
+def test_the_receipt_of_a_page_with_a_record_and_its_correction_holds(three):
+    """The third has both: it corrected its own in another way, and then got the one of the second."""
+    first, second, third = three
+    fresh = third[0]
+    correct(fresh, content="another")
+    correct(second[0], content="one way")
+    assert pull(*third, *second) == 1
+    page = packet(fresh, "third")
+    for operation in ("whole", "whole"):
+        done = sync.apply(first[0], page, owner("first"), operation_id=operation)
+    assert done["reused"] and sync.status(first[0], operation_id="whole")["reused"]
+    whole(three)
+
+
 def test_a_body_that_was_restored_and_went_another_way_does_not_put_away_what_it_gave(three):
     first, second, _ = three
     assert pull(*first, *second) == 0
