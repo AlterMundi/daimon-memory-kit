@@ -6,10 +6,9 @@ always. The same text with another summary, date, teller or anything else that i
 which of two such accounts stands is for who has read both. A projection signed in Matrix is never joined with anything.
 """
 import json
-import re
 from collections import defaultdict
 
-RECEIVED = re.compile('^(Sync [0-9a-f]{16} )+')  # before the title of a record that came from another body
+from same_being_sync import RECEIVED
 
 
 def plain(text):

@@ -2,6 +2,9 @@
 
 ## [3.35.0] — 2027-01-01
 
+- Records that are the same in everything that they say and show (text, summary, title, date, teller, place, tags, provenance) are
+  given once by the searches and their packs, and the one that is given names the others (`same_text`). Nothing is written, and
+  each can still be read by its id. One that differs in any of it is given apart.
 - What a sleep writes has the time at which it happened (`event_ts`, `date_precision`), from its own events or from what its
   conversation says, and says so when it is not known ([docs](docs/session-harvest.md#when-it-happened)).
 - `timezone` in the harvest profile: the questions, the texts to read, the reports and the notes are in the hours of the being's
@@ -9,9 +12,9 @@
 - `harvest_dates.py` gives their time to the records that were written before, and lists the ones whose text names another day.
 - The possible duplicate of a harvested item is looked for on every shelf, and from a share of 0.4 of the words: a story that was
   kept by hand, and told again in other words, passed before.
-- Records that are the same in everything that they say and show (text, summary, title, date, teller, place, tags, provenance) are
-  given once by the searches and their packs, and the one that is given names the others (`same_text`). Nothing is written, and
-  each can still be read by its id. One that differs in any of it is given apart.
+- What a body corrects, or only dates, of a record that came from another body goes on in the same record in all of them
+  ([docs](docs/same-being-native-sync.md)). Before, each of the others kept its own and got the corrected one beside it, as a
+  copy. Changed in two bodies since, both stay, as before. The body that receives needs this version; the one that gives does not.
 
 ## [3.34.0] — 2027-01-01
 
