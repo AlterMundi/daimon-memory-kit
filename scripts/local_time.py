@@ -69,20 +69,42 @@ def usual(hours):
     return hours.usual if isinstance(hours, Life) else hours
 
 
+def _when(stay):
+    """A stay as moments: from the first midnight of there to the one that ends its last day."""
+    there, first, last = zone(stay['timezone']), dt.date.fromisoformat(stay['from']), dt.date.fromisoformat(stay['to'])
+    ends = first, last + dt.timedelta(days=1)
+    return tuple(dt.datetime.combine(day, dt.time(), there).astimezone(dt.timezone.utc) for day in ends)
+
+
+def _in(at, hours):
+    return [stay for stay in _stays(hours) for since, until in [_when(stay)] if since <= at < until]
+
+
 def stay_at(at, hours):
-    """The stay in which a moment was lived, by the days of there, or None."""
-    return next((stay for stay in _stays(hours)
-                 if stay['from'] <= at.astimezone(zone(stay['timezone'])).date().isoformat() <= stay['to']), None)
+    """The stay in which a moment was lived, by the days of there, or None. On the day of a trip to the east the last hours of
+    one stay can be the first of the next: then nothing says in which of them it was, and it is of none."""
+    there = _in(at, hours)
+    return there[0] if len(there) == 1 else None
 
 
-def stay_of(first, last, hours):
-    """The stay that has all the days between two dates, or None: part of them in it does not say that it was there."""
-    return next((stay for stay in _stays(hours) if stay['from'] <= first.isoformat() and last.isoformat() <= stay['to']), None)
+def lived(start, end, hours, low=None, high=None):
+    """Where a person can have been from one hour to another that somebody names, with no zone: [(the stay, or None where they
+    usually live, its first moment, the one that ends it)]. The same words are another moment in each place, so each is asked
+    for itself: if the person was there then, and some of it is between `low` and `high`."""
+    def part(name, since=None, until=None):
+        first, last = (at.replace(tzinfo=zone(name)).astimezone(dt.timezone.utc) for at in (start, end))
+        return max([at for at in (first, since, low) if at]), min([at for at in (last, until, high) if at])
+    found = [(stay, *part(stay['timezone'], *_when(stay))) for stay in _stays(hours)]
+    since, until = part(usual(hours))
+    edges = sorted({since, until} | {at for stay in _stays(hours) for at in _when(stay) if since < at < until})
+    home = [(a, b) for a, b in zip(edges, edges[1:]) if not _in(a, hours)] if since < until else []
+    return [one for one in found if one[1] < one[2]] + ([(None, home[0][0], home[-1][1])] if home else [])
 
 
-def stays_on(first, last, hours):
-    """The stays with any of the days between two dates."""
-    return [stay for stay in _stays(hours) if stay['from'] <= last.isoformat() and first.isoformat() <= stay['to']]
+def of_days(could, first, last):
+    """Of what `lived` gives for whole days: only the stay that has all of them, if there is one. The hours that the same days
+    had at home, before or after it, are of the trip."""
+    return [one for one in could if one[0] and one[0]['from'] <= first.isoformat() and last.isoformat() <= one[0]['to']] or could
 
 
 def month(date):
@@ -105,11 +127,6 @@ def zone_at(at, hours):
     return zone((stay_at(at, hours) or dict(timezone=usual(hours)))['timezone'])
 
 
-def zone_on(date, hours):
-    """The zone of a day that somebody names."""
-    return zone(next((stay['timezone'] for stay in _stays(hours) if stay['from'] <= date.isoformat() <= stay['to']), usual(hours)))
-
-
 def day(at, hours):
     return at.astimezone(zone_at(at, hours)).date().isoformat()
 
@@ -118,13 +135,3 @@ def stamp(at, hours):
     stay = stay_at(at, hours)
     return at.astimezone(zone_at(at, hours)).strftime('%Y-%m-%d %H:%M') + (
         f" ({stay['place']})" if stay else '' if usual(hours) else ' UTC')
-
-
-def moment(date, time, hours):
-    """When an hour of a day was, in the hours of where its person was that day."""
-    return dt.datetime.combine(date, time, zone_on(date, hours))
-
-
-def noon(date, hours):
-    """What is kept of a day with no hour: its noon there, which is of that same day almost everywhere."""
-    return moment(date, dt.time(12), hours)

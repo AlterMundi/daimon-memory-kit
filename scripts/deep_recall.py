@@ -78,19 +78,22 @@ def navigation(route):
 def event_time(record, usual=None):
     """When what a record tells happened, as who lived it says it: in the zone of its place, or in the one where its person
     lives, and no finer than what is known of it. Without either zone it is in UTC, and says so."""
-    at, metadata = record.get("event_ts"), (record.get("origin") or {}).get("source") or {}
+    at = record.get("event_ts")
     if type(at) is not int:
         return None
-    try:
+    try:  # an earlier revision has its own metadata as it was kept, and no origin
+        metadata = (record.get("origin") or {}).get("source") or json.loads(record.get("source_metadata_json") or "{}")
         where = json.loads(record.get("location_json") or "{}")
         zone = where.get("timezone") or usual
         end = metadata.get("event_end_ts")
         said = [local_time.stamp(datetime.fromtimestamp(one, timezone.utc), zone) for one in (at, end) if type(one) is int]
     except (AttributeError, OverflowError, OSError, ValueError):
         return None
-    known = dict(day=10, month=7, year=4).get(metadata.get("date_precision"))
-    if known:
-        said = [one[:known] for one in said]
+    precision = metadata.get("date_precision")
+    if precision in ("day", "month", "year", "unknown"):  # of an hour that nobody knows, its day is what there is
+        said = [one[:dict(month=7, year=4).get(precision, 10)] for one in said]
+    elif precision == "hour":
+        said = [one[:13] + "h" + one[16:] for one in said]
     return dict(at=said[0], **(dict(until=said[1]) if len(said) > 1 else {}), timezone=zone or "UTC", **({"place": where["place"]} if where.get("place") else {}))
 
 
