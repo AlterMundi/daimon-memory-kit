@@ -810,6 +810,17 @@ def test_what_a_body_corrects_of_another_goes_on_in_the_same_record_everywhere(t
     assert [pull(*here, *there) for here in three for there in three if here != there] == [0] * 6
 
 
+def test_a_value_of_here_that_json_cannot_carry_does_not_hold_the_correction_of_another_record(three):
+    first, second, _ = three
+    other = first[0].add_text("library", "another", "of here")
+    with first[0].connect() as con:
+        con.execute("UPDATE chapters SET importance=? WHERE id=?", (float("inf"), other))
+        con.commit()
+    correct(second[0], content="as it is")
+    assert pull(*first, *second) == 1
+    assert sorted(row["raw"] for row in canonical_rows(first[0])) == ["as it is", "of here"]
+
+
 def test_what_was_corrected_in_two_bodies_stays_twice(three):
     first, second, third = three
     correct(second[0], content="one way")
@@ -876,6 +887,19 @@ def test_the_receipt_of_an_echo_that_was_superseded_when_it_came_holds_until_som
     for check in (lambda: sync.status(first[0], operation_id="echo"),
                   lambda: sync.apply(first[0], page, owner("first"), operation_id="echo")):
         with pytest.raises(ValueError, match="changed"):
+            check()
+
+
+def test_a_receipt_without_the_binding_of_its_record_does_not_hold(three):
+    first, second, _ = three
+    first[0].add_text("library", "a walk", "by the river")
+    page = packet(first[0], "first")
+    sync.apply(second[0], page, owner("second"), operation_id="walk")
+    with second[0].connect() as con:
+        con.execute("DELETE FROM dmk_sync_bindings WHERE origin_hash=?", (page["records"][-1]["origin_hash"],))
+    for check in (lambda: sync.status(second[0], operation_id="walk"),
+                  lambda: sync.apply(second[0], page, owner("second"), operation_id="walk")):
+        with pytest.raises(ValueError, match="lost its receiving binding"):
             check()
 
 

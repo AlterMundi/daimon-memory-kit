@@ -20,7 +20,8 @@ special case.
 
 **Nothing is overwritten.** What both bodies changed stays in its two versions in both, and keeps nothing else waiting.
 A record that is changed where it was lived goes on as the same one everywhere, with its history. One that is changed in
-another body stays beside the first, as its version.
+another body goes on in the same record too, in every body that still has exactly what was changed; where it was also changed
+apart, both versions stay. A body with a version earlier than 3.35.0 that receives it keeps its own, with the changed one beside it.
 
 **A memory that was restored gets back what it had given.** A version that follows from the one it has goes on in the same
 record. If the record was changed again after the restore, both versions stay. Only a version that this memory went through,
@@ -31,8 +32,9 @@ and source included, count as one.
 signed events stay as received and not adopted, as daimon-matrix keeps them.
 
 A run asks from what this memory has, so there is no list of what is left to do. One that was cut, or a record that
-`same_being_sync.py` refuses, is asked for again by the next one. A refused record keeps no other out, and neither does one
-that is too large for a packet (16 MiB with its history); the exchange is not whole while there is one.
+`same_being_sync.py` refuses, is asked for again by the next one. A refused record keeps no other out. Neither does one
+that the other body cannot give, as one that is too large for a packet (16 MiB with its history) or one whose provenance it
+does not find: what the run says has how many and why, and its links wait with it. The exchange is not whole while there is one.
 
 ## When
 
@@ -119,7 +121,8 @@ for every being.
 - `alerts_worker_profile` is the one of [`sueno.json`](sueno.md#configuration): it says where the notice goes. Without it,
   the notice is only in the journal.
 - `legacy` (optional) is the list of `--legacy-…` options of `same_being_sync.py apply`, for a memory with records of the
-  exchange that came before it.
+  exchange that came before it. **The command that serves this memory to the others needs the same options** after
+  `--binding …`: without them it cannot give those records.
 
 The other body has the same file, with this one in `bodies`. Each one works also while the other has none.
 

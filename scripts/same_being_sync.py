@@ -24,6 +24,7 @@ import sys
 SCHEMA = "dmk.same-being-native/v1"
 MAX_BYTES = 16 * 1024 * 1024
 TOO_LARGE = "exceeds_packet_budget"
+SIGNED = "signed_projection_uses_matrix_adapter"
 MAX_RECORDS = 128
 BINDING_FIELDS = {
     "being_ref",
@@ -34,18 +35,22 @@ BINDING_FIELDS = {
 }
 VOLATILE = {"last_access", "access_count"}
 PREFIX = "dmk:same-being:"
+NOT_JSON = "it has a value that JSON cannot carry"
 SUPERSEDED = "superseded"  # for `applied_hash`, which no digest is
 RECEIVED = re.compile("^(Sync [0-9a-f]{16} )+")  # before the title of a record that came from another body
 
 
 def wire(value):
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode()
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+    except (ValueError, TypeError):  # as an infinite number: what it says of it can quote it
+        raise ValueError(NOT_JSON) from None
 
 
 def digest(value):
@@ -283,9 +288,14 @@ class PacketTooLarge(ValueError):
 
 
 def export(
-    database_path, owner, *, after=0, limit=64, known=(), known_content=(), legacy=None
+    database_path, owner, *, after=0, limit=64, known=(), known_content=(), legacy=None,
+    omit_refused=False,
 ):
-    """One consistent bounded page, without mutating even an older source pool."""
+    """One consistent bounded page, without mutating even an older source pool.
+
+    A record that cannot be given stops the page, or with `omit_refused` is named as omitted with its reason. Its links
+    wait with it: one that went without it would be kept there as a link to nothing.
+    """
     owner = binding(owner)
     path = database(database_path)
     if (
@@ -312,18 +322,26 @@ def export(
             "SELECT id FROM chapters WHERE id>? ORDER BY id LIMIT ?", (after, limit + 1)
         ).fetchall()
         selected = candidates[:limit]
-        documents, by_id, omissions = [], {}, []
+        documents, by_id, omissions, refused = [], {}, [], {}
+
+        def document(chapter_id):
+            try:
+                doc = _document(con, chapter_id, owner, contents, legacy)
+                return doc and (digest(doc), doc)
+            except (ValueError, KeyError, TypeError) as error:
+                if not omit_refused:
+                    raise
+                # Only what this program says: another error could quote what the record has.
+                refused[chapter_id] = str(error) if type(error) is ValueError else type(error).__name__
+
         for item in selected:
-            doc = _document(con, item["id"], owner, contents, legacy)
-            if doc is None:
+            given = document(item["id"])
+            if given is None:
                 omissions.append(
-                    dict(
-                        chapter_id=item["id"],
-                        reason="signed_projection_uses_matrix_adapter",
-                    )
+                    dict(chapter_id=item["id"], reason=refused.get(item["id"], SIGNED))
                 )
                 continue
-            key = digest(doc)
+            key, doc = given
             by_id[item["id"]] = key
             if key not in known:
                 documents.append(dict(origin_hash=key, document=doc))
@@ -340,9 +358,18 @@ def export(
                 endpoints = []
                 for endpoint in ("src_chapter_id", "dst_chapter_id"):
                     if row[endpoint] not in by_id:
-                        doc = _document(con, row[endpoint], owner, contents, legacy)
-                        by_id[row[endpoint]] = digest(doc) if doc else None
+                        given = None if row[endpoint] in refused else document(row[endpoint])
+                        by_id[row[endpoint]] = given[0] if given else None
                     endpoints.append(by_id[row[endpoint]])
+                if row["src_chapter_id"] in refused or row["dst_chapter_id"] in refused:
+                    continue
+                if omit_refused:
+                    try:
+                        wire(row)
+                    except ValueError as error:
+                        if row["src_chapter_id"] in ids:  # said once, also if its other end is on another page
+                            omissions.append(dict(chapter_id=row["src_chapter_id"], reason=f"a link of it: {error}"))
+                        continue
                 edges.append(
                     dict(
                         source_origin=endpoints[0],
@@ -696,8 +723,8 @@ def _reconcile(con, entries):
     for entry in entries:
         if entry.get("superseded"):
             _superseded(con, entry["origin_hash"])
-        else:
-            _bound_record(con, entry["origin_hash"])
+        elif _bound_record(con, entry["origin_hash"]) is None:
+            raise ValueError("native origin lost its receiving binding")
 
 
 def _own_origins(con, owner, legacy=None):
@@ -706,10 +733,11 @@ def _own_origins(con, owner, legacy=None):
     for (chapter_id,) in con.execute("SELECT id FROM chapters ORDER BY id").fetchall():
         try:
             doc = _document(con, chapter_id, owner, {}, legacy)
-        except ValueError:  # its provenance cannot be told, so nothing is said to come from it
+            origin = digest(doc) if doc else None
+        except ValueError:  # its provenance cannot be told, or its value cannot be given: nothing is said to come from it
             continue
-        if doc:
-            found[digest(doc)] = chapter_id
+        if origin:
+            found[origin] = chapter_id
     return found
 
 
@@ -1252,14 +1280,15 @@ def serve(database_path, owner, request, *, legacy=None):
     """One page for another body of this being: `export`, with what that body already has given by the body itself.
 
     A page that does not fit in a packet is asked for again with half the records. One record that does not fit alone is
-    named as omitted, and the pages go on after it: it is offered again to the next one who asks from the start.
+    named as omitted, and so is one that this memory cannot give, as one without its provenance. The pages go on after it,
+    and it is offered again to the next one who asks from the start.
     """
     if not isinstance(request, dict) or set(request) != {"after", "known", "known_content"}:
         raise ValueError("a page request has after, known and known_content")
     limit = MAX_RECORDS
     while True:
         try:
-            return export(database_path, owner, limit=limit, legacy=legacy, **request)
+            return export(database_path, owner, limit=limit, legacy=legacy, omit_refused=True, **request)
         except PacketTooLarge:
             if limit == 1:
                 return _without_one(database_path, owner, request["after"])

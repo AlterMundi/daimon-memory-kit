@@ -45,7 +45,8 @@ MONTHS = {name: n for names in ('january february march april may june july augu
                                 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre')
           for n, name in enumerate(names.split(), 1)} | {'setiembre': 9}
 NAME = '|'.join(MONTHS)
-HOUR = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)')  # of a message, with its zone
+HOUR = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:[0-5]\d)')  # of a message, with its zone
+RECEIVED = re.compile(r'; received \d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)(?= through )')  # of a quoted message: when it was captured, not what it says
 DAYS = (re.compile(r'(?<![\d-])(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})(?![\d-])'),
         re.compile(r'(?<![\d/])(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<y>\d{4})(?![\d/])'),
         re.compile(rf'\b(?P<d>\d{{1,2}})(?: de | )(?P<m>{NAME})\b(?:(?: de | del |,? )(?P<y>\d{{4}}))?', re.I),
@@ -82,8 +83,10 @@ def records(database):
 @functools.lru_cache(maxsize=32)
 def kept_hours(envelope):
     """{sha256 of a message: when it was}, of those that an artifact keeps with a whole hour: a day alone is none."""
-    hours = {}
-    for name, content in codex_projection.restore_learning(json.loads(envelope)).items():
+    hours, bundle = {}, json.loads(envelope)
+    if not isinstance(bundle, dict):
+        raise ValueError('it is no artifact')
+    for name, content in codex_projection.restore_learning(bundle).items():
         for line in content.splitlines(keepends=True) if name.startswith('sources/') else ():
             try:
                 said = json.loads(line)['timestamp']
@@ -242,7 +245,8 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
             elif str(record['meta'].get('source_event_id')).startswith('portable-batch:'):
                 mine.append((record, None, quoted(con, record) if record['event_ts'] is None else None))
     known = times(cfg, profile, [found for _, found, _ in mine if found])
-    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[], place=[], midnight=midnight), []
+    counts, unknown, failed = Counter(records=len(mine)), Counter(), []
+    looks = dict(utc=[], other=[], unknown=[], place=[], midnight=midnight)
     command, unbound = harvest.writer_command(profile.get('routing', {}).get('dmk', {}))
     if unbound:
         raise ValueError(unbound)
@@ -266,6 +270,11 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
             if time.get('undecided') and not had:
                 looks['place'].append(dict(record_uid=record['record_uid'], title=record['title'], precision=time['undecided']))
             unknown[time['why']] += not had
+            text = RECEIVED.sub('', f"{record['title']}\n{record['raw']}")
+            named = () if had else days_named(text, 0)  # with their year: no other is known
+            if named:
+                looks['unknown'].append(dict(record_uid=record['record_uid'], title=record['title'], why=time['why'],
+                                             text_says=[str(day) for day in sorted(named)]))
             if not give:
                 continue
         # Those that quote say the messages themselves.

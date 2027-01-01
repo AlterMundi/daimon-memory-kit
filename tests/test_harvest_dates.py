@@ -304,6 +304,47 @@ def test_what_is_not_only_quotes_stays_without_its_time(night):  # noqa: F811
     assert dates(night, apply=True)['unknown'] == {'not all of it is messages that it quotes': 1}
 
 
+@pytest.mark.parametrize('text, days', [
+    ('Nic (22/12/2026): the river is theirs', ['2026-12-22']), ('We meet on 2026-12-17, he said on 2026-12-09', ['2026-12-09', '2026-12-17']),
+    ('the river, on 22/12', None), ('the river', None)])
+def test_the_date_that_its_text_names_is_listed_and_never_taken(night, monkeypatch, text, days):  # noqa: F811
+    evening(night, says=text)
+    night.export()
+    night.by_hand()
+    configured(night, CORDOBA)
+    before(night)
+    monkeypatch.setattr(recovery, 'event_times', lambda *_: {})
+    [record], why = records(night).values(), 'the hours of its events are not kept'
+    for _ in range(2):
+        told = dates(night, apply=True)
+        assert told['unknown'] == {why: 1} and 'written' not in told and list(records(night).values()) == [record]
+        assert told['look']['unknown'] == (
+            [dict(record_uid=record['record_uid'], title=record['title'], why=why, text_says=days)] if days else [])
+
+
+def test_the_date_of_one_without_its_answer_or_with_half_of_its_messages_is_listed_too(night):  # noqa: F811
+    evening(night, says='the river, on 2026-10-17')
+    night.export()
+    night.by_hand()
+    configured(night, CORDOBA)
+    before(night)
+    for path, _ in harvest.saved_answers(night.profile):
+        path.unlink()
+    captured(night, kept=(), memory='the bridge, on 2026-10-18')
+    told = dates(night, apply=True)
+    assert 'written' not in told and sum(told['unknown'].values()) == 2
+    days = [one['text_says'] for one in told['look']['unknown']]  # when its messages were captured is no date of its text
+    assert days == [['2026-10-17'], ['2026-10-18']]
+
+
+def test_an_hour_of_no_zone_and_an_artifact_that_is_nothing_say_nothing(night):  # noqa: F811
+    assert harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:59') and not harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:60')
+    captured(night)
+    with closing(sqlite3.connect(night.db)) as con, con:
+        con.execute("UPDATE native_learning_artifacts SET envelope_json='null'")
+    assert dates(night, apply=True)['unknown'] == {'its messages are not kept with their hours': 1}
+
+
 def test_an_artifact_that_was_changed_says_nothing(night):  # noqa: F811
     captured(night)
     with closing(sqlite3.connect(night.db)) as con, con:

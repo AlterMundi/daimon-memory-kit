@@ -22,6 +22,7 @@ its being retired, and a change of the being's signed list of bodies that could 
 docs/we-exchange.md.
 """
 import argparse
+import collections
 import contextlib
 import datetime as dt
 import fcntl
@@ -308,7 +309,9 @@ def pull_memory(we, state, command, found):
             records = [entry for entry in packet['records'] if not sync.already_lived(con, entry['document'])]
             links = [edge for edge in packet['links'] if not sync.table(con, 'dmk_sync_edges') or not con.execute(
                 'SELECT 1 FROM dmk_sync_edges WHERE edge_hash=?', (sync.digest(edge),)).fetchone()]
-        found['too_large'] += sum(omitted.get('reason') == sync.TOO_LARGE for omitted in packet['omissions'])
+        for reason in (omitted.get('reason') for omitted in packet['omissions']):
+            if reason != sync.SIGNED:  # that one comes with the signed events
+                found['omitted'][str(reason)] += 1
         if records or links:
             if not state['checkpoint']:  # kept before the first write: a run that was cut goes on with the same one
                 state['checkpoint'] = dict(operation='we-' + str(uuid.uuid4()), at=now().isoformat())
@@ -402,15 +405,16 @@ def exchange(we, names):
                 lines.append(f"{name}: {', '.join(brought)}")
                 continue
             if 'memory' in body:
-                found, cut = dict(written=0, refused=0, too_large=0), ''
+                found, cut = dict(written=0, refused=0, omitted=collections.Counter()), ''
                 try:
                     pull_memory(we, state, body['memory'], found)
                 except Exception as error:  # noqa: BLE001
                     cut = f', not brought whole ({said(error)})'
                 brought.append(f"{found['written']} new records" + (
-                    f", {found['refused']} refused by same_being_sync" if found['refused'] else '') + (
-                    f", {found['too_large']} too large to be sent" if found['too_large'] else '') + cut)
-                whole = whole and not cut and not found['refused'] and not found['too_large']
+                    f", {found['refused']} refused by same_being_sync" if found['refused'] else '') + ''.join(
+                    f', {count} too large to be sent' if reason == sync.TOO_LARGE else
+                    f', {count} that it could not give ({reason})' for reason, count in sorted(found['omitted'].items())) + cut)
+                whole = whole and not cut and not found['refused'] and not found['omitted']
             at = now().isoformat()
             record = state['bodies'].setdefault(name, dict(since=at))
             record.update(tried_at=at, **(dict(good_at=at) if whole else {}))

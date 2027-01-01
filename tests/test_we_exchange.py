@@ -275,6 +275,64 @@ def test_one_that_is_too_large_to_be_sent_keeps_nothing_else_out(two, capsys):
     assert in_process(two, capsys) == '/we cata: 1 new records\n'
 
 
+def test_one_that_the_other_body_cannot_give_keeps_nothing_else_out(two, capsys):
+    """A record of the exchange of before whose provenance is not there, in the first, a middle and the last place of a page."""
+    ids = [two.cata.add(f'Day {n}', f'what was lived on day {n}') for n in range(5)]
+    lost = [ids[0], ids[2], ids[4]]
+    two.cata.link(ids[1], ids[3])
+    two.cata.link(ids[1], ids[2])
+    two.cata.link(ids[4], ids[3])
+    kept = [two.cata.rows(f'SELECT book_id FROM chapters WHERE id={one}')[0] for one in lost]
+
+    def managed(path):
+        with closing(sqlite3.connect(two.cata.db)) as con, con:
+            con.executemany('UPDATE books SET source_path=? WHERE id=?', [(path and f'{path}{n}', book) for n, book in enumerate(kept)])
+    managed('hmk-native-sync:v1:')
+    small_pages(two)
+    said = ', 3 that it could not give (legacy native provenance needs the existing selected sidecar adapter). Last whole exchange: never\n'
+    assert in_process(two, capsys) == '/we cata: 2 new records' + said
+    assert two.here.rows() == ['what was lived on day 1', 'what was lived on day 3']
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [1]
+    assert two.here.rows('SELECT state FROM dmk_sync_edges') == ['applied']  # no link to nothing is kept
+    assert in_process(two, capsys) == '/we cata: 0 new records' + said  # it is not forgotten
+    managed(None)
+    assert in_process(two, capsys) == '/we cata: 3 new records\n'
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [3]
+    assert in_process(two, capsys) == '/we cata: 0 new records\n'
+
+
+@pytest.mark.parametrize('pages', ['one', 'small'])
+def test_a_value_that_json_cannot_carry_keeps_nothing_else_out(two, capsys, pages):
+    """In a record, which is also the end of a link of another page, and in a link of its own. The one that receives has one too."""
+    ids = [two.cata.add(f'Day {n}', f'what was lived on day {n}') for n in range(3)]
+    mine = two.here.add('Mine', 'of here')
+    two.cata.link(ids[0], ids[1])
+    two.cata.link(ids[1], ids[2])
+    two.cata.link(ids[0], ids[2])
+    for body, one in ((two.cata, ids[2]), (two.here, mine)):
+        with closing(sqlite3.connect(body.db)) as con, con:
+            con.execute('UPDATE chapters SET importance=? WHERE id=?', (float('inf'), one))
+    if pages == 'small':
+        small_pages(two)
+    said = in_process(two, capsys)
+    assert said.startswith('/we cata: 2 new records, 1 that it could not give (it has a value that JSON cannot carry)') and 'inf' not in said
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [1]
+    with closing(sqlite3.connect(two.cata.db)) as con, con:
+        con.execute('UPDATE chapters SET importance=0.5')
+        con.execute('UPDATE chapter_links SET weight=? WHERE src_chapter_id=? AND dst_chapter_id=?', (float('inf'), ids[1], ids[2]))
+    assert '1 new records, 1 that it could not give (a link of it: it has' in in_process(two, capsys)
+    assert two.here.rows('SELECT count(*) FROM chapter_links') == [2]
+    with pytest.raises(ValueError, match='^it has a value that JSON cannot carry$'):
+        sync.export(two.cata.db, two.cata.owner)
+
+
+def test_why_a_record_cannot_be_given_quotes_nothing_of_it(two, monkeypatch):
+    two.cata.add('A walk', 'by the river')
+    monkeypatch.setattr(sync, 'logical_key', lambda *_: json.loads('by the river'))
+    page = sync.serve(two.cata.db, two.cata.owner, dict(after=0, known=[], known_content=[]))
+    assert page['omissions'] == [dict(chapter_id=1, reason='JSONDecodeError')] and not page['records']
+
+
 def test_what_a_killed_run_left_goes_away(two, capsys):
     (two.here.root / 'we').mkdir()
     (two.here.root / 'we/packet-0123456789abcdef.tmp').write_text('a memory')
