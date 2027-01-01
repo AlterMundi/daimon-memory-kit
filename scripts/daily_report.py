@@ -417,7 +417,7 @@ def compose(cfg, kept, day):
     block = [say['sleep']]
     for wake in ended:
         at = iso_time(wake.get('ended_at') or wake['at'])
-        block.append(say['ended'].get(wake['state'], say['slept']).format(at=dated(say, at, day_close.day_of(at) == day)))
+        block.append(say['ended'].get(wake['state'], say['slept']).format(at=dated(say, at, local_time.day(at, say['zone']) == day)))
         try:
             lines = told_by(nights, wake)
             whole = wake.get('report') == 'written' or bool(lines) and wake.get('report') is None  # one of an earlier version

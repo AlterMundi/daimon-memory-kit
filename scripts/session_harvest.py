@@ -141,8 +141,8 @@ update".
 
 
 HOURS = 'Every date and hour here is of {zone}, where {who} lives. Write with them the dates of your answer too.'
-HOURS_UTC = ('The hours of its headings are UTC, and {who} lives in {zone}: a date that you write is the one of there, which can '
-             'be the day before or after.')
+HOURS_THERE = ('The hours of its headings are {there}, and {who} lives in {zone}: the dates that you write are those of where '
+               '{who} lives, which can be the day before or after.')
 
 
 def file_question(being, part, *, text=None, timezone=None):
@@ -156,8 +156,9 @@ def file_question(being, part, *, text=None, timezone=None):
         where='the text below' if text else f"the file {part['file']}",
         reader='Another session lived it, and you read it for the same being.' if text else
         'This Topic lived it before the time that its other questions ask about.',
-        hours=(HOURS if part.get('timezone') == timezone else HOURS_UTC).format(zone=timezone or 'UTC', who=person)
-        if timezone else 'Its hours are UTC.', code='' if text else FILE_CODE,
+        hours=(HOURS if part.get('timezone') == timezone else HOURS_THERE).format(  # an exported part keeps its own zone
+            zone=timezone, who=person, there=part.get('timezone') or 'UTC')
+        if timezone else f"Its hours are {part.get('timezone') or 'UTC'}.", code='' if text else FILE_CODE,
         others=FILE_OTHERS.format(person=person, names=', '.join(part['others'])) if part.get('others') else '')
     _, tools, rest = QUESTIONNAIRE.partition('Check memory with dmk_recall.')
     rest, block = rest[:rest.index('Do not include secrets')], rest[rest.index('Do not include secrets'):]
@@ -2071,7 +2072,8 @@ HAPPENED = re.compile(r'(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?')
 
 def happened(answer, item, said=None):
     """When what an item tells happened: {ts, precision, by, and end if it is another}, or {why} when it is not known. What
-    was read in a text has the hours of its own events. What a conversation says is taken only inside the time that it was
+    was read in a text has the hours of its own events, and what its reader says of them is not taken: it did not live them. What a
+    conversation says is taken only inside the time that it was
     asked about; with nothing said, a time that is all of one day gives that day. The time of the harvest is never it."""
     zone, came = answer.get('timezone'), item.get('came_from') or {}
     if came.get('at'):
@@ -2079,7 +2081,7 @@ def happened(answer, item, said=None):
         return dict(ts=first, precision='minute', by='its events', **(dict(end=last) if last > first else {}))
     since, through = (answer.get(key) and parse_time(answer[key]) for key in ('since', 'through_at'))
     days = [local_time.day(at, zone) for at in (since, through) if at]
-    if said:
+    if said and not answer.get('recovered'):
         found = HAPPENED.fullmatch(said)
         try:
             date, hour = dt.date.fromisoformat(found[1]), found[2] and dt.time.fromisoformat(found[2])
@@ -2089,7 +2091,7 @@ def happened(answer, item, said=None):
             return dict(why=f'it was said to be {said}, and what was asked kept no beginning')
         at = dt.datetime.combine(date, hour, local_time.zone(zone)) if hour else local_time.noon(date, zone)
         minute = dt.timedelta(minutes=1)
-        if not (since - minute < at < through + minute if hour else days[0] <= found[1] <= days[1]):
+        if not (since - minute < at <= through if hour else days[0] <= found[1] <= days[1]):
             return dict(why=f'it was said to be {said}, which is not of the time that was asked about')
         return dict(ts=int(at.timestamp()), precision='minute' if hour else 'day', by='its conversation')
     if len(days) == 2 and days[0] == days[1]:
@@ -2907,7 +2909,7 @@ def perform(effect, runner, write=at_once):
 
 def night_report(result, profile):
     budget = profile['budget']
-    lines = [f"# Sleep harvest · {result['being']} · {result['planned_at'][:10]}", '',
+    lines = [f"# Sleep harvest · {result['being']} · {result['planned_at'][:10]} (UTC)", '',
              f"Mode: **{result['mode']}**" + (' (nothing was sent)' if result['mode'] == 'dry-run' else ''),
              '',
              f"Quota: {result['quota']['state']}" + (f" ({result['quota']['reason']})" if result['quota'].get('reason') else ''),

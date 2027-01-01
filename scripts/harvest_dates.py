@@ -90,12 +90,15 @@ def times(cfg, profile, found):
 
 def when(answer, item, known, timezone, text):
     """As `session_harvest.happened`, with the hours that the answer did not keep, and with the one day that its text names if
-    that is of the time that was asked about."""
+    that is of the time that was asked about. An answer that was accepted with its time, or with why it has none, was already
+    decided: only the hours of its own events, found since, say more than that."""
     came = item.get('came_from') or {}
     core = ((answer.get('recovered') or {}).get('core') or {}).get('entry')
     at = [known.get((core, event)) for event in came.get('events') or []]
     if at and all(at):
         item = dict(item, came_from=dict(came, at=[min(at).isoformat(), max(at).isoformat()]))
+    elif item.get('when'):
+        return item['when']
     answer = dict(answer, timezone=timezone)
     time, said = harvest.happened(answer, item), None
     if 'ts' not in time and not answer.get('recovered') and answer.get('since'):

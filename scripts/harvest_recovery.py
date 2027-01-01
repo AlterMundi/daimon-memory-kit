@@ -463,14 +463,15 @@ def event_times(cfg, profile, events, core=None):
                         found[event] = harvest.parse_time(row[0])
     new = [event for event in set(events) if not event.startswith(permission.OLD)]
     entries = [core] if core else sorted({str(harvest.entry_file(spec)) for _, spec, _ in harvest.named_entries(profile)}) if new else []
-    twice = set()
+    had, twice = set(), set()  # a core that has the event, also when it does not say its hour
     for entry in entries if new else ():
         with closing(harvest.open_core_readonly(Path(json.loads(Path(entry).read_text())['dir']) / 'core.sqlite')) as con:
             for event in new:
                 row = con.execute("SELECT COALESCE(json_extract(body, '$.receipts.reception'), json_extract(body, '$.state.at')) "
                                   "FROM docs WHERE kind IN ('original', 'turn') AND id=?", (event,)).fetchone()
+                if row:
+                    (twice if event in had else had).add(event)
                 if row and isinstance(row[0], (int, float)):
-                    twice.update([event] if event in found else [])
                     found[event] = dt.datetime.fromtimestamp(row[0] / 1000, dt.timezone.utc)
     return {event: at for event, at in found.items() if event not in twice}
 

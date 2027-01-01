@@ -427,7 +427,7 @@ def tell_and_report(cfg, profile, harvest, wake, run):
     night.mkdir(parents=True, exist_ok=True, mode=0o700)
     path, heading = night / 'report.md', f"\n## Sleep {wake['id']}\n\n"
     text = path.read_text() if path.exists() else (
-        f"# Sleep harvest · {profile['being']} · {night.name}\n\n{coverage(cfg, profile, harvest)}\n")
+        f"# Sleep harvest · {profile['being']} · {night.name} (UTC)\n\n{coverage(cfg, profile, harvest)}\n")
     if harvest.SLEEPS not in text:
         text = f'{text.rstrip()}\n\n{harvest.SLEEPS}\n'
     if heading not in text:  # the same sleep run again adds to its section

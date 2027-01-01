@@ -47,6 +47,40 @@ def test_what_is_not_known_is_said_and_is_not_the_time_of_the_harvest(said, why)
     assert meta['date_precision'] == 'unknown' and meta['evidence'] == ['a', f"event-time:not known, {found['why']}"]
 
 
+@pytest.mark.parametrize('said, taken', [
+    ('2026-12-31 23:59', True), ('2027-01-01 00:00', False), ('2026-12-30 10:00', True), ('2026-12-30 09:59', False)])
+def test_a_minute_is_taken_only_if_part_of_it_was_asked_about(said, taken):
+    asked = answered('2026-12-30T10:00:30-03:00', '2026-12-31T23:59:59-03:00')
+    assert ('ts' in harvest.happened(asked, ITEM, said)) is taken
+
+
+@pytest.mark.parametrize('came', [None, dict(events=[]), dict(events=['e1'])])
+def test_who_reads_a_text_does_not_say_when_it_happened(came):
+    """Also when a mark that it cites has no hour."""
+    asked = answered('2026-12-29T10:00:00+00:00', '2027-01-01T05:00:00+00:00', recovered=dict(title='T'))
+    item = dict(ITEM, **(dict(came_from=came) if came else {}))
+    assert 'ts' not in harvest.happened(asked, item, '2026-12-31 23:45')
+
+
+@pytest.mark.parametrize('order', [(None, 5000), (5000, None), (5000, 5000)])
+def test_an_event_that_is_in_two_cores_says_nothing_also_if_one_has_no_hour(tmp_path, monkeypatch, order):
+    entries = []
+    for n, hour in enumerate(order):
+        folder = tmp_path / f'core{n}'
+        folder.mkdir()
+        with closing(sqlite3.connect(folder / 'core.sqlite')) as con, con:
+            con.execute('CREATE TABLE docs(kind TEXT, id TEXT, body TEXT)')
+            con.execute("INSERT INTO docs VALUES('turn', 't1', ?)", (json.dumps(dict(state=dict(at=hour) if hour else {})),))
+        entries.append(folder / 'entry.json')
+        entries[-1].write_text(json.dumps(dict(dir=str(folder))))
+    monkeypatch.setattr(harvest, 'named_entries', lambda profile: [(None, one, None) for one in entries])
+    monkeypatch.setattr(harvest, 'entry_file', lambda spec: spec)
+    monkeypatch.setattr(harvest, 'open_core_readonly', sqlite3.connect)
+    assert recovery.event_times({}, {}, ['t1']) == {}
+    with_hour = entries[order.index(5000)]
+    assert recovery.event_times({}, {}, ['t1'], str(with_hour)) == {'t1': dt.datetime.fromtimestamp(5, dt.timezone.utc)}
+
+
 def test_a_time_that_is_all_of_one_day_gives_it():
     """Of one day there, and of two in UTC."""
     one = '2026-12-02T12:00:00+00:00', '2026-12-03T02:30:00+00:00'
@@ -196,6 +230,26 @@ def test_the_one_day_of_a_text_is_taken_only_inside_what_was_asked():
         return harvest_dates.when(asked, ITEM, {}, CORDOBA, text)
     assert when('el 16/12/2026') == dict(ts=at('2026-12-16T12:00-03:00'), precision='day', by='the one day that its text names')
     assert all('why' in when(text) for text in ('el 16/12/2026 y el 17/12/2026', 'el 3 de agosto de 2011', 'nada'))
+
+
+def test_an_answer_that_was_accepted_without_its_time_keeps_why():
+    """Its text names one day of what was asked about, and it is of something that was going to happen."""
+    asked = answered('2026-12-28T10:00:00+00:00', '2027-01-02T05:00:00+00:00')
+    why = harvest.happened(asked, ITEM, '2028-01-05')
+    item, text = dict(ITEM, when=why), 'the appointment of 2026-12-31'
+    assert harvest_dates.when(asked, item, {}, CORDOBA, text) == why
+    assert 'ts' in harvest_dates.when(asked, ITEM, {}, CORDOBA, text)  # an answer of before kept nothing
+    item['came_from'] = dict(events=['t1'])
+    hour = dt.datetime.fromtimestamp(5, dt.timezone.utc)
+    assert harvest_dates.when(asked, item, {(None, 't1'): hour}, CORDOBA, text)['ts'] == 5  # its own event says it now
+
+
+def test_a_text_says_the_zone_that_it_was_written_in():
+    part = dict(person='Nic', title='T', n=1, of=1, since='2026-12-02T10:00:00+00:00', through='2026-12-03T05:00:00+00:00')
+    for there, here, said in ((CORDOBA, 'Asia/Tokyo', f'headings are {CORDOBA}'), (CORDOBA, None, f'Its hours are {CORDOBA}.'),
+                              (None, CORDOBA, 'headings are UTC'), (None, None, 'Its hours are UTC.')):
+        text = harvest.file_question('b', dict(part, timezone=there) if there else part, text='x', timezone=here)
+        assert said in text
 
 
 def test_the_same_story_told_again_in_other_words_is_a_possible_duplicate():
