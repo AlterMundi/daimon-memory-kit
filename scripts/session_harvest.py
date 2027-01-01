@@ -2134,6 +2134,8 @@ def told(answer, said, hours, later, place):
     try:
         first = dt.date.fromisoformat(said + '-01' if MONTH.fullmatch(said) else match[1])
         hour = match and match[2] and dt.time.fromisoformat(match[2])
+        if not 1 < first.year < 9999:  # a day before and one after are counted from it
+            raise ValueError(said)
     except (TypeError, ValueError):
         return dict(why='its date cannot be read')
     since, through = (answer.get(key) and parse_time(answer[key]) for key in ('since', 'through_at'))
@@ -2143,20 +2145,19 @@ def told(answer, said, hours, later, place):
     out = dict(why=f"it was said to be {said}, which is not {'before' if later else 'of'} the time that was asked about")
     last = first if match else local_time.month(first)[1]
     start, end = dt.datetime.combine(first, dt.time()), dt.datetime.combine(last, dt.time()) + dt.timedelta(days=1)
-    if hour and place and not any(inside(place, stay) for stay, *_ in local_time.lived(start, end, hours)):
-        hour = None  # the zone of there is not known, and its day is what was said
+    # Whether the place that was said is of a stay of those days: if the bounds then leave that stay out, so they do the fact.
+    there = bool(place) and any(stay and inside(place, stay) for stay, *_ in local_time.lived(start, end, hours))
+    if hour and ((place and not there)  # the zone of there is not known, and its day is what was said
+                 or not local_time.lived_minute(dt.datetime.combine(first, hour), hours)):  # no clock said it where they were
+        hour = None
     if hour:
-        whole, start = (start, end), dt.datetime.combine(first, hour)
-        end = start + dt.timedelta(minutes=1)
-        if not local_time.lived(start, end, hours):  # no place had it on the day of that trip: its day is what there is
-            hour, (start, end) = None, whole
-    could = local_time.lived(start, end, hours, low, high)
-    if not hour:
-        could = local_time.of_days(could, first, last)
+        could = local_time.lived_minute(dt.datetime.combine(first, hour), hours, low, high)
+    else:
+        could = local_time.of_days(local_time.lived(start, end, hours, low, high), first, last)
     if place:
         could = [one for one in could if one[0] and inside(place, one[0])]
         # Somewhere else on earth, its day is that one from fourteen hours before the one of UTC until twelve after.
-        if not could and (hour or (low and end.replace(tzinfo=dt.timezone.utc) + dt.timedelta(hours=12) <= low)
+        if not could and (hour or there or (low and end.replace(tzinfo=dt.timezone.utc) + dt.timedelta(hours=12) <= low)
                           or start.replace(tzinfo=dt.timezone.utc) - dt.timedelta(hours=14) >= high):
             return out
     elif not could:
@@ -2165,8 +2166,9 @@ def told(answer, said, hours, later, place):
     known = bool(wheres) and all(where == wheres[0] for where in wheres)
     where = wheres[0] if known else dict(place=place) if place else None
     zone = local_time.zone((where or {}).get('timezone') or local_time.usual(hours))
-    if hour and known:
-        ts = start.replace(tzinfo=zone).timestamp()
+    hour = hour and known and len(could) == 1  # said twice by the same clock, it is of its day
+    if hour:
+        ts = could[0][1].timestamp()
     else:
         if known:
             first = max(first, could[0][1].astimezone(zone).date())
@@ -2176,7 +2178,7 @@ def told(answer, said, hours, later, place):
         ts = middle(first, last, zone, high)
         if ts is None:
             return out
-    return dict(ts=int(ts), precision='minute' if hour and known else 'day' if match else 'month',
+    return dict(ts=int(ts), precision='minute' if hour else 'day' if match else 'month',
                 by='its conversation, which told it later' if later else 'its conversation',
                 **(dict(told=int(through.timestamp())) if later else {}), **(dict(location=where) if where else {}))
 

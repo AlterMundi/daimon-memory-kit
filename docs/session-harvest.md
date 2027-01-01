@@ -422,13 +422,17 @@ in a stay nobody knows, and nothing is said.
 
 On the day of a trip the same hour can be of two places, and a moment can be of the last day of one stay and of the first of the
 next. An hour that a conversation says is taken in the place where its person can have been then, in the time that was asked about.
-If that was possible in two, and it does not say which, only the day is kept, without a place.
+If that was possible in two, and it does not say which, only the day is kept, without a place. So is an hour that the clocks of there
+skipped, or had twice, when they changed: it keeps its day, and its place if it is known.
 
 A question keeps the hours that it was written in, and its answer is read with those, also if it comes after a stay was added. The
 records are given their place with the `stays` that the profile has now, so a stay that is added later reaches them with
 `harvest_dates.py`. It takes the time of the record as it is now, not the one of its answer. A record that has only its day or its
-month gets a place if all of it was there and it goes on being that date in the hours of there; `look.place` lists the others, for
-who knows where it was.
+month gets a place if all of it was there and it goes on being that date in the hours of there. Not so the first or the last day of a
+stay, which was in part somewhere else: when an answer is accepted, the time that was asked about can say where it was, and the
+record does not keep that time. `look.place` lists the others, for who knows where it was.
+
+Of a place whose zone is not known, a day that had begun there and not yet at home can be left with no date.
 
 **Before going back to a version earlier than 3.36.0**, take `stays` out of the profile: it is not read there, and the hours of those
 days would be the usual ones, with nothing that says it.

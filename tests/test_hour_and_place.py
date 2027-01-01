@@ -135,7 +135,7 @@ def test_a_month_that_is_all_of_a_stay_or_of_the_time_asked_about_is_there():
 def test_a_record_gets_a_place_only_if_its_time_is_exact_enough(precision, there):
     ts = at('2026-07-15T12:00+09:00')
     assert bool(harvest_dates.lived_in(ts, precision, HOURS)[0]) is there
-    whole = local_time.hours(dict(timezone=CORDOBA, stays=[dict(TOKYO, to='2026-07-31')]))
+    whole = local_time.hours(dict(timezone=CORDOBA, stays=[dict(TOKYO, **{'from': '2026-06-30', 'to': '2026-08-01'})]))
     assert bool(harvest_dates.lived_in(ts, precision, whole)[0]) is (there or precision == 'month')
 
 
@@ -318,11 +318,77 @@ def test_a_question_of_an_earlier_version_takes_the_hours_of_the_profile():
 @pytest.mark.parametrize('ts, precision, place, perhaps', [
     ('2026-07-15T12:00-03:00', 'day', None, True),  # midnight of the 16th there: it would be another day
     ('2026-07-15T09:00-03:00', 'day', 'Kanazawa', False), ('2026-07-25T12:00-03:00', 'day', 'Lima', False),
-    ('2026-07-21T12:00-03:00', 'day', 'Lima', False),  # the day of the trip
+    ('2026-07-21T12:00-03:00', 'day', None, True),  # the day of the trip: for some hours of it they were not there yet
+    ('2026-07-20T09:00-03:00', 'day', None, True), ('2026-07-22T12:00-03:00', 'day', 'Lima', False),
     ('2026-09-01T12:00-03:00', 'day', None, False), ('2026-07-15T12:00-03:00', 'month', None, True)])
 def test_a_day_gets_no_place_in_which_it_would_be_another(ts, precision, place, perhaps):
     stay, might = harvest_dates.lived_in(at(ts), precision, HOURS)
     assert (stay and stay['place'], might) == (place, perhaps)
+
+
+@pytest.mark.parametrize('stay, since, through, said, later', [
+    (LIMA, '2026-12-02T10:00:00+00:00', '2026-12-02T11:00:00+00:00', '2026-07-21 01:10', True),  # at home, or two hours later in Lima
+    (dict(TOKYO, place='London', country='England', timezone='Europe/London'),
+     '2026-07-20T23:05:00+00:00', '2026-07-20T23:50:00+00:00', None, False)])  # they had just left
+def test_what_was_accepted_with_no_place_gets_none_afterwards(stay, since, through, said, later):
+    """What a record keeps is its day, and not the time that was asked about, which is what said that the place is not known."""
+    answer = answered(since, through, stays=[stay])
+    found = harvest.happened(answer, ITEM, said, later=later)
+    assert found['precision'] == 'day' and 'location' not in found
+    assert harvest_dates.lived_in(found['ts'], 'day', local_time.hours(answer)) == (None, True)
+
+
+def test_the_command_lists_a_day_of_the_trip_and_gives_it_no_place(night):  # noqa: F811
+    s = night
+    evening(s)
+    s.export()
+    s.by_hand()
+    configured(s, CORDOBA)
+    before(s)
+    dates(s, apply=True)
+    [(text, was)] = records(s).items()
+    with closing(sqlite3.connect(s.db)) as con, con:
+        con.execute('UPDATE chapters SET event_ts=?, source_metadata_json=?', (
+            at('2026-07-21T12:00-03:00'), json.dumps(dict(was['meta'], date_precision='day'))))
+    for first, placed in (('2026-07-21', False), ('2026-07-20', True)):
+        s.profile['stays'] = [dict(LIMA, **{'from': first})]
+        configured(s, CORDOBA)
+        told = dates(s, apply=True)
+        assert ('written' in told, [one['precision'] for one in told['look']['place']]) == (placed, [] if placed else ['day'])
+        assert (records(s)[text]['location_json'] is not None) is placed
+
+
+NEW_YORK = {'from': '2026-03-01', 'to': '2026-11-10', 'place': 'New York', 'country': 'United States', 'timezone': 'America/New_York'}
+
+
+@pytest.mark.parametrize('since, through, said, expected', [
+    ('2026-03-08T06:00', '2026-03-08T09:00', '2026-03-08 02:15', ('day', None)),  # the clocks skipped it
+    ('2026-03-08T06:00', '2026-03-08T09:00', '2026-03-08 03:15', ('minute', '2026-03-08T07:15+00:00')),
+    ('2026-11-01T06:10', '2026-11-01T06:20', '2026-11-01 01:15', ('minute', '2026-11-01T06:15+00:00')),  # the second one
+    ('2026-11-01T05:10', '2026-11-01T05:20', '2026-11-01 01:15', ('minute', '2026-11-01T05:15+00:00')),
+    ('2026-11-01T06:10', '2026-11-01T06:20', '2026-11-01 01:59', None),  # neither of them is of that time
+    ('2026-11-01T05:00', '2026-11-01T07:00', '2026-11-01 01:15', ('day', None))])  # any of the two
+def test_a_minute_is_one_that_the_clock_had_in_the_time_that_was_asked_about(since, through, said, expected):
+    answer = answered(since + ':00+00:00', through + ':00+00:00', stays=[NEW_YORK])
+    found = harvest.happened(answer, ITEM, said)
+    if expected is None:
+        assert 'not of the time' in found['why']
+        return
+    precision, when = expected
+    assert found['precision'] == precision and found['location']['place'] == 'New York'
+    assert local_time.stamp(dt.datetime.fromtimestamp(found['ts'], dt.timezone.utc), local_time.hours(answer)).startswith(said[:10])
+    assert when is None or found['ts'] == at(when)
+
+
+def test_a_day_of_a_place_that_had_not_begun_there_is_not_taken():
+    answer = answered('2026-07-21T04:00:00+00:00', '2026-07-21T04:20:00+00:00', stays=[LIMA])  # in Lima it began at 05:00
+    for later in (False, True):
+        assert 'why' in harvest.happened(answer, ITEM, '2026-07-21', later=later, place='Lima, Peru')
+
+
+@pytest.mark.parametrize('said', ['9999-12', '9999-12-31', '0001-01-01', '0001-01'])
+def test_a_date_at_the_end_of_the_calendar_cannot_be_read(said):
+    assert 'cannot be read' in harvest.happened(asked(), ITEM, said, later=True)['why']
 
 
 def test_a_record_that_was_corrected_gets_the_place_of_its_own_time(night):  # noqa: F811
