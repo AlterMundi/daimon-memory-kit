@@ -2134,6 +2134,8 @@ def test_an_answer_about_other_turns_is_written_once_what_could_not_be_read_is(n
     take(s, renewed, lesson(ASK))
     apply(s)
     assert s.rows() == [] and saved_broken(s, other)[renewed]['unread_before'] == [other.stem]
+    [(_, line)] = harvest.not_applied(s.profile, {}, '')
+    assert 'once that file is repaired, it is written by itself' in line and '--drop' not in line
     other.write_text(json.dumps(dict(request_id=other.stem, session_id='core:elsewhere:100:9~1', destination='100:9', items=[],
                                      through_turn=5, through_at=s.at.isoformat(), answered_at=s.at.isoformat())))
     apply(s)
