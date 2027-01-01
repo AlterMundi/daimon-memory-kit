@@ -62,7 +62,7 @@ class Being:
 
     def closes(self, day=DAY, **more):
         sueno_watch.write_json(self.file, dict(dict(
-            day=day, closed_at=self.now.isoformat(), we=dict(state='whole', missing=[]),
+            day=day, closed_at=self.now.isoformat(), we=dict(state='whole', missing=[]), tribe=dict(state='no_automatic_step'),
             backup=dict(bytes=1_860_000_000, created_at=self.now.isoformat())), **more))
 
     def sleeps(self, *lines, state='done', **more):
@@ -143,7 +143,7 @@ def test_a_try_that_goes_on_is_waited_for_until_the_cut(being):
         assert 'The day did not close. The try of the latest hour did not close it: it goes on' in text
     being.at(22).closes(trigger='latest', we=dict(state='not_whole', missing=['laptop']))
     being.tries(latest=dict(result='closed', **{k: v for k, v in json.loads(being.file.read_text()).items()
-                                                if k in ('closed_at', 'we', 'backup')}))
+                                                if k in ('closed_at', 'we', 'tribe', 'backup')}))
     assert being.check() == []  # what ends after the cut is not a second sending
     # The next day says it once, with its date, also when its own close wrote the file over.
     for hours, times in ((25, 1), (49, 0)):
@@ -187,9 +187,44 @@ def test_a_day_with_no_sleep_is_told_with_the_rest(being):
     being.at(11).closes(we=dict(state='not_whole', missing=['laptop']))
     [text] = being.check()
     for said in ('**Sleep.**\nThere was none.', 'It was not whole. Missing: laptop.',
-                 '**The tribe.** What others share was not read',
+                 '**The tribe.** What others share is not read: it is not turned on',
                  '**Backup.** Verified', '(1.86 GB)'):
         assert said in text, text
+
+
+def member(state='read', reasons=(), came=(), gone=(), **more):
+    return dict(dict(state=state, reasons=list(reasons), came=list(came), came_all=len(came), gone=list(gone), gone_all=len(gone),
+                     refused=0), **more)
+
+
+def test_what_the_tribe_shared_is_told_with_who_and_what(being):
+    gone = [dict(place='https://o.example/old', withdrawn=True, seen_at='2026-01-02T12:00:00+00:00'),
+            dict(place='https://o.example/lost', withdrawn=False, seen_at=None)]
+    being.at(1).closes(tribe=dict(state='not_whole', members=dict(
+        olive=member(came=['https://o.example/new'], came_all=3, gone=gone, refused=1),
+        emma=member('not_read', ['no_route']), ours=dict(state='own', reason=None, withheld=dict(holds_a_fork=2)))))
+    [text] = being.check()
+    assert """**The tribe.** Not all that others share could be read.
+- olive: 3 new, kept apart until they are judged: https://o.example/new, and 2 more.
+- olive withdrew: https://o.example/old (last seen on 2026-01-02).
+- olive no longer offers: https://o.example/lost.
+- olive: 1 could not be taken.
+- emma: not read (no_route).
+- Of what we share, 2 sources are not offered (holds_a_fork).
+
+**Backup.**""" in text
+    assert being.sent()[-1]['payload']['wake'] is False
+
+
+def test_what_the_first_try_brought_from_the_tribe_is_told_with_the_second(being):
+    quiet = dict(state='whole', members=dict(olive=member()))
+    being.at(11).tries(sleep=dict(result='not_closed', reason='the backup did not run', tribe=dict(
+        state='whole', members=dict(olive=member(came=['https://o.example/new'])))), latest={})
+    being.closes(trigger='latest', tribe=quiet)
+    [text] = being.check()
+    assert 'olive: 1 new' in text and 'Nothing new.' not in text
+    being.at(25).closes(day_close.day_of(being.now), tribe=quiet)
+    assert '**The tribe.** What others share was read. Nothing new.' in being.check()[0]
 
 
 def test_a_day_in_which_nothing_could_start_says_so_at_the_cut(being):

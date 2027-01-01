@@ -60,7 +60,17 @@ WORDS = dict(
             not_run='The exchange did not run.', unknown='What the exchange did could not be read.',
             no_other_bodies='There are no others.', none='It was not reached.', going='It has not ended: it is told tomorrow.',
             unsure='It is not known whether it ran.'),
-        tribe='**The tribe.**', not_read='What others share was not read: no being can read yet what another one publishes.',
+        tribe='**The tribe.**', tribe_states=dict(
+            whole='What others share was read.', not_whole='Not all that others share could be read.',
+            no_automatic_step='What others share is not read: it is not turned on for this being.',
+            unknown='What others share could not be read.', none='It was not reached.',
+            going='It has not ended: it is told tomorrow.', unsure='It is not known whether it was read.'),
+        no_news='Nothing new.', came='{who}: {n} new, kept apart until they are judged: {places}.',
+        withdrawn='{who} withdrew: {places}.', not_offered='{who} no longer offers: {places}.',
+        seen='{place} (last seen on {day})',
+        refused='{who}: {n} could not be taken.', not_read='{who}: not read ({why}).', in_part='{who}: read in part ({why}).',
+        unknown_reading='{who}: what came of the reading is not known ({why}).',
+        withheld='Of what we share, {n} sources are not offered ({why}).', not_served='What we share is not offered ({why}).',
         backup='**Backup.**', verified='Verified, of {at} ({size} GB).', copies=dict(
             none='None was verified for this day.', going='It has not ended: it is told tomorrow.',
             unsure='It is not known whether one was made.')),
@@ -92,7 +102,18 @@ WORDS = dict(
             not_run='El intercambio no corrió.', unknown='No se pudo leer qué hizo el intercambio.',
             no_other_bodies='No hay otros.', none='No se llegó a ese paso.', going='No terminó: se cuenta mañana.',
             unsure='No se sabe si corrió.'),
-        tribe='**La tribu.**', not_read='No se leyó lo que comparten otros: todavía ningún ser puede leer lo que otro publica.',
+        tribe='**La tribu.**', tribe_states=dict(
+            whole='Se leyó lo que comparten otros.', not_whole='No se pudo leer todo lo que comparten otros.',
+            no_automatic_step='No se lee lo que comparten otros: no está encendido para este ser.',
+            unknown='No se pudo leer lo que comparten otros.', none='No se llegó a ese paso.',
+            going='No terminó: se cuenta mañana.', unsure='No se sabe si se leyó.'),
+        no_news='Nada nuevo.', came='{who}: {n} para decidir, aparte hasta entonces: {places}.',
+        withdrawn='{who} retiró: {places}.', not_offered='{who} ya no ofrece: {places}.',
+        seen='{place} (visto por última vez el {day})',
+        refused='{who}: {n} no se pudieron tomar.', not_read='{who}: sin leer ({why}).', in_part='{who}: leído en parte ({why}).',
+        unknown_reading='{who}: no se sabe qué dejó la lectura ({why}).',
+        withheld='De lo que compartimos, {n} fuentes no se ofrecen ({why}).',
+        not_served='Lo que compartimos no se ofrece ({why}).',
         backup='**Backup.**', verified='Verificado, de las {at} ({size} GB).', copies=dict(
             none='No quedó ninguno verificado de este día.', going='No terminó: se cuenta mañana.',
             unsure='No se sabe si se hizo uno.')))
@@ -259,8 +280,8 @@ def sleep_lines(lines, say, whole=True):
 
 
 def closing_lines(tries, say, late=False):
-    """(how the day closed, with each try that did not close it; the line of /we; the one of the backup), from how each asking
-    went. Of a day that was told before (`late`), only what these say."""
+    """(how the day closed, with each try that did not close it; the line of /we; those of the tribe; the one of the
+    backup), from how each asking went. Of a day that was told before (`late`), only what these say."""
     done = next((one for one in tries.values() if one['how'] == 'closed'), None)
     hows = {one['how'] for one in tries.values()}
     lines = [say['tried'].format(when=say['when'][when], why=say['why'].get(one['how']) or one.get('reason') or one['how'])
@@ -279,7 +300,40 @@ def closing_lines(tries, say, late=False):
     copy = say['verified'].format(at=clock(iso_time(copy['created_at'])), size=round(copy['bytes'] / 1e9, 2)) if copy else \
         say['copies'][not_seen]
     return lines, [f"{say['we']} " + say['we_states'][we['state']].format(missing=', '.join(we.get('missing', [])))], \
-        [f"{say['backup']} {copy}"]
+        tribe_lines(tries, say, not_seen), [f"{say['backup']} {copy}"]
+
+
+def tribe_lines(tries, say, not_seen):
+    """What the tribe shared, of each try that read it: what the first one brought does not come again in the second."""
+    read = [one['tribe'] for one in tries.values() if 'tribe' in one]
+    lines = [line for one in read for who, what in one.get('members', {}).items() for line in member_lines(who, what, say)]
+    lines = list(dict.fromkeys(lines))  # who did not answer either time is said once
+    state = read[-1]['state'] if read else not_seen
+    quiet = f" {say['no_news']}" if state == 'whole' and not lines else ''
+    return [f"{say['tribe']} {say['tribe_states'][state]}{quiet}", *lines]
+
+
+def member_lines(who, what, say):
+    if what['state'] == 'own':
+        why = ', '.join(what['withheld'])
+        return ([say['not_served'].format(why=what['reason'])] if what['reason'] else []) + (
+            [say['withheld'].format(n=sum(what['withheld'].values()), why=why)] if why else [])
+
+    def places(named, every):
+        return ', '.join(named) + (f", {say['more'].format(n=every)}" if every > 0 else '')
+    lines = [] if what['state'] == 'read' else [
+        say['unknown_reading' if what['state'] == 'unknown' else what['state']].format(who=who, why=', '.join(what['reasons']))]
+    if what.get('came'):
+        lines.append(say['came'].format(who=who, n=what['came_all'], places=places(
+            what['came'], what['came_all'] - len(what['came']))))
+    rest = what.get('gone_all', 0) - len(what.get('gone', []))
+    for key, withdrawn in (('withdrawn', True), ('not_offered', False)):
+        named = [say['seen'].format(place=one['place'], day=iso_time(one['seen_at']).astimezone(sueno_watch.ART).strftime(
+            say['date'])) if one['seen_at'] else one['place'] for one in what.get('gone', []) if one['withdrawn'] == withdrawn]
+        if named:
+            lines.append(say[key].format(who=who, places=places(named, rest)))
+            rest = 0
+    return lines + ([say['refused'].format(who=who, n=what['refused'])] if what.get('refused') else [])
 
 
 def skill_lines(cfg, day, say, before):
@@ -317,8 +371,8 @@ def late_lines(cfg, kept, say):
         news = {when: x for when, x in day_close.outcomes(cfg, day).items()
                 if x['how'] != 'going' and x['how'] != one['closing'].get(when)}
         if news:
-            what, we, copy = closing_lines(news, say, late=True)
-            lines.append(' '.join([say['late'].format(day=date(say, day)), *what, *we, *copy]))
+            what, we, shared, copy = closing_lines(news, say, late=True)
+            lines.append(' '.join([say['late'].format(day=date(say, day)), *what, *we, *shared, *copy]))
             told[day] = dict(one['closing'], **{when: x['how'] for when, x in news.items()})
     return lines, told
 
@@ -329,7 +383,7 @@ def compose(cfg, kept, day):
     say = WORDS[settings(cfg).get('language', 'en')]
     nights = harvest.state_paths(profile)[3]
     tries = day_close.outcomes(cfg, day)
-    lines, we, copy = closing_lines(tries, say)
+    lines, we, shared, copy = closing_lines(tries, say)
     late, closing = late_lines(cfg, kept, say)
     out = [f"**{say['title'].format(day=date(say, day))}**", ' '.join(lines)]
     warned = [old for old, one in kept['days'].items() if one['result'] in say['sending'] and not one.get('said_in')]
@@ -353,7 +407,7 @@ def compose(cfg, kept, day):
     out.append('\n'.join(block))
     skills, orders, receipts = skill_lines(cfg, day, say, kept['skills'])
     out += ['\n'.join([say['skills'], *skills])] if skills else []
-    out += [*we, f"{say['tribe']} {say['not_read']}", *copy]
+    out += [*we, '\n- '.join(shared), *copy]
     if orders:
         out.append(JUDGE.format(nights=nights, orders=orders))
     closing[day] = {when: one['how'] for when, one in tries.items()}

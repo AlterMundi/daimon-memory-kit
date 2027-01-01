@@ -3,11 +3,12 @@
 A being's memory grows in the sleep and in the exchange with its other bodies, and is kept by the backup. With a clock of its
 own for each, what a sleep wrote after the backup's hour was only in the copy of the next day. Here they go one after another:
 
-    a sleep ends → exchange with the other bodies → backup → one file that says that the day is closed
+    a sleep ends → exchange with the other bodies → what the tribe shares → backup → one file that says that the day is closed
 
-The steps are the units that already did them: `dmk-we-exchange.service` ([docs](we-exchange.md)) and the worker that makes the
-backup, `hmk-memory-worker.service`. `dmk-day-close.service` runs `scripts/day_close.py run`, which starts each one, waits for its
-end and reads what that run left written. It has no model, makes no copy and changes no retention.
+The steps are the units that already did them: `dmk-we-exchange.service` ([docs](we-exchange.md)) and the worker that makes
+the backup, `hmk-memory-worker.service`. The one of the tribe has no unit: it is a few questions, asked here.
+`dmk-day-close.service` runs `scripts/day_close.py run`, which starts each one, waits for its end and reads what that run left
+written. It has no model, makes no copy and changes no retention.
 
 ## When
 
@@ -51,7 +52,7 @@ wait for it. It has no text of a memory.
 {"schema": "dmk.day-close/v1", "day": "2026-12-31", "state": "closed", "trigger": "sleep", "closed_at": "…",
  "sleep": {"state": "done", "ended_at": "…"},
  "we": {"state": "not_whole", "ended_at": "…", "missing": ["laptop"]},
- "tribe": {"state": "no_automatic_step"},
+ "tribe": {"state": "whole", "ended_at": "…", "members": {"olive": {"state": "read", "came": ["https://…"], "…": "…"}}},
  "backup": {"state": "verified", "name": "baseline-….sqlite", "sha256": "…", "bytes": 0, "created_at": "…"}}
 ```
 
@@ -60,7 +61,8 @@ wait for it. It has no text of a memory.
 - `we`: `whole`, only if each of the other bodies was brought whole in this run; `not_whole`, with who is missing; `failed`;
   `not_run`, also when a condition of its unit held it; `unknown`, if what it did could not be read; or `no_other_bodies`. None of
   them holds the backup or the file.
-- `tribe`: what is learned with others has no automatic step yet. This is its place, and the file does not say that it was done.
+- `tribe`: `whole`, if each member was read whole; `not_whole`, with what came of each; `unknown`, if the step itself failed; or
+  `no_automatic_step`, without its block. None of them holds the backup or the file.
 - `backup`: always `verified`. The worker says that this run's backup phase ended well, no attempt is left open, and the copy was
   begun after the exchange; or it is of before and the memory is known to be as it was then.
 
@@ -71,6 +73,24 @@ If that cannot be proved the file is not written, the unit fails and says why in
 `dmk-day-close.service`: it has no timer of its own, and systemd forgets one that ended. That a day was not closed is said by the
 [report of the day](daily-report.md); the backup has its own alert.
 
+## The tribe
+
+`scripts/tribe_reading.py` asks each member that the configuration names, once, with daimon-matrix's `source pull --member`. What
+that member published as `tribe-shared` and is new lands in quarantine in this body, signed by its author. Nothing is used by
+arriving: no model runs, no memory is written and nobody is woken. The record of the day keeps, for each member:
+
+- `came`: where each new one says that it is from, as its author wrote it; 12 at most, and `came_all` is how many there were.
+- `gone`: what it no longer offers, `withdrawn` or not, and when it was last seen. It is told once.
+- `refused`: how many could not be taken.
+- `state`: `read`, `in_part`, `not_read`, or `unknown` if no answer came: then something may have arrived that is not told. With
+  `reasons`. It is asked again the next day, not before.
+
+If the being names itself, what comes is which of its own sources are not offered, and why. The step has 15 minutes for all the
+members; the time of the backup is apart.
+
+Once a body has read another being, an earlier daimon-matrix can fail on its sources: turn this on only when that version is not
+what the body would go back to.
+
 ## Configuration
 
 In [`sueno.json`](sueno.md#configuration); without the block nothing of this runs:
@@ -78,7 +98,14 @@ In [`sueno.json`](sueno.md#configuration); without the block nothing of this run
     "day": {"file": "/abs/day-closed.json", "worker_profile": "/abs/worker.json", "we_config": "/abs/we.json"}
 
 `worker_profile` is the one of the worker that makes the backup: its `database`, `snapshots` and `state_dir` are read. `we_config`
-is left out by a being with no other bodies. The unit is in `templates/systemd/`. With this on, `dmk-we-exchange.timer` is
+is left out by a being with no other bodies. To read others, `day` has also:
+
+    "tribe": {"command": ["/abs/daimon", "--socket", "/abs/matrix.sock", "--client-config", "/abs/sources/client.json"],
+              "key_file": "/abs/sources/capability.key", "members": {"olive": "dm:being:v1:…"}}
+
+with the socket of the body and its `sources` client, not the one of the tribe's conversation.
+
+The unit is in `templates/systemd/`. With this on, `dmk-we-exchange.timer` is
 disabled. The worker's own timer stays, moved to after 20:00 UTC: it makes the copy also if all this fails.
 
 To go back: take the block out and enable `dmk-we-exchange.timer`.

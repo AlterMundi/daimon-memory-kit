@@ -136,6 +136,72 @@ def test_a_day_with_everything(being):
     assert being.close() == 0 and being.started == []
 
 
+OLIVE = 'dm:being:v1:' + 'O' * 43
+
+
+def reads_others(being, monkeypatch, answers):
+    """This being reads one other; `answers` says what each asking gives."""
+    import tribe_reading
+    being.day['tribe'] = dict(command=['daimon', '--client-config', '/c'], key_file='/k', members=dict(olive=OLIVE))
+    being.save()
+    asked = []
+
+    def ask(_, member):
+        asked.append(member)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(tribe_reading, 'ask', ask)
+    return asked
+
+
+def reading(*came, state='read', reason=None, gone=()):
+    return dict(member=OLIVE, state=state, reason=reason, sources=[dict(
+        state=state, reason=reason, last_whole_reading_ms=1, not_offered=list(gone), publications=[
+            dict(publication_id=uri, source_uri=uri, outcome='admitted-to-quarantine', reason_codes=[]) for uri in came])])
+
+
+def test_what_the_tribe_shares_is_read_between_the_exchange_and_the_backup(being, monkeypatch):
+    asked = reads_others(being, monkeypatch, [reading('https://olive.example/one')])
+    being.watch(30 * MIN)
+    assert being.check() == [day_close.UNIT] and being.close() == 0
+    assert asked == [OLIVE] and being.started == STEPS
+    said = being.said()['tribe']
+    assert said['state'] == 'whole' and said['members']['olive']['came'] == ['https://olive.example/one']
+    assert day_close.outcomes(being.cfg, being.said()['day'])['sleep']['tribe'] == said
+
+
+@pytest.mark.parametrize('wrong', [ValueError('it did not answer in time'), KeyError('a memory'), reading(
+    state='not_read', reason='no_route'), dict(member=OLIVE, state='read')])
+def test_a_reading_that_goes_wrong_holds_no_backup(being, monkeypatch, wrong):
+    reads_others(being, monkeypatch, [wrong])
+    being.watch(30 * MIN)
+    assert being.check() == [day_close.UNIT] and being.close() == 0
+    said = being.said()
+    assert said['backup']['state'] == 'verified' and said['tribe']['state'] == 'not_whole'
+    assert 'a memory' not in json.dumps(said)
+
+
+def test_what_came_is_kept_when_the_backup_after_it_fails(being, monkeypatch):
+    reads_others(being, monkeypatch, [reading('https://olive.example/one'), reading()])
+    good, being.units[day_close.WORKER] = being.units[day_close.WORKER], lambda: 1
+    being.watch(30 * MIN)
+    assert being.check() == [day_close.UNIT] and being.close() == 1
+    being.units[day_close.WORKER], being.latest_in = good, -MIN
+    assert being.check() == [day_close.UNIT] and being.close() == 0
+    both = day_close.outcomes(being.cfg, being.said()['day'])
+    came = [both[when]['tribe']['members']['olive']['came'] for when in ('sleep', 'latest')]
+    assert came == [['https://olive.example/one'], []]
+
+
+def test_the_steps_fit_in_the_time_of_their_unit():
+    import tribe_reading
+    unit = (ROOT / 'templates/systemd/dmk-day-close.service').read_text()
+    hours = int(re.search(r'^TimeoutStartSec=(\d+)h$', unit, re.M)[1])
+    assert day_close.PIPELINE_SECONDS + 2 * day_close.STEP_SECONDS + tribe_reading.READING_SECONDS < hours * 3600
+
+
 def test_a_day_with_no_sleep_is_closed_at_the_latest_hour(being):
     being.watch(dt.timedelta(days=2))
     assert being.check() == []
