@@ -96,10 +96,10 @@ What from this conversation since {since} is worth keeping? Answer only from wha
 here; say "nothing new" if that is the case. Nothing said before that moment is asked, even if this
 session still holds it (a history it was handed): leave it out.
 {scope}
-Give in "happened" when what a dmk item tells happened, as YYYY-MM-DD or YYYY-MM-DD HH:MM. Leave it out if this
-conversation does not say it: the time of this question is never the answer. If it happened before this period and was
-only told in it, give when it happened, and "told_later":"yes". Give "place" only if the conversation says that it
-happened away from where your person lives, and where; never guess it.
+Give in "happened" when what a dmk item tells happened, as YYYY-MM-DD HH:MM, as YYYY-MM-DD or, if only its month is
+known, as YYYY-MM. Leave it out if this conversation does not say it: the time of this question is never the answer.
+If it happened before this period and was only told in it, give when it happened, and "told_later":"yes". Give "place"
+only if the conversation says that it happened away from where your person lives, and where; never guess it.
 Check memory with dmk_recall. In the block, a dmk item has destination "dmk"; a project item has kind
 "project" and destination "project", and this conversation keeps it in its own project record.
 Other destinations: skill_change (name the shared skill), new_skill, context (role contract or AGENTS),
@@ -111,7 +111,7 @@ decisions, state and traps from this period, the project items included. List wh
 or give "project_updates":"nothing to update". This harvest never writes project files itself.
 Do not include secrets, tokens, private keys or credentials.
 End with one block, exactly:
-<harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","title":"optional, for dmk: a short title saying what this memory is about, in the language of the text","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","happened":"for dmk: YYYY-MM-DD or YYYY-MM-DD HH:MM, if known","told_later":"optional, yes: it happened before this period","place":"optional: City, Country","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
+<harvest>{{"items":[{{"kind":"milestone|first_idea|people|lesson|experience|project","text":"...","title":"optional, for dmk: a short title saying what this memory is about, in the language of the text","destination":"dmk|project|skill_change|new_skill|context|experiment","why_durable":"for dmk: one line","happened":"for dmk: YYYY-MM-DD HH:MM, YYYY-MM-DD or YYYY-MM, if known","told_later":"optional, yes: it happened before this period","place":"optional: City, Country","context":"for first_idea: where, who, what it connects to","target":"optional skill/file/experiment","corrects":"optional earlier belief this corrects","already_in":"optional UID of the record this adds to"}}],"project_updates":[{{"where":"...","what":"...","items":[1]}}]}}</harvest>"""
 QUESTIONNAIRE = QUESTIONNAIRE.replace('{scope}', dmk_scope.SCOPE)  # the one scope text, never a copy
 
 EARLIER = ('\n{count} turn(s) of that time, the last one of {until}, were lived in an earlier session of this same conversation, '
@@ -2081,6 +2081,7 @@ def came_from(item, given, marks):
 
 
 HAPPENED = re.compile(r'(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?')
+MONTH = re.compile(r'\d{4}-\d{2}')
 
 
 def happened(answer, item, said=None, *, later=False, place=None):
@@ -2103,6 +2104,8 @@ def happened(answer, item, said=None, *, later=False, place=None):
         if len(days) == 2 and days[0] == days[1] and not later:
             found = dict(ts=int(local_time.noon(dt.date.fromisoformat(days[0]), hours).timestamp()), precision='day',
                          by='the one day asked about')
+    if found and found.get('precision') == 'month':
+        return found
     found = found or dict(why='it was told later, and its day was not said' if later else
                           'the hours of its events are not kept' if came.get('events') else 'nothing says it')
     stay = 'ts' in found and local_time.stay_at(dt.datetime.fromtimestamp(found['ts'], dt.timezone.utc), hours)
@@ -2119,8 +2122,33 @@ def inside(place, stay):
     return city.strip() if city.strip() and country.strip().casefold() == stay['country'].casefold() else None
 
 
+def told_month(answer, said, hours, later, place):
+    """The same when only the month is known. Of a month that was in part in a stay it is not known where it was, unless it is said."""
+    try:
+        first, last = local_time.month(dt.date.fromisoformat(said + '-01'))
+    except ValueError:
+        return dict(why='its date cannot be read')
+    since, through = (answer.get(key) and dt.date.fromisoformat(local_day(answer, answer[key])) for key in ('since', 'through_at'))
+    if not through or not (since or later):
+        return dict(why=f'it was said to be {said}, and what was asked kept no beginning')
+    first, last = first if later else max(first, since), min(last, through)
+    if first > last:
+        return dict(why=f'it was said to be {said}, which is not of the time that was asked about')
+    stay = local_time.stay_of(first, last, hours)
+    if place:
+        stay = next((one for one in local_time.stays_on(first, last, hours) if inside(place, one)), None)
+    if stay:
+        first, last = max(first, dt.date.fromisoformat(stay['from'])), min(last, dt.date.fromisoformat(stay['to']))
+    where = local_time.location(stay, inside(place, stay)) if stay else dict(place=place) if place else None
+    return dict(ts=int(local_time.noon(min(max(first.replace(day=15), first), last), hours).timestamp()), precision='month',
+                by='its conversation, which told it later' if later else 'its conversation',
+                **(dict(told=int(parse_time(answer['through_at']).timestamp())) if later else {}), **(dict(location=where) if where else {}))
+
+
 def told(answer, said, hours, later, place):
     """What a conversation says of when it happened, as `happened` gives it."""
+    if MONTH.fullmatch(said):
+        return told_month(answer, said, hours, later, place)
     match = HAPPENED.fullmatch(said)
     try:
         date, hour = dt.date.fromisoformat(match[1]), match[2] and dt.time.fromisoformat(match[2])

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import deep_recall
+import harvest_dates
 import local_time
 import session_harvest as harvest
 from tests.test_harvest_dates import CORDOBA, ITEM, answered, at, before, configured, dates, evening, records  # noqa: F401
@@ -16,11 +17,11 @@ from tests.test_session_harvest import NOW, core_profile, profile, real_pool, sa
 from tests.test_sueno import nights  # noqa: F401 - fixture
 from tests.test_sueno_writes import DAY, alone  # noqa: F401 - fixture
 
-TOKYO = {'from': '2026-07-01', 'to': '2026-07-20', 'place': 'Kanazawa', 'country': 'Japan', 'timezone': 'Asia/Tokyo', 'whose': 'Nic'}
-LIMA = {'from': '2026-07-21', 'to': '2026-08-02', 'place': 'Lima', 'country': 'Peru', 'timezone': 'America/Lima', 'whose': 'Nic'}
+TOKYO = {'from': '2026-07-01', 'to': '2026-07-20', 'place': 'Kanazawa', 'country': 'Japan', 'timezone': 'Asia/Tokyo'}
+LIMA = {'from': '2026-07-21', 'to': '2026-08-02', 'place': 'Lima', 'country': 'Peru', 'timezone': 'America/Lima'}
 LIFE = dict(timezone=CORDOBA, stays=[TOKYO, LIMA])
 HOURS = local_time.hours(LIFE)
-THERE = dict(place='Kanazawa', country='Japan', timezone='Asia/Tokyo', whose='Nic')
+THERE = dict(place='Kanazawa', country='Japan', timezone='Asia/Tokyo')
 
 
 def moment(text):
@@ -50,7 +51,7 @@ def test_a_day_that_is_named_is_of_where_its_person_was():
     (dict(stays={}), 'list'), (dict(stays=[dict(TOKYO, timezone='Tokyo')]), 'IANA'), (dict(stays=[dict(TOKYO, to='2026-06-30')]), 'first and last'),
     (dict(stays=[dict(TOKYO, to='2026-7-20')]), 'first and last'), (dict(stays=[dict(TOKYO, to='20260720')]), 'first and last'),
     (dict(stays=[LIMA, TOKYO]), 'in order'), (dict(stays=[TOKYO, dict(LIMA, **{'from': '2026-07-20'})]), 'no day'),
-    (dict(stays=[{k: v for k, v in TOKYO.items() if k != 'whose'}]), 'objects'), (dict(stays=[dict(TOKYO, place=' ')]), 'text'),
+    (dict(stays=[{k: v for k, v in TOKYO.items() if k != 'country'}]), 'objects'), (dict(stays=[dict(TOKYO, place=' ')]), 'text'),
     (dict(timezone=None), 'needs timezone')])
 def test_stays_that_cannot_be_told_are_refused_when_the_profile_loads(core_profile, tmp_path, change, says):  # noqa: F811
     with pytest.raises(ValueError, match=says):
@@ -96,6 +97,42 @@ def test_what_was_told_later_is_of_when_and_where_it_happened():
     assert 'its day was not said' in harvest.happened(asked('2026-12-02T10:00:00+00:00', '2026-12-02T12:00:00+00:00'), ITEM, later=True)['why']
 
 
+@pytest.mark.parametrize('said, place, day, location', [
+    ('2026-07', None, '2026-07-15T12:00+09:00', None),  # of two stays: where is not known
+    ('2026-07', 'Uozu, Japan', '2026-07-15T12:00+09:00', dict(THERE, place='Uozu')),
+    ('2026-07', 'Cusco, Peru', '2026-07-21T12:00-05:00', dict(place='Cusco', country='Peru', timezone='America/Lima')),
+    ('2026-07', 'Seoul, Korea', '2026-07-15T12:00+09:00', dict(place='Seoul, Korea')),
+    ('2026-08', None, '2026-08-15T12:00-03:00', None), ('2026-12', None, '2026-12-02T12:00-03:00', None),
+    ('2026-10', None, '2026-10-15T12:00-03:00', None)])
+def test_of_a_month_only_what_is_known_is_kept(said, place, day, location):
+    later = asked('2026-12-02T10:00:00+00:00', '2026-12-03T02:00:00+00:00')
+    told = harvest.happened(later, ITEM, said, later=True, place=place)
+    assert told == dict(ts=at(day), precision='month', by='its conversation, which told it later', told=at('2026-12-03T02:00+00:00'),
+                        **(dict(location=location) if location else {}))
+    for never in ('2027-01', '2026-13'):
+        assert 'why' in harvest.happened(later, ITEM, never, later=True, place=place)
+
+
+def test_a_month_that_is_all_of_a_stay_or_of_the_time_asked_about_is_there():
+    long = dict(TOKYO, **{'from': '2026-06-10', 'to': '2026-08-19'})
+    answer = dict(answered('2026-12-02T10:00:00+00:00', '2026-12-03T02:00:00+00:00'), stays=[long])
+    assert harvest.happened(answer, ITEM, '2026-07', later=True)['location'] == THERE
+    assert 'location' not in harvest.happened(answer, ITEM, '2026-06', later=True)
+    within = harvest.happened(asked('2026-07-02T10:00:00+00:00', '2026-07-09T10:00:00+00:00'), ITEM, '2026-07')
+    assert within == dict(ts=at('2026-07-09T12:00+09:00'), precision='month', by='its conversation', location=THERE)
+    assert 'not of the time' in harvest.happened(asked(), ITEM, '2026-06')['why']
+    assert 'no beginning' in harvest.happened(dict(asked(), since=None), ITEM, '2026-07')['why']
+
+
+@pytest.mark.parametrize('precision, there', [(None, True), ('minute', True), ('hour', True), ('day', True), ('month', False),
+                                              ('year', False), ('range', False)])
+def test_a_record_gets_a_place_only_if_its_time_is_exact_enough(precision, there):
+    ts = at('2026-07-15T12:00+09:00')
+    assert bool(harvest_dates.lived_in(ts, precision, HOURS)) is there
+    whole = local_time.hours(dict(timezone=CORDOBA, stays=[dict(TOKYO, to='2026-07-31')]))
+    assert bool(harvest_dates.lived_in(ts, precision, whole)) is (there or precision == 'month')
+
+
 def test_nothing_is_said_of_a_place_at_home_nor_after_a_return_that_is_not_known():
     home = asked('2026-08-01T00:00:00+00:00', '2026-08-20T00:00:00+00:00')
     assert harvest.happened(home, ITEM, '2026-08-03') == dict(ts=at('2026-08-03T12:00-03:00'), precision='day', by='its conversation')
@@ -113,7 +150,7 @@ def test_an_answer_says_that_it_was_told_later(said, later):
 
 def test_the_record_of_a_stay_says_its_place_and_goes_to_the_memory_with_it(night):  # noqa: F811
     s = night
-    stay = {'from': '2026-11-20', 'to': '2026-11-30', 'place': 'Kanazawa', 'country': 'Japan', 'timezone': 'Asia/Tokyo', 'whose': 'Nic'}
+    stay = {'from': '2026-11-20', 'to': '2026-11-30', 'place': 'Kanazawa', 'country': 'Japan', 'timezone': 'Asia/Tokyo'}
     s.profile['stays'] = [stay]
     configured(s, CORDOBA)
     evening(s)
@@ -178,5 +215,7 @@ def test_a_recall_says_when_it_was_as_who_lived_it():
     assert deep_recall.event_time(record, CORDOBA) == dict(at='2026-12-02 22:20', until='2026-12-02 22:21', timezone=CORDOBA)
     day = dict(record, origin=dict(source=dict(date_precision='day')), location_json=json.dumps(THERE))
     assert deep_recall.event_time(day, CORDOBA) == dict(at='2026-12-03', timezone='Asia/Tokyo', place='Kanazawa')
+    for precision, says in (('month', '2026-12'), ('year', '2026')):
+        assert deep_recall.event_time(dict(record, origin=dict(source=dict(date_precision=precision))), CORDOBA)['at'] == says
     assert deep_recall.event_time(dict(record, event_ts=None)) is None
     assert deep_recall.event_time(dict(record, location_json='{"timezone": "nowhere"}')) is None

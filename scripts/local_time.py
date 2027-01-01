@@ -11,7 +11,7 @@ import datetime as dt
 import zoneinfo
 from typing import NamedTuple
 
-STAY = ('from', 'to', 'place', 'country', 'timezone', 'whose')
+STAY = ('from', 'to', 'place', 'country', 'timezone')
 
 
 class Life(NamedTuple):
@@ -75,6 +75,21 @@ def stay_at(at, hours):
                  if stay['from'] <= at.astimezone(zone(stay['timezone'])).date().isoformat() <= stay['to']), None)
 
 
+def stay_of(first, last, hours):
+    """The stay that has all the days between two dates, or None: part of them in it does not say that it was there."""
+    return next((stay for stay in _stays(hours) if stay['from'] <= first.isoformat() and last.isoformat() <= stay['to']), None)
+
+
+def stays_on(first, last, hours):
+    """The stays with any of the days between two dates."""
+    return [stay for stay in _stays(hours) if stay['from'] <= last.isoformat() and first.isoformat() <= stay['to']]
+
+
+def month(date):
+    """Its first and its last day."""
+    return date.replace(day=1), (date.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+
+
 def stays_between(first, last, hours):
     days = [(day(first, stay['timezone']), day(last, stay['timezone']), stay) for stay in _stays(hours)]
     return [stay for since, until, stay in days if stay['from'] <= until and since <= stay['to']]
@@ -82,7 +97,7 @@ def stays_between(first, last, hours):
 
 def location(stay, place=None):
     """What a record says of where it happened: (`location_json`)."""
-    return dict(place=place or stay['place'], country=stay['country'], timezone=stay['timezone'], whose=stay['whose'])
+    return dict(place=place or stay['place'], country=stay['country'], timezone=stay['timezone'])
 
 
 def zone_at(at, hours):

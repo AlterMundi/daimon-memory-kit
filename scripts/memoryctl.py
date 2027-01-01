@@ -3003,7 +3003,7 @@ def doctor() -> dict:
 
 
 PLACE_HELP = ('where it happened, only if it was away from where its person lives: '
-              '{"place": "...", "country": "...", "timezone": "America/Costa_Rica", "whose": "..."}')
+              '{"place": "...", "country": "...", "timezone": "America/Costa_Rica"}')
 
 
 def place_given(text):

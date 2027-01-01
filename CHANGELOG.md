@@ -6,10 +6,10 @@
   being's person was somewhere else ([docs](docs/session-harvest.md#in-another-place)). The questions, the texts to read, the reports
   and the records follow it, and `harvest_dates.py` gives its place to what was written before.
 - A conversation can say that what it tells happened before (`told_later`): the record has the time of the fact, and in `reported_at`
-  when it was told. Before, such a date was refused.
+  when it was told. Before, such a date was refused. Of a fact with only its month known (`2026-07`) that is kept, as `month`.
 - `memoryctl add-text` and `update` take a place (`--location-json`, and `--clear-location` in `update`).
 - The recall says when a record happened as who lived it says it (`event_time`): in the zone of its place, or in the `timezone` of
-  the recall binding, and with no hour if only its day is known.
+  the harvest profile that the recall binding names (`harvest_profile`), and no finer than what is known of it.
 - **Before going back to an earlier version**, take `stays` out of the profile: it is not read there, and the hours of those days would
   be the usual ones.
 

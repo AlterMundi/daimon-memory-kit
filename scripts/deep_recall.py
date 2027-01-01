@@ -77,7 +77,7 @@ def navigation(route):
 
 def event_time(record, usual=None):
     """When what a record tells happened, as who lived it says it: in the zone of its place, or in the one where its person
-    lives, and with no hour if only its day is known. Without either zone it is in UTC, and says so."""
+    lives, and no finer than what is known of it. Without either zone it is in UTC, and says so."""
     at, metadata = record.get("event_ts"), (record.get("origin") or {}).get("source") or {}
     if type(at) is not int:
         return None
@@ -88,8 +88,9 @@ def event_time(record, usual=None):
         said = [local_time.stamp(datetime.fromtimestamp(one, timezone.utc), zone) for one in (at, end) if type(one) is int]
     except (AttributeError, OverflowError, OSError, ValueError):
         return None
-    if metadata.get("date_precision") == "day":
-        said = [one[:10] for one in said]
+    known = dict(day=10, month=7, year=4).get(metadata.get("date_precision"))
+    if known:
+        said = [one[:known] for one in said]
     return dict(at=said[0], **(dict(until=said[1]) if len(said) > 1 else {}), timezone=zone or "UTC", **({"place": where["place"]} if where.get("place") else {}))
 
 

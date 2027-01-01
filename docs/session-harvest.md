@@ -403,10 +403,10 @@ are UTC, and say so. Two things stay in UTC: the names of the folders of the nig
 
     "timezone": "America/Argentina/Cordoba",
     "stays": [{"from": "2026-07-01", "to": "2026-07-20", "place": "Kanazawa", "country": "Japan",
-               "timezone": "Asia/Tokyo", "whose": "Ada"}]
+               "timezone": "Asia/Tokyo"}]
 
 The hours of those days are of there, wherever they are written, and say the place: `2026-07-03 22:00 (Kanazawa)`. A record of
-what happened in a stay keeps where it was in `location_json`: `{place, country, timezone, whose}`. What is at home has none. `to` is
+what happened in a stay keeps where it was in `location_json`: `{place, country, timezone}`. What is at home has none. `to` is
 the last day that is known to be there: after a return whose day is not known the hours are the usual ones, and nothing is said of a
 place. Give a place only as exact as it holds for all of the stay; the city of one record goes in that record.
 
@@ -415,6 +415,16 @@ the record. Anywhere else its zone is not known, so the record keeps what was sa
 
 When something from before is told, `told_later` in the answer says so: `event_ts` and the place are of the fact, and `reported_at` is
 the end of the time in which it was told. A date after that is never taken.
+
+Of something from before often only the month is known (`2026-07`). It is kept as its middle, with `date_precision` `month`. It was in
+a stay if all of that month is of it, or if the conversation names a place of that country; of any other month that was in part
+in a stay nobody knows, and nothing is said.
+
+An answer keeps the hours that its question had, and its words are read with those. The records are given their place with the
+`stays` that the profile has now, so a stay that is added later reaches them with `harvest_dates.py`.
+
+**Before going back to a version earlier than 3.36.0**, take `stays` out of the profile: it is not read there, and the hours of those
+days would be the usual ones, with nothing that says it.
 
 **What was written before** gets its time with a command of its own, in the memory of the being that runs it:
 

@@ -38,11 +38,11 @@ def metadata(value):
 
 
 def place(value):
-    """Where what a record tells happened, when it was not where its person lives: {place, country, timezone, whose}, the
+    """Where what a record tells happened, when it was not where its person lives: {place, country, timezone}, the
     first always. Its day and its hour are read in that zone."""
-    if (not isinstance(value, dict) or set(value) - {"place", "country", "timezone", "whose"} or not value.get("place")
+    if (not isinstance(value, dict) or set(value) - {"place", "country", "timezone"} or not value.get("place")
             or not all(isinstance(one, str) and one.strip() for one in value.values())):
-        raise ValueError("a location is {place, country, timezone, whose}, all of them text, and place is needed")
+        raise ValueError("a location is {place, country, timezone}, all of them text, and place is needed")
     if "timezone" in value:
         local_time.zone(value["timezone"])
     return value

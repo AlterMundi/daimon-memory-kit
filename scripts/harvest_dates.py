@@ -163,6 +163,8 @@ def when(answer, item, known, profile, text):
 def look(record, found, hours):
     """('utc' or 'other', the days of its text, the days of its events) when its text names a day that is not of them."""
     first, last = (dt.datetime.fromtimestamp(ts, dt.timezone.utc) for ts in (found['ts'], found.get('end', found['ts'])))
+    if found['precision'] == 'month':
+        return None
     here, there = ([dt.date.fromisoformat(local_time.day(at, zone)) for at in (first, last)] for zone in (hours, None))
     named = days_named(f"{record['title']}\n{record['raw']}", here[0].year)
     strange = sorted(day for day in named if not here[0] <= day <= here[1])
@@ -170,6 +172,16 @@ def look(record, found, hours):
         return None
     utc = found['precision'] == 'minute' and any(there[0] <= day <= there[1] for day in strange)
     return 'utc' if utc else 'other', strange, here
+
+
+def lived_in(ts, precision, hours):
+    """The stay in which a time of a record was, or None, also when it is not exact enough to tell it."""
+    at = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
+    if precision in (None, 'minute', 'hour', 'day'):
+        return local_time.stay_at(at, hours)
+    if precision == 'month':
+        return local_time.stay_of(*local_time.month(dt.date.fromisoformat(local_time.day(at, hours))), hours)
+    return None
 
 
 def run(cfg, profile, *, apply=False, runner=subprocess.run):
@@ -195,10 +207,13 @@ def run(cfg, profile, *, apply=False, runner=subprocess.run):
         counts['had_it'] += had
         quotes, time = bool(time), time or (when(*found, known, profile, f"{record['title']}\n{record['raw']}") if found else
                                             dict(why='its answer is not kept here'))
-        place = record['location_json'] is None and local_time.stay_at(dt.datetime.fromtimestamp(
-            record['event_ts'] if had else time['ts'], dt.timezone.utc), hours) if had or 'ts' in time else None
-        give = [] if not place else ['--location-json=' + json.dumps(
-            time.get('location') or local_time.location(place), ensure_ascii=False)]
+        where = None
+        if record['location_json'] is None and (had or 'ts' in time):
+            ts, precision = (record['event_ts'], record['meta'].get('date_precision')) if had else (time['ts'], time['precision'])
+            stay = lived_in(ts, precision, hours)
+            if stay or not had:  # a record with its time was written with the place that was said, and somebody may have taken it out
+                where = time.get('location') or (stay and local_time.location(stay))
+        give = ['--location-json=' + json.dumps(where, ensure_ascii=False)] if where else []
         if 'ts' not in time:
             unknown[time['why']] += not had
             if not give:

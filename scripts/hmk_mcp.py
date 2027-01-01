@@ -54,7 +54,9 @@ def load_binding(path):
         raise ValueError("explicit versioned being/body/pool binding required")
     if binding.get('retrieval', 'lexical') not in {'lexical','hybrid'}:
         raise ValueError('unsupported receiving retrieval mode')
-    local_time.zone(binding.get('timezone'))
+    profile = binding.get('harvest_profile')
+    if profile is not None and not (isinstance(profile, str) and Path(profile).is_absolute()):
+        raise ValueError('harvest_profile must be an absolute path')
     names, paths = set(), set()
     for pool in binding["pools"]:
         name, database = pool.get("name"), pool.get("database")
@@ -73,6 +75,16 @@ def load_binding(path):
         names.add(name)
         paths.add(database)
     return binding
+
+
+def usual_zone(binding):
+    """Where the being's person lives, from the one place that says it. Without it the recall goes on, in UTC, and says so."""
+    try:
+        name = json.loads(Path(binding['harvest_profile']).read_text()).get('timezone')
+        local_time.zone(name)
+        return name
+    except (KeyError, OSError, ValueError, AttributeError):
+        return None
 
 
 def recall(
@@ -110,7 +122,7 @@ def recall(
             status="invalid_request",
             detail="Further pages require the first page revision.",
         )
-    budget = max(2000, (24000 - 1500) // len(pools))
+    budget, zone = max(2000, (24000 - 1500) // len(pools)), usual_zone(binding)
     responses = []
     for selected in pools:
         reader = Reader.live_pool(
@@ -119,7 +131,7 @@ def recall(
             body_ref=binding["body_ref"],
             max_bytes=budget,
             retrieval=binding.get('retrieval','lexical'),
-            timezone=binding.get('timezone'),
+            timezone=zone,
         )
         result = reader.call(
             dict(action=action, query=query, record_uid=record_uid, offset=offset)
