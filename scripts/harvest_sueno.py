@@ -56,6 +56,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script directory
+import local_time  # noqa: E402
 import sueno_watch  # noqa: E402
 
 
@@ -374,15 +375,18 @@ def account(cfg, profile, harvest, run, now):
         run.log.append(f'what waits to be asked could not be read ({type(error).__name__}: {error})')
         return [], []
     said, never = [], []
+
+    def local(at):
+        return local_time.stamp(at, profile.get('timezone'))
     for conversation, topic in topics.items():
         try:
             if topic.get('fault'):
                 raise ValueError(topic['fault'])
             before = topic.get('history')
-            lines = [f"left out: {topic['title']}, {before[0]} turn(s) before {before[1]:%Y-%m-%d %H:%M} UTC, "
+            lines = [f"left out: {topic['title']}, {before[0]} turn(s) before {local(before[1])}, "
                      'lived before the first sleep that saw it and not asked'] if before and before[0] else []
             if topic['near'] or topic['delta'] and not topic['pending'] and not topic['reason']:
-                lines.append(waiting_line(topic, conversation in run.excluded, run.not_asked))
+                lines.append(waiting_line(topic, conversation in run.excluded, run.not_asked, local))
         except Exception as error:  # noqa: BLE001 - this Topic's own fault, and none of its turns may leave
             run.log.append(f"{topic.get('title') or conversation}: what it has not been asked could not be said "
                            f'({type(error).__name__}: {error})')
@@ -403,13 +407,13 @@ def askable_parts(cfg, profile, carried, wake, log):
         return [], []
 
 
-def waiting_line(topic, excluded, not_asked):
+def waiting_line(topic, excluded, not_asked, local):
     why = 'it has a question with no answer yet' if topic['pending'] else topic['reason'] or (
         'its earlier question expired tonight, or its core still holds it' if excluded else not_asked)
     what = f"{len(topic['unasked'])} turn(s) never asked about" if topic['unasked'] else \
         'its last question got no answer'
-    return f"not asked: {topic['title']}, {what}, waiting since {topic['since']:%Y-%m-%d}: {why}" + (
-        f". They begin to leave its reach on {topic['leaves']:%Y-%m-%d %H:%M} UTC" if topic['near'] else '')
+    return f"not asked: {topic['title']}, {what}, waiting since {local(topic['since'])[:10]}: {why}" + (
+        f". They begin to leave its reach on {local(topic['leaves'])}" if topic['near'] else '')
 
 
 def tell_and_report(cfg, profile, harvest, wake, run):
@@ -423,7 +427,7 @@ def tell_and_report(cfg, profile, harvest, wake, run):
     night.mkdir(parents=True, exist_ok=True, mode=0o700)
     path, heading = night / 'report.md', f"\n## Sleep {wake['id']}\n\n"
     text = path.read_text() if path.exists() else (
-        f"# Sleep harvest · {profile['being']} · {night.name}\n\n{coverage(cfg, profile, harvest)}\n")
+        f"# Sleep harvest · {profile['being']} · {night.name} (UTC)\n\n{coverage(cfg, profile, harvest)}\n")
     if harvest.SLEEPS not in text:
         text = f'{text.rstrip()}\n\n{harvest.SLEEPS}\n'
     if heading not in text:  # the same sleep run again adds to its section
@@ -550,7 +554,7 @@ def sleep(cfg, profile, harvest, run):
             carried |= {r['destination'] for r in planned['requests']}
             free = budget - len(mine) - len(first) - len(planned['requests'])
             for chosen in first + [p for p in parts[len(first):] + give_way if p[1]['conversation'] not in carried][:free]:
-                rid, part = recovery(cfg).ask(profile, chosen, wake['id'], sueno_watch.now()), chosen[1]
+                rid, part = recovery(cfg).ask(cfg, profile, chosen, wake['id'], sueno_watch.now()), chosen[1]
                 log.append(f"recovery: asked {part['title']}, part {part['n']} of {part['of']}, {rid[:8]}")
         if planned['deferred_by_quota']:
             run.not_asked = 'the account pool is below its minimum'

@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+## [3.35.0] — 2027-01-01
+
+- What a sleep writes has the time at which it happened (`event_ts`, `date_precision`), from its own events or from what its
+  conversation says, and says so when it is not known ([docs](docs/session-harvest.md#when-it-happened)).
+- `timezone` in the harvest profile: the questions, the texts to read, the reports and the notes are in the hours of the being's
+  person. **Without it they are in UTC**; the report of the day and the quiet hour of the watcher were always in those of Argentina before.
+- `harvest_dates.py` gives their time to the records that were written before, and lists the ones whose text names another day.
+- The possible duplicate of a harvested item is looked for on every shelf, and from a share of 0.4 of the words: a story that was
+  kept by hand, and told again in other words, passed before.
 - What a body corrects, or only dates, of a record that came from another body goes on in the same record in all of them
   ([docs](docs/same-being-native-sync.md)). Before, each of the others kept its own and got the corrected one beside it, as a
   copy. Changed in two bodies since, both stay, as before. The body that receives needs this version; the one that gives does not.

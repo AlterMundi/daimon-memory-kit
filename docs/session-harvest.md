@@ -329,9 +329,9 @@ similar to a record, with one exception, a session's first answer (below). A cor
 
 For the owner's review, `consolidate --apply` adds a note to an item's output
 line, `possible duplicate of <UID>`, when a pool record looks close. The check
-is a lexical search on the item's shelf by up to 12 of its longest content
+is a lexical search on every shelf by up to 12 of its longest content
 words, then a content-word Jaccard of at least `POSSIBLE_DUPLICATE_JACCARD`
-(0.6) against the record's first paragraph (texts under
+(0.4) against the record's first paragraph (texts under
 `POSSIBLE_DUPLICATE_MIN_WORDS`, 5, content words must be equal). It is skipped
 for items that declare `corrects` or `already_in`, and a search that cannot run
 only says so in the line. The note never changes what is written, with one
@@ -380,6 +380,33 @@ until that one can be read and is known not to be about the same turns.
 The thresholds are constants in `scripts/session_harvest.py`, with tests in
 `tests/test_dmk_scope.py`.
 
+## When it happened
+
+Each record of the sleep has the time of what it tells in `event_ts`, and in its source metadata `date_precision` (`minute` or
+`day`), `event_end_ts` when it has an end, and one line of evidence, `event-time:`, that says how it is known:
+
+- **recovered from a text:** the hours of the events that the item comes from, from the first to the last. No model says them;
+- **told by its conversation:** the `happened` of its answer, only if it is inside the time that was asked about;
+- neither, and all that was asked about is of one day: that day.
+
+If nothing says it, `event_ts` stays empty, `date_precision` is `unknown` and the evidence says why. The time of the harvest is
+never used. A day with no hour is kept as its noon.
+
+**The hours are of the being's person.** `timezone` in the profile is a name of the IANA database, as `America/Argentina/Cordoba`.
+What a model reads and writes, the reports and the notes are in it; what the machine keeps is in UTC. Without the key the hours
+are UTC, and say so. Two things stay in UTC: the names of the folders of the nights, and where a day of the cycle begins
+([day-close.md](day-close.md)).
+
+**What was written before** gets its time with a command of its own, in the memory of the being that runs it:
+
+    python3 <runtime>/scripts/harvest_dates.py --config /abs/sueno.json            # what it would do; writes nothing
+    python3 <runtime>/scripts/harvest_dates.py --config /abs/sueno.json --apply
+
+It reads which events each answer came from, asks their hours to the stores that gave them, and for a conversation takes also
+the one day that the text names if it is of the time asked about. Each record gets a new revision with its history kept. One that
+has a time is not touched, so it can be run again. In `look` it lists the records whose text names a day that is not of their
+events: `utc` is how an earlier version wrote the evenings, and `other` can be right. Those are corrected by hand.
+
 ## Project knowledge converges in the project's own record
 
 The owner's decision (2026-12-22): the harvest turn also brings the
@@ -414,6 +441,7 @@ answer block, is `QUESTIONNAIRE` in `scripts/session_harvest.py`.
   "schema": "dmk.session-harvest-profile/v1",
   "being": "BEING",
   "mode": "dry-run",
+  "timezone": "America/Argentina/Cordoba",
   "state_dir": "/private/state/session-harvest",
   "inventory": [{
     "kind": "core-entries", "owner": "BEING",
@@ -436,6 +464,8 @@ answer block, is `QUESTIONNAIRE` in `scripts/session_harvest.py`.
   }
 }
 ~~~
+
+`timezone` is where the being's person lives ([When it happened](#when-it-happened)).
 
 `inventory.owner` must equal `being`: a profile reads only its owner's own
 new-core entries. Another daimon uses the same mechanism with its own profile

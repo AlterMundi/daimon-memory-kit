@@ -427,10 +427,10 @@ def test_a_moved_topic_is_asked_only_from_its_first_turn_here(core_profile, tmp_
     asked = next(r for r in plan['requests'] if r['title'] == 'CoreCodex')
     assert asked['since'] == '2026-12-04T11:00:00+00:00' and asked['first'] is True
     text = harvest.ingress_item(core_profile, asked['request_id'])['payload']['text']
-    assert 'since 2026-12-04T11:00:00+00:00 is worth' in text
+    assert 'since 2026-12-04 11:00 UTC is worth' in text
     assert 'Nothing said before that moment is asked' in text
     report = (Path(core_profile['state_dir']) / 'nights' / '2026-12-05' / 'report.md').read_text()
-    assert 'CoreCodex: the first question of its session. What was said before 2026-12-04 11:00 is not asked.' in report
+    assert 'CoreCodex: the first question of its session. What was said before 2026-12-04 11:00 UTC is not asked.' in report
     # Later questions go on from the cursor, and say nothing of a first one.
     harvest.ingest(core_profile, asked['request_id'], 'nothing new', now=NOW)
     add_codex_turn(tmp_path, 9, 1796396400000)
