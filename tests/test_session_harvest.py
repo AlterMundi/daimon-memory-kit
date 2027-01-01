@@ -746,7 +746,7 @@ def test_harvested_records_are_written_by_the_real_memoryctl(profile, tmp_path):
     assert 'source_instance' not in meta and 'body:unknown' in meta['evidence']
 
 
-def test_a_late_answer_and_a_current_answer_stay_two_records(core_profile, tmp_path):
+def test_a_late_answer_and_a_current_answer_stay_two_files_and_only_the_first_is_written(core_profile, tmp_path):
     """SabioAstra on #138: plan A, expire A, plan B next day, late answer to A and answer to B."""
     db, memoryctl, run = real_pool(tmp_path)
     core_profile['routing']['dmk'].update(memoryctl=memoryctl)
@@ -759,10 +759,12 @@ def test_a_late_answer_and_a_current_answer_stay_two_records(core_profile, tmp_p
     harvest.consolidate(core_profile, apply=True, runner=run)
     answer_in_core(core_profile, second['request_id'], ONE_PRACTICE.format('current B'), 'codex', now=later)
     harvest.consolidate(core_profile, apply=True, runner=run)
-    rows = harvest_rows(db)
-    assert sorted(r[3] for r in rows) == ['current B', 'late A']
-    assert [r[1] for r in rows] == [1, 1] and len({r[2] for r in rows}) == 2
-    assert {json.loads(r[4])['source_instance'] for r in rows} == {'fixture.codex@host'}
+    [row] = harvest_rows(db)  # of the one accepted second nothing is written, and no decision writes it
+    assert row[3] == 'late A' and json.loads(row[4])['source_instance'] == 'fixture.codex@host'
+    with pytest.raises(harvest.UnknownDuplicate):
+        harvest.consolidate(core_profile, apply=True, runner=run, decisions={f"{second['request_id']}#1": 'write'})
+    kept = json.loads((Path(core_profile['state_dir']) / 'answers' / f"{second['request_id']}.json").read_text())
+    assert [item['text'] for item in kept['items']] == ['current B'] and kept['consolidated'] == []
 
 
 def test_a_retry_after_a_lost_checkpoint_acknowledges_only_the_exact_write(core_profile, tmp_path):
@@ -928,6 +930,8 @@ def test_a_late_reply_from_the_old_body_and_an_unlinked_answer(core_profile, tmp
     unlinked = harvest.ingest(core_profile, second['request_id'], ONE_PRACTICE.format('unlinked'), now=later)
     assert late['source_instance'] == 'fixture.codex@host'
     assert unlinked['source_instance'] is None and unlinked['harness'] is None
+    saved = Path(core_profile['state_dir']) / 'answers' / f"{second['request_id']}.json"
+    saved.write_text(json.dumps({k: v for k, v in unlinked.items() if k != 'second_to'}))  # as the only one: both are looked at
     harvest.consolidate(core_profile, apply=True, runner=run)
     metas = {r[3]: json.loads(r[4]) for r in harvest_rows(db)}
     assert metas['late from A']['source_instance'] == 'fixture.codex@host'

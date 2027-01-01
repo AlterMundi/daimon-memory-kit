@@ -150,7 +150,7 @@ def test_an_item_that_is_not_applied_is_told_and_named_and_stops_no_other(alone)
                            '"title":"about a key","why_durable":"w"}]}</harvest>')
     s.says(asked['100:2'], TWO)
     old = json.loads(json.dumps(dict(  # accepted by an earlier reader: its pool is not absolute
-        request_id='12345678-1234-5678-9abc-123456789abc', being='fixture-being', session_id='core:corecodex:100:2~1',
+        request_id='12345678-1234-5678-9abc-123456789abc', being='fixture-being', session_id='core:corecodex:100:2~0',
         destination='100:2', through_at='2026-12-01T00:00:00+00:00', through_turn=1, consolidated=[],
         answered_at='2026-12-01T00:00:00+00:00', pool=dict(database='pool/library.db'),
         items=[dict(kind='lesson', destination='dmk', text='x', title='an old one', why_durable='w')])))

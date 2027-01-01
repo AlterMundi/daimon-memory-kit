@@ -342,6 +342,7 @@ Topic, and one that continues another, start with the end of what was said
 before, which may already be in memory. The question leaves it out, and a model
 can still answer with it. So in the answer to a session's first question, a
 possible duplicate is held before the write. The rest of the answer goes on.
+
 - The hold is kept in the answer (`duplicates`), and each sleep lists it in the
   night report by `<request>#<item>` and the record's UID, never with its text.
 - Whoever runs `consolidate --apply` decides there, with
@@ -367,6 +368,14 @@ possible duplicate is held before the write. The rest of the answer goes on.
   with `--drop`.
 
 The check compares words, so a memory told again in other words is not held.
+
+**Two answers about the same turns.** A question that expired and the one that took its place can both be answered. Only
+the answer accepted first is written. The other is saved whole and nothing of it is written from the harvest, to memory or
+anywhere else: the report names it, in one line with how many items it has, and whoever reads it carries by hand what is
+worth keeping. `--drop '<request>#<item>'` ends each; `--write` is refused. Which is which is fixed when the second is accepted
+(`second_to`, in its file), so neither a cut nor the order of the files changes it. Nothing compares what the two say.
+If another answer could not be read at that moment, the new one keeps which (`unread_before`) and nothing of it is written
+until that one can be read and is known not to be about the same turns.
 
 The thresholds are constants in `scripts/session_harvest.py`, with tests in
 `tests/test_dmk_scope.py`.

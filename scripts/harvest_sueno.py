@@ -264,8 +264,9 @@ def collect_late(cfg, profile, harvest, wake, log):
     its question; until then the request keeps why, and that is told."""
     not_yet, blocks = set(), {}
     for rid, (conversation, record) in sorted(harvest.expired_requests(profile).items()):
-        if record.get('unanswered', {}).get('cause') == 'invalid':
-            continue  # its turn is over, and its answer never becomes valid
+        refused = record.get('unanswered', {}).get('cause') == 'invalid'
+        if refused and record['unanswered'].get('reader') == harvest.ANSWER_READER:
+            continue  # its turn is over, and this reader does not take its answer
         held = guard(cfg, 'collection')
         if held:
             return None, held
@@ -277,7 +278,10 @@ def collect_late(cfg, profile, harvest, wake, log):
             log.append(f"{name}: collected late, {len(found['record']['items'])} item(s)")
         elif found['state'] == 'invalid':
             harvest.mark_unanswered(profile, rid, wake['id'], 'invalid', found['reason'], sueno_watch.now())
-            log.append(f"{name}: expired, and its late answer is invalid ({found['reason']})")
+            if not refused:
+                log.append(f"{name}: expired, and its late answer is invalid ({found['reason']})")
+        elif refused:
+            pass  # an earlier reader saw its turn end, so nothing waits for it: read again by the next sleep
         elif core == 'holds':
             blocks[rid] = 'in_core'
             log.append(f'{name}: expired, but its core still holds it; its conversation is not asked again yet')

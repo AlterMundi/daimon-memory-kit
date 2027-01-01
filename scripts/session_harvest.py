@@ -1200,6 +1200,11 @@ def scrub(text):
     return text, found
 
 
+# Which answers `parse_answer` takes. Whoever changes that adds one: an answer that an earlier reader refused is then read
+# once more, and one that this reader refused is not.
+ANSWER_READER = 2
+
+
 def parse_answer(raw):
     """Extract the closed harvest block; anything else in the answer stays retained only."""
     match = re.search(r'<harvest>(.*?)</harvest>', raw, re.S)
@@ -1220,6 +1225,8 @@ def parse_answer(raw):
         item = {k: CONTROL.sub('', v) if isinstance(v, str) else v for k, v in item.items()}
         kind, destination, text = item.get('kind'), item.get('destination'), item.get('text')
         kind = LEGACY_KINDS.get(kind, kind) if isinstance(kind, str) else None
+        if kind == destination and kind in DESTINATIONS and kind != 'dmk':
+            kind = 'project'  # it named twice where the item goes, which is not memory: the other items stand
         if kind not in KINDS or destination not in DESTINATIONS:
             raise ValueError('harvest item has an unsupported kind or destination')
         if kind == 'project' and destination == 'dmk':
@@ -1322,6 +1329,19 @@ def find_request(state, request):
                           for old in entry.get('expired_requests', []) if old.get('request_id') == request), None)
 
 
+def one_at_a_time(step):
+    """A step that writes answer files runs alone on its harvest state: a sleep and a person's `ingest`
+    or `consolidate --apply` wait for each other, and the second one starts from what the first left. A
+    process that dies frees it."""
+    @functools.wraps(step)
+    def alone(profile, *args, **kw):
+        with open(state_paths(profile)[0] / 'answers.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return step(profile, *args, **kw)
+    return alone
+
+
+@one_at_a_time
 def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
     now = now or now_utc()
     _, cursor_path, answers, _ = state_paths(profile)
@@ -1331,8 +1351,9 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
         raise ValueError('unknown or already answered harvest request')
     key, entry, pending = owner
     record = answer_record(profile, request, key, pending, raw_answer, harness=harness, answered_by=answered_by, now=now)
-    target = answers / f'{request}.json'
-    if target.exists():
+    answers.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target, names = answers / f'{request}.json', set(os.listdir(answers))  # a folder that cannot be listed is not an empty one
+    if target.name in names:
         saved = json.loads(target.read_text())
         if saved.get('answer_sha256') != record['answer_sha256'] or str(saved.get('session_id')) != str(key):
             raise ValueError('answer already recorded')
@@ -1343,7 +1364,12 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
         return saved
     # Two files, written in this order: the answer, then the cursor. An interruption between
     # them is completed from the answer by `settle_accepted`, never by asking again.
-    answers.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Which answer is the first is fixed here, while nobody else accepts: no cut, order of files or change of the clock moves it.
+    read = {path.name: other for path, other in saved_answers(profile)}
+    mark_second(record, read.values())
+    unread = sorted(name[:-5] for name in names if name.endswith('.json') and name not in read)
+    if unread and not record.get('second_to'):  # one of them may be about its turns
+        record['unread_before'] = unread
     checkpoint(target, record)
     advance_cursor(entry, record)
     checkpoint(cursor_path, state)
@@ -1540,7 +1566,7 @@ def mark_unanswered(profile, request, wake, cause, reason, now=None):
     pending = find_request(state, request)[2]
     seen = pending.get('unanswered', {}).get('wakes', [])
     pending['unanswered'] = dict(wakes=seen + ([] if wake in seen else [wake]), cause=cause, reason=reason,
-                                 at=(now or now_utc()).isoformat())
+                                 at=(now or now_utc()).isoformat(), reader=ANSWER_READER)
     checkpoint(cursor_path, state)
     return len(pending['unanswered']['wakes'])
 
@@ -2321,18 +2347,6 @@ def failure(error):
     return ((getattr(error, 'stderr', None) or '').strip().splitlines()[-1:] or [type(error).__name__])[0][:200]
 
 
-def one_at_a_time(step):
-    """A step that writes answer files runs alone on its harvest state: a sleep and a person's
-    `consolidate --apply` wait for each other, and the second one starts from what the first left. A
-    process that dies frees it."""
-    @functools.wraps(step)
-    def alone(profile, *args, **kw):
-        with open(state_paths(profile)[0] / 'answers.lock', 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            return step(profile, *args, **kw)
-    return alone
-
-
 class UnknownDuplicate(ValueError):
     """A decision names something that is not a held possible duplicate."""
 
@@ -2489,10 +2503,21 @@ def learned_told(profile, report, *, now=None):
 
 def not_applied(profile, reasons, otherwise):
     """[(item, line)] for each item that is still not applied, with why: `reasons` ({'<request>#<item>': why})
-    of the run that tried, or `otherwise`."""
-    names, lines = topic_names(profile), []
-    for _, answer in saved_answers(profile):
-        for index in sorted(set(range(len(answer['items']))) - set(answer.get('consolidated', []))):
+    of the run that tried, or `otherwise`. One that is not the first about its turns has one line for all."""
+    names, lines, files = topic_names(profile), [], list(saved_answers(profile))
+    for _, answer in files:
+        left = sorted(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
+        later = left and not_the_first(answer, files)
+        if later:
+            try:
+                where = about(profile, answer, names)
+            except Exception as error:  # noqa: BLE001 - the others go on
+                where = f'a conversation that cannot be read ({type(error).__name__})'
+            lines.append((answer['request_id'], f"second answer: {len(left)} item(s) of {answer['request_id']}, from {where}, are not "
+                          f"written: {later}. Its text is in its answer file, and what is worth keeping is written by hand; "
+                          f"`consolidate --apply --drop` ends each: {', '.join(f'#{index + 1}' for index in left)}"))
+            continue
+        for index in left:
             event = item_event_id(answer, index)
             why = reasons.get(event, otherwise)
             try:
@@ -2502,6 +2527,43 @@ def not_applied(profile, reasons, otherwise):
                 line = f'not applied: [{event}], which cannot be read ({type(error).__name__}: {error}): {why}'
             lines.append((event, line))
     return lines
+
+
+def same_turns(answer, other):
+    """Whether two answers are about some of the same turns of one conversation: a question that expired and the one that
+    took its place, whichever was answered first. Only the one accepted first is written (`not_the_first`). What was
+    read in a text has its own rules."""
+    def conversation(one):
+        return one.get('destination') or core_conversation_of(one.get('session_id'))
+    if answer['request_id'] == other['request_id'] or answer.get('recovered') or other.get('recovered') \
+            or conversation(answer) != conversation(other):
+        return False
+    if str(answer['session_id']) == str(other['session_id']):  # turns are counted in one session
+        since = [-1 if one.get('since_turn') is None else one['since_turn'] for one in (answer, other)]
+        return max(since) < min(answer['through_turn'], other['through_turn'])
+    return bool(answer.get('since') and other.get('since')) and \
+        max(parse_time(answer['since']), parse_time(other['since'])) < \
+        min(parse_time(answer['through_at']), parse_time(other['through_at']))
+
+
+def mark_second(answer, before):
+    """Keep in an answer that another, accepted before it, is about its turns: then nothing of it is written from here."""
+    found = [other for other in before if same_turns(answer, other)]
+    if found:
+        answer['second_to'] = min(found, key=lambda other: (parse_time(other['answered_at']), other['request_id']))['request_id']
+
+
+def not_the_first(answer, files):
+    """Why nothing of an answer may be written, or None for one that is known to be the first about its turns. One accepted
+    while another could not be read is looked at again with what can be read now."""
+    unread = answer.get('unread_before')
+    if unread and not answer.get('second_to'):
+        before = [other for _, other in files if other['request_id'] in unread]
+        mark_second(answer, before)
+        left = set(unread) - {other['request_id'] for other in before}
+        if left and not answer.get('second_to'):
+            return f"it is not known whether its turns were answered before: {', '.join(sorted(left))} cannot be read"
+    return f"its turns were answered before, by {answer['second_to']}" if answer.get('second_to') else None
 
 
 def consolidate(profile, *, apply=False, **how):
@@ -2518,8 +2580,9 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
 
     A possible duplicate in the answer to a session's first question is held before its write: the
     session may hold what was already harvested before it. `decisions` ({'<request>#<item>': 'write'
-    or 'drop'}) says what to do with the ones held; every other item goes on. 'drop' also gives up any other
-    item that waits, such as one that can never be applied.
+    or 'drop'}) says what to do with the ones held; every other item goes on. An answer that
+    is not the first about its turns (`not_the_first`) writes nothing, and no decision but 'drop' is for it.
+    'drop' also gives up any other item that waits, such as one that can never be applied.
 
     `permit(answer, do)` does the write of an item that comes from a recovered part, only if it is permitted now
     (`harvest_permission`); without it such an item is held.
@@ -2554,11 +2617,12 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
         reason = None if read_in_sleep(answer) else ineligibility(
             profile, answer.get('session_id'),
             answer.get('destination') or core_conversation_of(answer.get('session_id')), view)
+        later = not_the_first(answer, files)
         for index, item in enumerate(answer['items']):
             if index in done:
                 continue
             given_up = live and decisions.get(item_event_id(answer, index)) == 'drop'
-            if given_up and route(profile, answer, item, index)['action'] == 'hold':
+            if given_up and (later or route(profile, answer, item, index)['action'] == 'hold'):
                 halted = before_effect(dict(action='drop')) if before_effect else None
                 effect = dict(destination=item.get('destination'), request_id=answer['request_id'], item=index)
                 if halted:
@@ -2570,6 +2634,10 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
             if reason and not given_up:  # kept, never performed, until the conversation is eligible again
                 effects.append(dict(destination=item.get('destination'), action='hold', request_id=answer['request_id'],
                                     item=index, reason=f'not eligible now: {reason}'))
+                continue
+            if later:
+                effects.append(dict(destination=item.get('destination'), action='hold', request_id=answer['request_id'],
+                                    item=index, reason=later))
                 continue
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index

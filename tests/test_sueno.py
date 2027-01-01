@@ -1963,3 +1963,231 @@ def test_the_watcher_tells_from_its_installed_order(watched):
                              capture_output=True, text=True, env=dict(os.environ, SUENO_NOW=(s.at + hours * HOUR).isoformat()))
         assert ran.returncode == 0, ran.stderr
     assert json.loads(ran.stdout)['notices'] == '1 open' and 'unread' in s.told()
+
+
+# Two answers about the same turns, and one that an earlier reader refused.
+
+SKILL = dict(kind='project', destination='skill_change', target='relay-care',
+             text='Say how the relay is restarted after a deploy.')
+
+
+def harvest_block(*items):
+    return f"<harvest>{json.dumps(dict(items=list(items)))}</harvest>"
+
+
+def lesson(text):
+    return dict(kind='lesson', destination='dmk', text=text, why_durable='it holds with any person')
+
+
+def proposals(s):
+    return [p for p in Path(s.profile['routing']['skills']['outbox']).rglob('*') if p.is_file()]
+
+
+def renewed_after(s):
+    """(the expired question of a conversation, the one that took its place): its core never answered the first."""
+    rid = expired_first(s)
+    put_docs(core_store(s.profile), queued(rid, 'uncertain'))
+    answer_others(s, rid)
+    [renewed] = s.night()
+    assert s.destination(renewed) == s.destination(rid) == '100:2'
+    return rid, renewed
+
+
+def apply(s):
+    return harvest.consolidate(s.profile, apply=True, now=s.at, in_sleep=True)
+
+
+def saved(s):
+    return {p.stem: json.loads(p.read_text()) for p in harvest.state_paths(s.profile)[2].glob('*.json')}
+
+
+def take(s, request, *items):
+    return harvest.ingest(s.profile, request, harvest_block(*items), now=s.at)
+
+
+ASK = 'Ask the person who lived it before rewriting their story.'
+
+
+@pytest.mark.parametrize('first', ['the late one', 'the renewal'])
+def test_of_two_answers_about_the_same_turns_only_the_one_accepted_first_writes(nights, first):
+    s = nights
+    rid, renewed = renewed_after(s)
+    one, two = (rid, renewed) if first == 'the late one' else (renewed, rid)
+    take(s, one, lesson(ASK), SKILL)
+    take(s, two, lesson(ASK), SKILL, lesson('A quiet instrument teaches more in a short session than a loud one all afternoon.'))
+    for _ in range(3):  # both were waiting, and again changes nothing
+        apply(s)
+        assert len(s.rows()) == 1 and len(proposals(s)) == 1
+    kept = saved(s)
+    assert 'second_to' not in kept[one] and kept[two]['second_to'] == one and len(kept[two]['items']) == 3
+    assert kept[two]['consolidated'] == [] and kept[one]['consolidated'] == [0, 1]
+    # One line, with how many there are; it does not end with the days of a possible duplicate.
+    s.at += dt.timedelta(days=harvest.POSSIBLE_DUPLICATE_HOLD_DAYS + 1)
+    assert harvest.held_duplicates(s.profile, now=s.at) == []
+    [(_, line)] = harvest.not_applied(s.profile, {}, '')
+    assert line.startswith('second answer: 3 item(s) of ' + two) and line.endswith('#1, #2, #3')
+    with pytest.raises(harvest.UnknownDuplicate):  # it is carried by hand, never from here
+        harvest.consolidate(s.profile, apply=True, now=s.at, in_sleep=True, decisions={f'{two}#3': 'write'})
+    harvest.consolidate(s.profile, apply=True, now=s.at, in_sleep=True, decisions={f'{two}#{n}': 'drop' for n in (1, 2, 3)})
+    assert len(s.rows()) == 1 and len(proposals(s)) == 1 and saved(s)[two]['consolidated'] == [0, 1, 2]
+    assert harvest.not_applied(s.profile, {}, '') == []
+
+
+@pytest.mark.parametrize('first', ['the late one', 'the renewal'])
+@pytest.mark.parametrize('item, said', [(dict(lesson(ASK), corrects='The earlier advice about who should be asked.'), 1),
+                                        (SKILL, 0)])
+def test_a_cut_between_the_write_and_its_note_leaves_one_write_of_the_first(nights, monkeypatch, first, item, said):
+    s = nights
+    rid, renewed = renewed_after(s)
+    one, two = (rid, renewed) if first == 'the late one' else (renewed, rid)
+    take(s, one, item)
+    real = harvest.checkpoint
+
+    def cut(path, value):
+        if value.get('consolidated'):
+            raise KeyboardInterrupt
+        return real(path, value)
+    with monkeypatch.context() as power:
+        power.setattr(harvest, 'checkpoint', cut)
+        with pytest.raises(KeyboardInterrupt):
+            apply(s)
+    assert (len(s.rows()), len(proposals(s))) == (said, 1 - said)  # written, and nobody noted it
+    take(s, two, item)
+    for _ in range(2):
+        apply(s)
+        assert (len(s.rows()), len(proposals(s))) == (said, 1 - said)
+    assert saved(s)[one]['consolidated'] == [0] and saved(s)[two]['consolidated'] == []
+
+
+def test_what_the_second_says_is_never_compared_with_the_first(nights):
+    s = nights
+    rid, renewed = renewed_after(s)
+    declared = dict(lesson(ASK), corrects='The earlier advice about who should be asked.')
+    take(s, renewed, dict(lesson(ASK), kind='first_idea'), declared)  # the first goes to a project note, for it has no context
+    take(s, rid, lesson(ASK), dict(declared, why_durable='It applies across every project.'))
+    apply(s)
+    assert len(s.rows()) == 1 and saved(s)[rid]['consolidated'] == []
+    assert len([e for e in apply(s) if e['action'] == 'hold' and 'were answered before' in e['reason']]) == 2
+
+
+@pytest.mark.parametrize('how', ['broken', 'not read once', 'not listed once'])
+@pytest.mark.parametrize('by', ['the sleep', 'hand'])
+def test_an_answer_accepted_while_the_first_could_not_be_read_writes_nothing(nights, monkeypatch, how, by):
+    s = nights
+    rid, renewed = renewed_after(s)
+    both = [dict(lesson(ASK), corrects='The earlier advice about who should be asked.'), SKILL]
+    take(s, renewed, *both)
+    apply(s)
+    file = harvest.state_paths(s.profile)[2] / f'{renewed}.json'
+    whole, read, listed = file.read_bytes(), Path.read_text, os.listdir
+    failing = [True]
+
+    def fails(path, *args, **kw):
+        if path == file and failing:
+            failing.clear()
+            raise OSError(5, 'Input/output error')
+        return read(path, *args, **kw)
+
+    def not_listed(path='.'):
+        if Path(path) == file.parent and failing:
+            failing.clear()
+            raise OSError(5, 'Input/output error')
+        return listed(path)
+
+    def accept():
+        if by == 'hand':
+            take(s, rid, *both)
+        else:
+            s.answer(rid, harvest_block(*both))
+            s.night()
+    with monkeypatch.context() as disk:
+        if how == 'broken':
+            file.write_text('{broken')
+        elif how == 'not read once':
+            disk.setattr(Path, 'read_text', fails)
+        else:
+            disk.setattr(os, 'listdir', not_listed)
+        try:
+            accept()
+        except OSError:  # by hand, a folder that cannot be listed accepts nothing
+            assert how == 'not listed once' and rid not in saved(s)
+        if how == 'broken':
+            [held] = [e for e in apply(s) if e['request_id'] == rid and e['item'] == 0]
+            assert 'not known whether its turns were answered before' in held['reason']
+    file.write_bytes(whole)
+    for _ in range(2):
+        if by == 'the sleep':
+            s.night()
+        elif rid not in saved(s):
+            accept()
+        apply(s)
+        assert len(s.rows()) == 1 and len(proposals(s)) == 1
+    assert saved(s)[rid]['consolidated'] == [] and len(saved(s)[rid]['items']) == 2
+
+
+def test_an_answer_about_other_turns_is_written_once_what_could_not_be_read_is(nights):
+    s = nights
+    rid, renewed = renewed_after(s)
+    other = harvest.state_paths(s.profile)[2] / '12345678-1234-5678-9abc-123456789abc.json'
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text('{broken')
+    take(s, renewed, lesson(ASK))
+    apply(s)
+    assert s.rows() == [] and saved_broken(s, other)[renewed]['unread_before'] == [other.stem]
+    other.write_text(json.dumps(dict(request_id=other.stem, session_id='core:elsewhere:100:9~1', destination='100:9', items=[],
+                                     through_turn=5, through_at=s.at.isoformat(), answered_at=s.at.isoformat())))
+    apply(s)
+    assert len(s.rows()) == 1
+
+
+def saved_broken(s, broken):
+    return {p.stem: json.loads(p.read_text()) for p in broken.parent.glob('*.json') if p != broken}
+
+
+def test_a_clock_that_goes_back_does_not_change_which_is_the_first(nights):
+    s = nights
+    rid, renewed = renewed_after(s)
+    take(s, renewed, lesson(ASK))
+    s.at -= HOUR
+    take(s, rid, lesson(ASK), SKILL)
+    s.at += HOUR
+    apply(s)
+    assert len(s.rows()) == 1 and not proposals(s) and saved(s)[rid]['second_to'] == renewed
+
+
+def test_an_answer_that_an_earlier_reader_refused_is_read_once_more(nights, monkeypatch):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, harvest_block(lesson('Ask the person who lived it before rewriting their story.'),
+                                dict(SKILL, kind='skill_change')))
+
+    def refuses(raw):
+        raise ValueError('harvest item has an unsupported kind or destination')
+    with monkeypatch.context() as earlier:
+        earlier.setattr(harvest, 'parse_answer', refuses)
+        earlier.setattr(harvest, 'ANSWER_READER', 1)
+        s.night()
+    assert rid not in s.pending() and not (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+    s.night()
+    assert f'request {rid[:8]}: collected late, 2 item(s)' in s.report()
+    apply(s)
+    assert len(s.rows()) == 1 and len(proposals(s)) == 1
+
+
+def test_an_answer_that_this_reader_refuses_is_not_read_again(nights, monkeypatch):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, 'no block at all')
+    s.night()
+    path = harvest.state_paths(s.profile)[1]
+    state = harvest.load_cursors(path)
+    for entry in state['sessions'].values():
+        for old in entry.get('expired_requests', []):
+            old['unanswered'].pop('reader')  # as the version before kept it
+    harvest.checkpoint(path, state)
+    asked, read = [], harvest.collect_answer
+    monkeypatch.setattr(harvest, 'collect_answer', lambda profile, request, **how: asked.append(request) or read(
+        profile, request, **how))
+    s.night()
+    s.night()
+    assert asked.count(rid) == 1
