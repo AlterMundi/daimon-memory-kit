@@ -11,6 +11,9 @@
   hours, and lists the records that have the midnight of a day in UTC as their time and do not say that it is to the minute.
 - The possible duplicate of a harvested item is looked for on every shelf, and from a share of 0.4 of the words: a story that was
   kept by hand, and told again in other words, passed before.
+- What a body corrects, or only dates, of a record that came from another body goes on in the same record in all of them
+  ([docs](docs/same-being-native-sync.md)). Before, each of the others kept its own and got the corrected one beside it, as a
+  copy. Changed in two bodies since, both stay, as before. The body that receives needs this version; the one that gives does not.
 
 ## [3.34.0] — 2027-01-01
 
