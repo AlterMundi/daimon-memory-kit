@@ -171,6 +171,23 @@ def test_a_body_that_nobody_writes_to_has_what_its_sibling_learned_yesterday(two
     assert 'OnCalendar=*-*-* ' in timer and 'Persistent=true' in timer
 
 
+def test_one_set_aside_is_so_in_every_body_and_gives_again_when_it_is_undone(two):
+    for text in ('We sailed on the ferry.', 'The ferry took us to the island.'):
+        two.cata.add(text[:9], text)
+    two.here.exchange()
+    short, long = two.here.rows('SELECT record_uid FROM chapters ORDER BY id')
+    decide = '__import__("set_aside").decide(m, *a)'
+    shown = '[r["raw"] for r in m.search("ferry")]'
+    two.here.run(decide, short, two.here.rows('SELECT revision FROM chapters ORDER BY id')[0], long, 'the same trip')
+    two.cata.exchange()
+    assert two.here.run(shown) == two.cata.run(shown) == ['The ferry took us to the island.']
+    short, revision = two.cata.rows('SELECT record_uid FROM chapters ORDER BY id')[0], two.cata.rows('SELECT revision FROM chapters ORDER BY id')[0]
+    two.cata.run(decide, short, revision)
+    two.at(NOW + DAY)
+    two.here.exchange()
+    assert len(two.here.run(shown)) == len(two.cata.run(shown)) == 2
+
+
 def test_one_that_both_changed_keeps_its_two_versions_and_holds_nothing_else(two):
     song = two.here.add('A song', 'as it was written')
     two.cata.exchange()

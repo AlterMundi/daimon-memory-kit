@@ -169,6 +169,8 @@ class Reader:
         )
         if row.get('historical'):
             result.update(historical=True, current_revision=row.get('current_revision'))
+        if row.get('set_aside'):
+            result['set_aside'] = row['set_aside']
         if row.get('source_excerpt'):
             result['source_excerpt'] = row['source_excerpt']
         return result
@@ -303,6 +305,9 @@ class Reader:
                             next_offset=None,
                             complete=offset == 0,
                         )
+                        kept_for = memory.set_aside_for(uid, None if live else set(ids))
+                        if kept_for:
+                            result['set_aside_for_it'] = kept_for
                         if projected:
                             result["authority_note"] = (
                                 "Existing Matrix retrieval projection; origin retained, no ledger freshness verification or new admission."

@@ -21,6 +21,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import native_records
+import set_aside
 
 # v3.0: NO hardcoded fallbacks. Cascade resolves from env; if none is set,
 # BASE_DIR / DB_PATH / HERMES_HOME remain None and _require_config() hard-fails
@@ -274,6 +275,12 @@ class _ReadConnection:
 
     def close(self):
         pass
+
+
+def _one_moment(con):
+    """What the next reads say is of one moment, also outside a read scope."""
+    if not con.in_transaction:
+        con.execute('BEGIN')
 
 
 @contextmanager
@@ -1513,6 +1520,16 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         engram_types=engram_types, record_uids=record_uids,
     )
     extra_sql = (" AND " + " AND ".join(extra_clauses)) if extra_clauses else ""
+    _one_moment(con)
+    aside = set_aside.marks(con)
+    stays = [one['stays_id'] for one in aside.values() if 'stays' in one]
+    if stays:  # before the cut: one that is given for another takes one place
+        found = {row[0] for row in con.execute(
+            'SELECT c.id FROM chapters_fts JOIN chapters c ON c.id=chapters_fts.rowid JOIN books b ON b.id=c.book_id '
+            'JOIN shelves s ON s.id=b.shelf_id WHERE chapters_fts MATCH ? '
+            f'AND c.id IN (SELECT value FROM json_each(?)){extra_sql}', (q, json.dumps(stays), *extra_params))}
+        extra_sql += ' AND c.id NOT IN (SELECT value FROM json_each(?))'
+        extra_params.append(json.dumps([cid for cid, one in aside.items() if one.get('stays_id') in found]))
     rows = con.execute(
         f"""
         SELECT
@@ -1574,6 +1591,7 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
+    set_aside.label(out, aside)
     return out[:limit]
 
 
@@ -1661,7 +1679,8 @@ def recall_neighbors(chapter_id, record_uids=None):
             'SELECT c.id FROM chapters c LEFT JOIN daimon_projections p ON p.chapter_id=c.id '
             'WHERE c.id IN (SELECT value FROM json_each(?)) AND (p.active IS NULL OR p.active=1)' + extra,
             (json.dumps([r['id'] for r in candidates]), *params))}
-        return [r for r in candidates if r['id'] in eligible]
+        own = con.execute('SELECT record_uid FROM chapters WHERE id=?', (chapter_id,)).fetchone()
+        return set_aside.given([r for r in candidates if r['id'] in eligible], [own[0]] if own else [])
     finally:
         con.close()
 
@@ -1838,6 +1857,8 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
     )
     _sem_extra_sql = (" AND " + " AND ".join(_sem_extra_clauses)) if _sem_extra_clauses else ""
     con = connect()
+    _one_moment(con)
+    aside = set_aside.marks(con)
     rows = con.execute(
         f"""
         SELECT
@@ -1897,6 +1918,8 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
 
     # Older writers may have left stale vectors after a concurrent update.
     rows = [r for r in rows if r["input_text_hash"] == text_hash(embed_input_text(dict(r)))]
+    there = {r['id'] for r in rows}
+    rows = [r for r in rows if aside.get(r['id'], {}).get('stays_id') not in there]
     have_binary = all(r["embedding_bin"] is not None for r in rows)
     use_binary = have_binary if use_binary is None else (use_binary and have_binary)
 
@@ -1922,6 +1945,7 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
         _attach_daimon_origin(data)
         _qualify_support(data)
         scored.append(data)
+    set_aside.label(scored, aside)
     scored.sort(key=lambda r: r["semantic_score"], reverse=True)
     return scored[:limit]
 
@@ -1929,7 +1953,7 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
 def _compact_record(row):
     fields = ('id', 'shelf', 'book_title', 'title', 'spr', 'source_path', 'origin',
               'record_uid', 'revision', 'engram_type', 'event_ts', 'actor',
-              'created_at', 'updated_at', 'location_json', 'support_status', 'support_checks')
+              'created_at', 'updated_at', 'location_json', 'support_status', 'support_checks', 'set_aside')
     result = {key: row[key] for key in fields if key in row}
     result['citation'] = f"[mem:{row['id']}]"
     return result
@@ -2049,6 +2073,13 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
             score = max(score, row['lexical_relevance'] + domain_prior)
         row["score"] = round(score, 4)
         ranked.append(row)
+    # Words may find the one set aside, and meaning the one that stays: that one is given, as well placed as either.
+    by_uid = {row['record_uid']: row for row in ranked}
+    for row in ranked:
+        stays = by_uid.get((row.get('set_aside') or {}).get('stays'))
+        if stays:
+            stays['score'] = max(stays['score'], row['score'])
+    ranked = set_aside.given(ranked)
     ranked.sort(key=lambda r: r["score"], reverse=True)
 
     # Cross-encoder rerank stage (Fase 1 v3.4): if FlashRank is available and
@@ -2214,14 +2245,24 @@ def _read_chapter(chapter_id):
         """,
         (chapter_id,),
     ).fetchone()
+    aside = set_aside.marks(con, [chapter_id])
     con.close()
     if not row:
         raise SystemExit(f"chapter not found: {chapter_id}")
     data = dict(row)
+    set_aside.label([data], aside)
     data["tags"] = json.loads(data["tags_json"] or "[]")
     _attach_daimon_origin(data)
     _qualify_support(data)
     return data
+
+
+def set_aside_for(record_uid, record_uids=None):
+    con = connect()
+    try:
+        return set_aside.for_it(con, record_uid, record_uids)
+    finally:
+        con.close()
 
 
 def expand(chapter_id):
@@ -2229,6 +2270,9 @@ def expand(chapter_id):
     if out is None:
         raise SystemExit(f"chapter not found: {chapter_id}")
     out['neighbors'] = recall_neighbors(chapter_id)
+    kept_for = set_aside_for(out['record_uid'])
+    if kept_for:
+        out['set_aside_for_it'] = kept_for
     touch_access(chapter_id)
     return out
 
@@ -2663,7 +2707,20 @@ def history_search(query, limit=12, record_uids=None):
         scope = ' AND (p.active IS NULL OR p.active=1)'
         if clauses:
             scope += ' AND ' + ' AND '.join(clauses)
-        params = [fts_query_string(query), *scope_params]
+        words = fts_query_string(query)
+        params = [words, *scope_params]
+        _one_moment(con)
+        aside = set_aside.marks(con)
+        stays = [one['stays_id'] for one in aside.values() if 'stays' in one]
+        if stays:
+            # Setting one aside keeps its version before, with the same text: a search must not bring the pair back with it.
+            there = ' AND c.id IN (SELECT value FROM json_each(?))' + scope
+            found = {row[0] for source, key in (('chapters_fts f', 'JOIN chapters c ON c.id=f.rowid'),
+                     ('chapter_revisions_fts f', 'JOIN chapter_revisions r ON r.id=f.rowid JOIN chapters c ON c.id=r.chapter_id'))
+                     for row in con.execute(f'SELECT c.id FROM {source} {key} LEFT JOIN daimon_projections p ON p.chapter_id=c.id '
+                                            f'WHERE {source.split()[0]} MATCH ?' + there, (words, json.dumps(stays), *scope_params))}
+            scope += ' AND c.id NOT IN (SELECT value FROM json_each(?))'
+            params.append(json.dumps([cid for cid, one in aside.items() if one.get('stays_id') in found]))
         rows = con.execute('SELECT r.snapshot_json,r.reason,r.archived_at FROM chapter_revisions_fts f '
                            'JOIN chapter_revisions r ON r.id=f.rowid JOIN chapters c ON c.id=r.chapter_id '
                            'LEFT JOIN daimon_projections p ON p.chapter_id=c.id WHERE chapter_revisions_fts MATCH ? '+scope+
@@ -3099,6 +3156,15 @@ def main():
     p_update.add_argument('--metadata-json')
     p_update.add_argument('--if-revision', type=int)
 
+    p_aside = sub.add_parser('set-aside', help='of two records that tell the same with other words, give one in searches; '
+                             'for who has read both, one pair at a time')
+    p_aside.add_argument('--record-uid', required=True, help='the one that is set aside')
+    p_aside.add_argument('--if-revision', type=int, required=True, help='the revision that you read')
+    chosen = p_aside.add_mutually_exclusive_group(required=True)
+    chosen.add_argument('--same-as', help='the UID of the one that stays')
+    chosen.add_argument('--undo', action='store_true', help='give it again')
+    p_aside.add_argument('--why', help='why they are the same; needed with --same-as')
+
     p_delete = sub.add_parser("delete", help="delete a chapter (cascades embeddings/links; prunes empty book)")
     p_delete.add_argument("--id", type=int, required=True)
     p_delete.add_argument("--keep-book", action="store_true", help="keep the parent book even if left empty")
@@ -3243,6 +3309,11 @@ def main():
         print(json.dumps(history(args.id), indent=2, ensure_ascii=False))
     elif args.command == 'history-search':
         print(json.dumps(history_search(args.query, args.limit), indent=2, ensure_ascii=False))
+    elif args.command == 'set-aside':
+        if args.undo and args.why:
+            parser.error('--why goes with --same-as')
+        print(json.dumps({'ok': True, **set_aside.decide(sys.modules[__name__], args.record_uid, args.if_revision,
+                                                         args.same_as, args.why)}, indent=2, ensure_ascii=False))
     elif args.command == "update":
         if args.id is None and args.record_uid is None:
             parser.error("update needs --id or --record-uid")

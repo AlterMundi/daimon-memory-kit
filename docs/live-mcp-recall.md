@@ -106,6 +106,22 @@ The combined response is limited to 24,000 UTF-8 JSON bytes; metadata and histor
 are not silently truncated. Select a single pool if a broad request exceeds its
 budget. Budget failures are incomplete access, never complete recall.
 
+Two records can tell the same with other words. Who has read both can set one
+aside, one pair at a time, and nothing decides it from the texts:
+
+```sh
+python scripts/memoryctl.py set-aside --record-uid ASIDE --if-revision N --same-as STAYS --why "the same trip"
+python scripts/memoryctl.py set-aside --record-uid ASIDE --if-revision N --undo
+```
+
+A search that finds both then gives the one that stays; what only the other one
+answers still gives that one. `set_aside` says on a record which one stays and
+why, and `set_aside_for_it` says it on the one that stays when it is read.
+Reading by UID and history always show both: what one has and the other lacks is
+not merged. Both are given, and `set_aside.state` says why, when the named
+record is not here, is set aside too or fits more than one. The mark is one
+line in the record's `evidence`, so the other bodies receive it with the record.
+
 Applicability is unknown unless retained in source metadata. Existing active
 Matrix-origin rows remain retrieval projections, with their source metadata and
 an explicit warning that this reader does not verify ledger freshness. Their

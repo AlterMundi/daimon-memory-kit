@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+- Of two records that tell the same with other words, a search gives one: who has read both sets one aside with
+  `memoryctl set-aside`, one pair at a time, and undoes it the same way ([docs](docs/live-mcp-recall.md#read-contract)). Reading by
+  UID and history show both, and say it. The mark is a line in the record's `evidence`: it reaches the other bodies with the record,
+  and an earlier version takes it and still gives both.
+
 ## [3.36.0] — 2027-01-01
 
 - What happened in another place has the hour of there and says where it was: `stays` in the harvest profile names the times that the
