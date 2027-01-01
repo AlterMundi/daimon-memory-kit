@@ -20,7 +20,8 @@ special case.
 
 **Nothing is overwritten.** What both bodies changed stays in its two versions in both, and keeps nothing else waiting.
 A record that is changed where it was lived goes on as the same one everywhere, with its history. One that is changed in
-another body stays beside the first, as its version.
+another body goes on in the same record too, in every body that still has exactly what was changed; where it was also changed
+apart, both versions stay. A body with a version earlier than 3.35.0 that receives it keeps its own, with the changed one beside it.
 
 **A memory that was restored gets back what it had given.** A version that follows from the one it has goes on in the same
 record. If the record was changed again after the restore, both versions stay. Only a version that this memory went through,
