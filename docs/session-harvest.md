@@ -370,11 +370,12 @@ possible duplicate is held before the write. The rest of the answer goes on.
 The check compares words, so a memory told again in other words is not held.
 
 **Two answers about the same turns.** A question that expired and the one that took its place can both be answered. Only
-the answer accepted first writes by itself. The other is saved whole and writes nothing, to memory or anywhere else,
-without a decision on each of its items, with the same `--write` and `--drop`. Which is which is fixed when the second
-is accepted (`second_to`, in its file), so neither a cut nor the order of the files changes it. Nothing compares what
-the two say: the same words can go to different places, and a cut can lose the note of what was written. It waits with no
-limit, also for what it says of newer turns, and the report has one line for it with how many items wait.
+the answer accepted first is written. The other is saved whole and nothing of it is written from the harvest, to memory or
+anywhere else: the report names it, in one line with how many items it has, and whoever reads it carries by hand what is
+worth keeping. `--drop '<request>#<item>'` ends each; `--write` is refused. Which is which is fixed when the second is accepted
+(`second_to`, in its file), so neither a cut nor the order of the files changes it. Nothing compares what the two say.
+If another answer could not be read at that moment, the new one keeps which (`unread_before`) and nothing of it is written
+until that one can be read and is known not to be about the same turns.
 
 The thresholds are constants in `scripts/session_harvest.py`, with tests in
 `tests/test_dmk_scope.py`.

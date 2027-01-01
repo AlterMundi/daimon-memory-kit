@@ -112,7 +112,7 @@ reads the expired requests again, whoever expired them:
 
 - A late valid answer is collected and moves the cursor, so its range is not asked
   again. This holds also after the renewed question was asked or answered: the
-  one accepted second writes nothing without a decision ([how](session-harvest.md)).
+  one accepted second is kept and named, not written ([how](session-harvest.md)).
 - An answer that an earlier version of the reader refused is read once more by the
   first sleep with a version that takes others (`ANSWER_READER`).
 - A conversation is asked again only when it is known that its core is done with
