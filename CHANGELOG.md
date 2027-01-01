@@ -3,7 +3,9 @@
 ## [3.33.1] — 2027-01-01
 
 - An item of a harvest whose kind repeats its destination (`skill_change` in both) is taken as what it is, and no longer makes the
-  whole answer invalid. An answer that was held only for that is taken by the next sleep, which reads the expired ones again.
+  whole answer invalid. The next sleep reads once more each answer that an earlier version refused, and takes the ones it can.
+- Two answers about the same turns, as when a late one arrives after its question was asked again, no longer apply the same item
+  twice, to memory or as a proposal. One that only resembles what is in memory is held for a decision, as in a first answer.
 - The report of the day says in the person's language how many parts of old conversations are left to read; before, two lines of the
   night's detail went as they were.
 

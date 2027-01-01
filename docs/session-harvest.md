@@ -342,6 +342,11 @@ Topic, and one that continues another, start with the end of what was said
 before, which may already be in memory. The question leaves it out, and a model
 can still answer with it. So in the answer to a session's first question, a
 possible duplicate is held before the write. The rest of the answer goes on.
+So is one in an answer about turns that another answer is also about: a question
+that expired and the one that took its place, whichever arrived first. An item
+that the two say in the same words, to memory or to any other destination, is
+applied once, and the later answer keeps which one it repeats (`repeated`).
+
 - The hold is kept in the answer (`duplicates`), and each sleep lists it in the
   night report by `<request>#<item>` and the record's UID, never with its text.
 - Whoever runs `consolidate --apply` decides there, with

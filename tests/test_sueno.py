@@ -1963,3 +1963,111 @@ def test_the_watcher_tells_from_its_installed_order(watched):
                              capture_output=True, text=True, env=dict(os.environ, SUENO_NOW=(s.at + hours * HOUR).isoformat()))
         assert ran.returncode == 0, ran.stderr
     assert json.loads(ran.stdout)['notices'] == '1 open' and 'unread' in s.told()
+
+
+# Two answers about the same turns, and one that an earlier reader refused.
+
+SKILL = dict(kind='project', destination='skill_change', target='relay-care',
+             text='Say how the relay is restarted after a deploy.')
+
+
+def harvest_block(*items):
+    return f"<harvest>{json.dumps(dict(items=list(items)))}</harvest>"
+
+
+def lesson(text):
+    return dict(kind='lesson', destination='dmk', text=text, why_durable='it holds with any person')
+
+
+def proposals(s):
+    return [p for p in Path(s.profile['routing']['skills']['outbox']).rglob('*') if p.is_file()]
+
+
+def renewed_after(s):
+    """(the expired question of a conversation, the one that took its place): its core never answered the first."""
+    rid = expired_first(s)
+    put_docs(core_store(s.profile), queued(rid, 'uncertain'))
+    answer_others(s, rid)
+    [renewed] = s.night()
+    assert s.destination(renewed) == s.destination(rid) == '100:2'
+    return rid, renewed
+
+
+def apply(s):
+    return harvest.consolidate(s.profile, apply=True, now=s.at, in_sleep=True)
+
+
+@pytest.mark.parametrize('first', [True, False])
+@pytest.mark.parametrize('late_is', ['before the renewal', 'after the renewal was applied'])
+def test_two_answers_about_the_same_turns_are_applied_once(nights, first, late_is):
+    s = nights
+    rid, renewed = renewed_after(s)
+    if not first:  # the conversation was harvested before: no first-question hold is at work
+        path = harvest.state_paths(s.profile)[1]
+        state = harvest.load_cursors(path)
+        for entry in state['sessions'].values():
+            for record in [entry.get('pending_request') or {}] + entry.get('expired_requests', []):
+                record.pop('first', None)
+        harvest.checkpoint(path, state)
+    same = [lesson('Ask the person who lived it before rewriting their story.'), SKILL]
+    only_late = lesson('A quiet instrument teaches more in a short session than a loud one in a long afternoon.')
+    answers = {rid: [*same, only_late], renewed: same}
+    for request in (rid, renewed) if late_is == 'before the renewal' else (renewed, rid):
+        harvest.ingest(s.profile, request, harvest_block(*answers[request]), now=s.at)
+        apply(s)
+    for _ in range(2):  # and again changes nothing
+        assert len(s.rows()) == 2 and len(proposals(s)) == 1
+        apply(s)
+    saved = {p.stem: json.loads(p.read_text()) for p in harvest.state_paths(s.profile)[2].glob('*.json')}
+    assert len(saved[rid]['items']) == 3 and len(saved[renewed]['items']) == 2  # both stay whole
+    later = renewed if late_is == 'before the renewal' else rid
+    assert sorted(saved[later]['repeated']) == ['0', '1']
+
+
+def test_what_only_resembles_in_the_other_answer_is_held(nights):
+    s = nights
+    rid, renewed = renewed_after(s)
+    said = 'Ask the person who lived it before rewriting their {} story.'.format
+    harvest.ingest(s.profile, renewed, harvest_block(lesson(said('own'))), now=s.at)
+    apply(s)
+    harvest.ingest(s.profile, rid, harvest_block(lesson(said('whole'))), now=s.at)
+    [held] = apply(s)
+    assert held['action'] == 'hold' and 'possible duplicate' in held['reason'] and len(s.rows()) == 1
+
+
+def test_an_answer_that_an_earlier_reader_refused_is_read_once_more(nights, monkeypatch):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, harvest_block(lesson('Ask the person who lived it before rewriting their story.'),
+                                dict(SKILL, kind='skill_change')))
+
+    def refuses(raw):
+        raise ValueError('harvest item has an unsupported kind or destination')
+    with monkeypatch.context() as earlier:
+        earlier.setattr(harvest, 'parse_answer', refuses)
+        earlier.setattr(harvest, 'ANSWER_READER', 1)
+        s.night()
+    assert rid not in s.pending() and not (harvest.state_paths(s.profile)[2] / f'{rid}.json').exists()
+    s.night()
+    assert f'request {rid[:8]}: collected late, 2 item(s)' in s.report()
+    apply(s)
+    assert len(s.rows()) == 1 and len(proposals(s)) == 1
+
+
+def test_an_answer_that_this_reader_refuses_is_not_read_again(nights, monkeypatch):
+    s = nights
+    [rid] = s.night()
+    s.answer(rid, 'no block at all')
+    s.night()
+    path = harvest.state_paths(s.profile)[1]
+    state = harvest.load_cursors(path)
+    for entry in state['sessions'].values():
+        for old in entry.get('expired_requests', []):
+            old['unanswered'].pop('reader')  # as the version before kept it
+    harvest.checkpoint(path, state)
+    asked, read = [], harvest.collect_answer
+    monkeypatch.setattr(harvest, 'collect_answer', lambda profile, request, **how: asked.append(request) or read(
+        profile, request, **how))
+    s.night()
+    s.night()
+    assert asked.count(rid) == 1

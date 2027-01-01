@@ -111,7 +111,10 @@ No valid answer that arrived is passed over. Every sleep, before it plans, also
 reads the expired requests again, whoever expired them:
 
 - A late valid answer is collected and moves the cursor, so its range is not asked
-  again. This holds also after the renewed question was asked or answered.
+  again. This holds also after the renewed question was asked or answered: what the
+  two say in the same words is applied once ([how](session-harvest.md)).
+- An answer that an earlier version of the reader refused is read once more by the
+  first sleep with a version that takes others (`ANSWER_READER`).
 - A conversation is asked again only when it is known that its core is done with
   the expired question. Two harvest questions in one queue would share a turn, and
   an answer to both is held. While that lasts it is told, whoever expired the
