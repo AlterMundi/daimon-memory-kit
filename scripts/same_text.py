@@ -1,66 +1,81 @@
 """Records that say exactly the same are given once, by whatever searches.
 
-Nothing is kept of it: which records have one same text is worked out from what a search found. The one that is given names the
-others, and each of them can be read by its id as always. The same text with another date of the fact, or told by another, is
-another memory, and is given apart. A projection signed in Matrix is never joined with what is not it.
+Nothing is kept of it: which records have one same text is asked to the memory in each search, among all those that the search
+could give, and not only among those that it found. The one that is given names the others, and each of them can be read by its
+id as always. The same text with another date of the fact, or told by another, is another memory, and is given apart. A
+projection signed in Matrix is never joined with anything.
 """
-import json
+import re
 from collections import defaultdict
 
-RECEIVED = 'dmk:same-being:'  # the source of a record that came from another body of this being
-SCORES = ('score', 'lexical_score', 'semantic_score')
-
-
-def identity(con, row):
-    """What a record is called in every body: its own id where it was written, which its origin keeps in the others."""
-    if not str(row.get('source_path') or '').startswith(RECEIVED):
-        return row['record_uid']
-    docs = [json.loads(one[0]) for one in con.execute(
-        'SELECT o.document FROM dmk_sync_bindings b JOIN dmk_sync_origins o ON o.origin_hash=b.origin_hash '
-        'WHERE b.target_uid=?', (row['record_uid'],))]
-    return min((doc['record'].get('record_uid') or '' for doc in docs if not doc['prior_origins']), default=row['record_uid'])
+RECEIVED = re.compile('^(Sync [0-9a-f]{16} )+')  # before the title of a record that came from another body
 
 
 def alike(rows):
-    """Groups of these records, of one text, which nothing tells apart. What is not known in one joins it to another only if
-    there is one answer: between two dates it is neither's."""
-    texts = defaultdict(list)
+    """Groups of these records, all of one text, which nothing tells apart. What is not known in one joins it to another only
+    if there is one answer: between two dates it is neither's."""
+    if all(len({row[field] for row in rows} - {None, ''}) <= 1 for field in ('event_ts', 'actor')):
+        return [rows]
+    apart = defaultdict(list)
     for row in rows:
-        texts[row['raw'] if not row.get('daimon_projection_id') else row['id']].append(row)
-    for same in texts.values():
-        if all(len({row[field] for row in same} - {None, ''}) <= 1 for field in ('event_ts', 'actor')):
-            yield same
-            continue
-        apart = defaultdict(list)
-        for row in same:
-            apart[row['event_ts'], row['actor'] or None].append(row)
-        yield from apart.values()
+        apart[row['event_ts'], row['actor'] or None].append(row)
+    return list(apart.values())
 
 
-def one_of_each(connect, rows):
-    """These records in their order, one for each text. It takes the best place and scores of its group, and which one it is
-    does not depend on the body: one with the date of the fact before one without it, and then by identity."""
-    chosen = {}
-    for same in alike(rows):
-        if len(same) == 1:
-            continue
-        con = connect()
-        try:
-            same = sorted(same, key=lambda row: (row['event_ts'] is None, identity(con, row) or '', row['id']))
-        finally:
-            con.close()
-        given, others = dict(same[0]), {}
-        for row in same:
-            for one in (*row.get('same_text', ()), {key: row[key] for key in ('id', 'record_uid', 'title', 'shelf', 'event_ts')}):
-                others[one['id']] = one
-        others.pop(given['id'], None)
-        given.update({key: max(row.get(key, 0.0) for row in same) for key in SCORES if any(key in row for row in same)},
-                     same_text=list(others.values()))
-        chosen.update({row['id']: given for row in same})
-    out, seen = [], set()
-    for row in rows:
-        row = chosen.get(row['id'], row)
-        if row['id'] not in seen:
-            seen.add(row['id'])
+def order(row):
+    """Which one of a group is given: one with the date of the fact, and then by what it says, which is the same in every
+    body. The ids are not: each body has its own. They decide only between records with nothing to tell them apart."""
+    return (row['event_ts'] is None, RECEIVED.sub('', row['title'] or ''), row['shelf'], row['actor'] or '', row['tags_json'],
+            row['source_metadata_json'], row['record_uid'] or '', row['id'])
+
+
+class Groups:
+    """The records of one same text among those that a search could give: `clauses` are its own filters."""
+
+    def __init__(self, con, clauses, params):
+        scope = ''.join(' AND ' + clause for clause in clauses)
+        texts = defaultdict(list)
+        for row in con.execute(
+                'WITH could AS (SELECT c.id, c.raw FROM chapters c JOIN books b ON b.id=c.book_id JOIN shelves s ON s.id=b.shelf_id '
+                f'LEFT JOIN daimon_projections p ON p.chapter_id=c.id WHERE p.chapter_id IS NULL{scope}) '
+                'SELECT c.id, c.record_uid, c.title, c.raw, c.event_ts, c.actor, c.tags_json, c.source_metadata_json, s.name AS shelf '
+                'FROM could JOIN chapters c ON c.id=could.id JOIN books b ON b.id=c.book_id JOIN shelves s ON s.id=b.shelf_id '
+                'WHERE could.raw IN (SELECT raw FROM could GROUP BY raw HAVING count(*)>1)', params):
+            texts[row['raw']].append(dict(row))
+        self.members = {}
+        for rows in texts.values():
+            for same in alike(rows):
+                same = sorted(same, key=order)
+                self.members.update({row['id']: same for row in same} if len(same) > 1 else {})
+
+    def given(self, chapter_id):
+        """The id of the record that is given for this one."""
+        return self.members[chapter_id][0]['id'] if chapter_id in self.members else chapter_id
+
+    def cut(self, rows, limit):
+        """These rows, in their order, until there are `limit` texts: a copy takes the place of nothing."""
+        seen, out = set(), []
+        for row in rows:
+            one = self.given(row['id'])
+            if one not in seen and len(seen) == limit:
+                continue
+            seen.add(one)
             out.append(row)
-    return out
+        return out
+
+    def once(self, rows, read, scores):
+        """One of these rows, best first, for each text: the one that is given, with the scores of the best that was found."""
+        out, seen = [], set()
+        for row in rows:
+            one = self.given(row['id'])
+            if one in seen:
+                continue
+            seen.add(one)
+            if row['id'] in self.members:
+                best = row
+                row = dict(next((found for found in rows if found['id'] == one), None) or read(one))
+                row.update({key: best[key] for key in scores if key in best}, same_text=[
+                    {key: other[key] for key in ('id', 'record_uid', 'title', 'shelf', 'event_ts')}
+                    for other in self.members[one] if other['id'] != one])
+            out.append(row)
+        return out

@@ -1514,6 +1514,19 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         engram_types=engram_types, record_uids=record_uids,
     )
     extra_sql = (" AND " + " AND ".join(extra_clauses)) if extra_clauses else ""
+    groups = same_text.Groups(con, extra_clauses, extra_params)
+    # First only which ones and in what order, so that the cut is of texts and not of copies.
+    hits = groups.cut(con.execute(
+        f"""
+        SELECT c.id, bm25(chapters_fts) AS bm25_score
+        FROM chapters_fts
+        JOIN chapters c ON c.id = chapters_fts.rowid
+        JOIN books b ON b.id = c.book_id
+        JOIN shelves s ON s.id = b.shelf_id
+        LEFT JOIN daimon_projections p ON p.chapter_id = c.id
+        WHERE chapters_fts MATCH ? AND (p.active IS NULL OR p.active=1){extra_sql}
+        ORDER BY bm25_score, c.id
+        """, (q, *extra_params)), limit * 3)
     rows = con.execute(
         f"""
         SELECT
@@ -1560,11 +1573,10 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         JOIN shelves s ON s.id = b.shelf_id
         LEFT JOIN daimon_projections p ON p.chapter_id = c.id
         LEFT JOIN daimon_projection_namespaces n ON n.namespace_id = p.namespace_id
-        WHERE chapters_fts MATCH ? AND (p.active IS NULL OR p.active=1){extra_sql}
-        ORDER BY bm25_score
-        LIMIT ?
+        WHERE chapters_fts MATCH ? AND c.id IN (SELECT value FROM json_each(?))
+        ORDER BY bm25_score, c.id
         """,
-        (q, *extra_params, limit * 3),
+        (q, json.dumps([hit["id"] for hit in hits])),
     ).fetchall()
     con.close()
     scored = score_candidates(rows, query)
@@ -1575,7 +1587,7 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
-    return same_text.one_of_each(connect, out)[:limit]
+    return groups.once(out, _read_chapter, ("score", "bm25_score"))[:limit]
 
 
 def linked_neighbors(chapter_id):
@@ -1892,6 +1904,7 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
         """,
         (provider, model, *_sem_extra_params),
     ).fetchall()
+    groups = same_text.Groups(con, _sem_extra_clauses, _sem_extra_params) if rows else None
     con.close()
     if not rows:
         return []
@@ -1910,7 +1923,7 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
             binary_scored.append((dist, row))
         binary_scored.sort(key=lambda x: x[0])
         prefilter = max(limit * 4, 32)
-        candidates = [row for _, row in binary_scored[:prefilter]]
+        candidates = groups.cut([row for _, row in binary_scored], prefilter)
 
     scored = []
     for row in candidates:
@@ -1924,7 +1937,7 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
         _qualify_support(data)
         scored.append(data)
     scored.sort(key=lambda r: r["semantic_score"], reverse=True)
-    return same_text.one_of_each(connect, scored)[:limit]
+    return groups.once(scored, _read_chapter, ("semantic_score",))[:limit]
 
 
 def _compact_record(row):
@@ -2031,10 +2044,9 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
             merged[row["id"]] = dict(row)
             merged[row["id"]]["lexical_score"] = 0.0
         merged[row["id"]]["semantic_score"] = row["semantic_score"]
-        merged[row["id"]].setdefault("same_text", row.get("same_text", []))
     ranked = []
     now = now_ts()
-    for row in same_text.one_of_each(connect, list(merged.values())):
+    for row in merged.values():
         recency_days = max(0.0, (now - (row["updated_at"] or row["created_at"])) / 86400.0)
         recency = math.exp(-recency_days / 30.0)
         importance = max(0.0, min(1.0, float(row["importance"])))
@@ -2811,18 +2823,13 @@ def bootstrap():
             raise SystemExit('bootstrap requires a new database; use init for an existing pool')
         init_db()
         bootstrap_docs = load_bootstrap_docs()
-        loaded = []
+        loaded, title_to_id = [], {}
         for path, shelf, title, tags in bootstrap_docs:
             if not Path(path).exists():
                 continue
             chapter_id = add_file(path, shelf_name=shelf, title=title, tags=tags, importance=0.8)
             loaded.append((path, chapter_id))
-
-        title_to_id = {}
-        for _, _, title, _ in bootstrap_docs:
-            res = search(title, limit=1)
-            if res:
-                title_to_id[title] = res[0]["id"]
+            title_to_id[title] = chapter_id
 
         def maybe_link(src_title, dst_title, link_type):
             src = title_to_id.get(src_title)

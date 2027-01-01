@@ -1,6 +1,6 @@
 ## [Unreleased]
 
-- Records of exactly the same text are given once by every search and pack, and the one that is given names the others
+- Records of exactly the same text are given once by the searches and their packs, and the one that is given names the others
   (`same_text`). Nothing is written, and each can still be read by its id. With two dates of the fact, or told by two, they are
   two memories.
 

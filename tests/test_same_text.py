@@ -1,10 +1,11 @@
 """Records of one same text: given once, none hidden, and the same one in every body."""
 # ruff: noqa: F811
+import json
+
 import pytest
 
-import same_text
 from tests.test_codex_projection import select, setup  # noqa: F401
-from tests.test_same_being_sync import canonical_rows, pools, pull  # noqa: F401
+from tests.test_same_being_sync import canonical_rows, load_memory, pools, pull  # noqa: F401
 
 TEXT = 'Jo proposed a removable brace for the gate.'
 
@@ -44,25 +45,97 @@ def test_one_with_no_date_between_two_dates_is_of_neither(setup):
     assert len(given(mc)) == 3
 
 
-def test_words_and_meaning_agree_on_the_one_that_is_given(setup, monkeypatch):
-    """Each of the two searches found another of the copies."""
+def vectors(mc, monkeypatch, *chapters):
+    """An index of fixture where every record is as near to any question."""
+    monkeypatch.setattr(mc, 'embeddings_runtime_config', lambda **kw: dict(provider='x', model='x', output_dimensionality=None))
+    monkeypatch.setattr(mc, 'embed_texts', lambda *a, **kw: [[1.0, 0.0]])
+    with mc.connect() as con:
+        for chapter in chapters:
+            row = dict(con.execute('SELECT c.*, b.title AS book_title FROM chapters c JOIN books b ON b.id=c.book_id WHERE c.id=?', (chapter,)).fetchone())
+            con.execute('INSERT INTO chapter_embeddings(chapter_id,provider,model,dims,input_text_hash,embedding_json,embedding_bin,created_at,updated_at) '
+                        "VALUES(?,'x','x',2,?,'[1.0, 0.0]',?,1,1)", (chapter, mc.text_hash(mc.embed_input_text(row)), mc.quantize_binary([1.0, 0.0])))
+
+
+def named(rows):
+    return [{row['id'], *(one['id'] for one in row.get('same_text', ()))} for row in rows]
+
+
+def test_words_and_meaning_find_different_copies_and_none_is_lost(setup, monkeypatch):
     mc, _ = setup
-    first, second = (mc.add_text('episodes', title, TEXT) for title in 'AB')
-    rows = {row: mc._read_chapter(row) for row in (first, second)}
-    monkeypatch.setattr(mc, 'embeddings_runtime_config', lambda **kw: dict(provider='x', model='x'))
-    monkeypatch.setattr(mc, 'search', lambda *a, **kw: [dict(rows[first], score=0.9)])
-    monkeypatch.setattr(mc, 'semantic_search', lambda *a, **kw: [dict(rows[second], semantic_score=0.8)])
-    [one] = mc.hybrid_candidates('removable brace')['items']
-    assert (one['lexical_score'], one['semantic_score'], len(one['same_text'])) == (0.9, 0.8, 1)
+    ids = [mc.add_text('episodes', title, TEXT, **how) for title, how in (('Signal A', dict(event_ts=5)), ('Signal B', {}), ('Other', {}))]
+    vectors(mc, monkeypatch, ids[0], ids[2])
+    for found in (mc.search('signal'), mc.semantic_search('signal'), mc.hybrid_candidates('signal')['items'], mc.hybrid_pack('signal')['items']):
+        assert named(found) == [set(ids)] and found[0]['id'] == ids[0]
 
 
-def test_every_body_gives_the_same_one(pools):
+def test_one_with_no_date_is_of_neither_also_if_a_search_did_not_find_the_others(setup, monkeypatch):
+    mc, _ = setup
+    ids = [mc.add_text('episodes', title, TEXT, **how) for title, how in (('Signal A', dict(event_ts=5)), ('Signal B', {}), ('Other', dict(event_ts=9)))]
+    vectors(mc, monkeypatch, ids[1], ids[2])
+    assert named(mc.search('other')) == [{ids[2]}]  # the date that it did not find counts
+    assert sorted(map(sorted, named(mc.hybrid_candidates('signal')['items']))) == [[one] for one in ids]
+
+
+@pytest.mark.parametrize('binary', [True, False])
+def test_copies_do_not_fill_the_cut(setup, monkeypatch, binary):
+    mc, _ = setup
+    copies = [mc.add_text('episodes', f'Copy {n}', 'brace brace brace') for n in range(33)]
+    other = mc.add_text('episodes', 'Another', 'there was also a brace somewhere among many other words of this text')
+    vectors(mc, monkeypatch, *copies, other)
+    wanted = [[other], sorted(copies)]
+    for found in (mc.search('brace', limit=2), mc.semantic_search('brace', limit=2, use_binary=binary)):
+        assert sorted(map(sorted, named(found)), key=len) == wanted
+    assert mc.search('brace', limit=12)[0]['id'] == mc.search('brace', limit=2)[0]['id']
+
+
+def test_what_is_signed_in_matrix_is_never_joined(setup):
+    mc, _ = setup
+    ids = [mc.add_text('episodes', title, TEXT) for title in 'ABC']
+    with mc.connect() as con:
+        con.execute('PRAGMA foreign_keys=OFF')
+        columns = {row[1]: row[2] for row in con.execute('PRAGMA table_info(daimon_projections)')}
+        for chapter in ids[:2]:
+            values = {name: chapter if name == 'chapter_id' else 1 if kind == 'INTEGER' else f'{name}{chapter}' for name, kind in columns.items()}
+            con.execute('PRAGMA ignore_check_constraints=ON')
+            con.execute(f"INSERT INTO daimon_projections({','.join(values)}) VALUES({','.join('?' * len(values))})", tuple(values.values()))
+    assert sorted(map(sorted, named(given(mc)))) == [[one] for one in ids]
+    assert sorted(map(sorted, named(mc.pack('removable brace', threshold=0)['items']))) == [[one] for one in ids]
+
+
+def test_a_filter_joins_only_what_it_lets_through(setup):
+    mc, _ = setup
+    ids = [mc.add_text(shelf, 'A', TEXT) for shelf in ('episodes', 'library')]
+    assert named(given(mc, shelves='library')) == [{ids[1]}] and named(given(mc)) == [set(ids)]
+
+
+def test_the_first_links_are_between_the_files_that_were_loaded(tmp_path, monkeypatch):
+    mc = load_memory(monkeypatch, tmp_path / 'pool', 'same_text_bootstrap')
+    mc.DB_PATH.unlink()
+    docs = []
+    for title in ('hermes-soul', 'hermes-memory-stable'):
+        (tmp_path / title).write_text('A little shared starting text.')
+        docs.append(dict(path=str(tmp_path / title), shelf='library', title=title))
+    (tmp_path / 'docs.json').write_text(json.dumps(docs))
+    monkeypatch.setattr(mc, 'BOOTSTRAP_DOCS_ENV', str(tmp_path / 'docs.json'))
+    (_, soul), (_, stable) = mc.bootstrap()
+    with mc.connect() as con:
+        assert [tuple(row) for row in con.execute('SELECT src_chapter_id, dst_chapter_id FROM chapter_links')] == [(soul, stable)]
+
+
+def test_every_body_gives_the_same_one_also_who_gets_it_corrected(pools, tmp_path, monkeypatch):
+    """The third has never seen what the first wrote, and gets it from the second, that dated it."""
     here, there = pools
-    for title in ('A', 'B'):
+    fresh = load_memory(monkeypatch, tmp_path / 'fresh', 'same_text_fresh')
+    for title in ('Red', 'Blue'):
         here.add_text('library', title, TEXT)
     assert pull(there, 'target', here, 'source') == 2
-    [one], [other] = (given(mc) for mc in pools)
-    assert other['title'].endswith(' ' + one['title'])
+    for row in canonical_rows(there):
+        there.update_chapter(row['id'], event_ts=123)
+    pull(here, 'source', there, 'target')
+    assert pull(fresh, 'third', there, 'target') == 2
+    for mc in (here, there, fresh):
+        [one] = given(mc)
+        assert one['title'].split()[-1] == 'Blue' and one['event_ts'] == 123
 
 
 def test_a_recall_says_which_others_there_are(setup):
