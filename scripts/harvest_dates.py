@@ -147,6 +147,9 @@ def times(cfg, profile, found):
     return known
 
 
+DATES = 'day', 'month'  # what is known with no hour: of these the command gives no place by itself
+
+
 def when(answer, item, known, profile, text):
     """As `session_harvest.happened`, with the hours that the answer did not keep, and with the one day that its text names if
     that is of the time that was asked about. An answer that was accepted with its time, or with why it has none, was already
@@ -163,7 +166,10 @@ def when(answer, item, known, profile, text):
     if 'ts' not in time and not answer.get('recovered') and answer.get('since'):
         named = days_named(text, harvest.local_day(answer, answer['through_at'])[:4])
         said = harvest.happened(answer, item, str(*named)) if len(named) == 1 else None
-    return dict(said, by='the one day that its text names') if said and 'ts' in said else time
+    found = dict(said, by='the one day that its text names') if said and 'ts' in said else time
+    if found.get('precision') in DATES:  # made again here, and not accepted with its answer: `lived_in`
+        found.pop('location', None)
+    return found
 
 
 def look(record, found, hours):
@@ -187,7 +193,7 @@ def lived_in(ts, precision, hours):
     at = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
     if precision in (None, 'minute', 'hour'):
         return local_time.stay_at(at, hours), False
-    if precision not in ('day', 'month'):
+    if precision not in DATES:
         return None, False
     first = last = at.astimezone(local_time.zone(local_time.usual(hours))).date()
     if precision == 'month':
