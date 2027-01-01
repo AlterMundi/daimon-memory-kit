@@ -373,7 +373,7 @@ def test_the_one_day_of_a_text_is_taken_only_inside_what_was_asked():
     asked = answered('2026-12-14T10:00:00+00:00', '2026-12-18T05:00:00+00:00')
 
     def when(text):
-        return harvest_dates.when(asked, ITEM, {}, dict(timezone=CORDOBA), text)
+        return harvest_dates.when(asked, ITEM, {}, dict(timezone=CORDOBA), text, CORDOBA)
     assert when('el 16/12/2026') == dict(ts=at('2026-12-16T12:00-03:00'), precision='day', by='the one day that its text names')
     assert all('why' in when(text) for text in ('el 16/12/2026 y el 17/12/2026', 'el 3 de agosto de 2011', 'nada'))
 
@@ -383,11 +383,11 @@ def test_an_answer_that_was_accepted_without_its_time_keeps_why():
     asked = answered('2026-12-28T10:00:00+00:00', '2027-01-02T05:00:00+00:00')
     why = harvest.happened(asked, ITEM, '2028-01-05')
     item, text = dict(ITEM, when=why), 'the appointment of 2026-12-31'
-    assert harvest_dates.when(asked, item, {}, dict(timezone=CORDOBA), text) == why
-    assert 'ts' in harvest_dates.when(asked, ITEM, {}, dict(timezone=CORDOBA), text)  # an answer of before kept nothing
+    assert harvest_dates.when(asked, item, {}, dict(timezone=CORDOBA), text, CORDOBA) == why
+    assert 'ts' in harvest_dates.when(asked, ITEM, {}, dict(timezone=CORDOBA), text, CORDOBA)  # an answer of before kept nothing
     item['came_from'] = dict(events=['t1'])
     hour = dt.datetime.fromtimestamp(5, dt.timezone.utc)
-    assert harvest_dates.when(asked, item, {(None, 't1'): hour}, dict(timezone=CORDOBA), text)['ts'] == 5  # its own event says it now
+    assert harvest_dates.when(asked, item, {(None, 't1'): hour}, dict(timezone=CORDOBA), text, CORDOBA)['ts'] == 5  # its own event says it now
 
 
 def test_a_text_says_the_zone_that_it_was_written_in():
