@@ -733,3 +733,15 @@ def test_without_the_block_nothing_of_it_runs(being):
     being.at(1).closes()
     del being.cfg['report']
     assert being.check() == []
+
+
+@pytest.mark.parametrize('zone, closed, copy', [
+    ('America/Argentina/Cordoba', '00:17 (2027-01-01)', 'of 00:16 ('), ('UTC', '03:17 (2027-01-01)', 'of 03:16 (')])
+def test_the_close_says_its_date_when_it_is_not_of_the_day_that_is_told(zone, closed, copy):
+    say = dict(daily_report.WORDS['en'], zone=zone)
+    tries = dict(sleep=dict(how='closed', closed_at='2027-01-01T03:17:00+00:00', we=dict(state='going'),
+                            backup=dict(created_at='2027-01-01T03:16:00+00:00', bytes=10**9)))
+    (line,), _, (backup,) = daily_report.closing_lines(tries, say, '2026-12-31')
+    assert closed in line and copy in backup and '2027' not in backup  # the line before has said the date
+    (line,), _, _ = daily_report.closing_lines(tries, say, '2027-01-01')
+    assert '2027' not in line

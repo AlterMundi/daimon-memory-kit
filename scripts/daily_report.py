@@ -283,17 +283,18 @@ def sleep_lines(lines, say, whole=True):
     return out + ([say['others'].format(n=len(others) - OTHERS)] if len(others) > OTHERS else [])
 
 
-def closing_lines(tries, say, late=False):
+def closing_lines(tries, say, day=None):
     """(how the day closed, with each try that did not close it; the line of /we; the one of the backup), from how each asking
-    went. Of a day that was told before (`late`), only what these say."""
+    went. `day`: the one that is told, whose own date the hours do not repeat; without it, one that was told before, and
+    only what these say."""
     done = next((one for one in tries.values() if one['how'] == 'closed'), None)
     hows = {one['how'] for one in tries.values()}
     lines = [say['tried'].format(when=say['when'][when], why=say['why'].get(one['how']) or one.get('reason') or one['how'])
              for when, one in tries.items() if one['how'] != 'closed']
     if done:
         at = iso_time(done['closed_at'])
-        lines.append(say['closed'].format(at=dated(say, at, not late)))
-    elif not late:
+        lines.append(say['closed'].format(at=dated(say, at, local_time.day(at, say['zone']) == day)))
+    elif day:
         lines = [say['open'], *(lines or [say['no_try']])]
     not_seen = 'going' if 'going' in hows else 'unsure' if hows & {'cut', 'unknown'} else 'none'
     we = (done or next((one for one in reversed(tries.values()) if 'we' in one), {})).get('we')
@@ -301,7 +302,8 @@ def closing_lines(tries, say, late=False):
         began = any('began_at' in one for one in tries.values())
         we = dict(state='unsure' if not_seen == 'none' and began else not_seen)
     copy = done and done['backup']
-    copy = say['verified'].format(at=clock(say, iso_time(copy['created_at'])), size=round(copy['bytes'] / 1e9, 2)) if copy else \
+    made, closed = copy and iso_time(copy['created_at']), done and local_time.day(iso_time(done['closed_at']), say['zone'])
+    copy = say['verified'].format(at=dated(say, made, local_time.day(made, say['zone']) in (day, closed)), size=round(copy['bytes'] / 1e9, 2)) if copy else \
         say['copies'][not_seen]
     return lines, [f"{say['we']} " + say['we_states'][we['state']].format(missing=', '.join(we.get('missing', [])))], \
         [f"{say['backup']} {copy}"]
@@ -393,7 +395,7 @@ def late_lines(cfg, kept, say):
         news = {when: x for when, x in day_close.outcomes(cfg, day).items()
                 if x['how'] != 'going' and x['how'] != one['closing'].get(when)}
         if news:
-            what, we, copy = closing_lines(news, say, late=True)
+            what, we, copy = closing_lines(news, say)
             lines.append(' '.join([say['late'].format(day=date(say, day)), *what, *we, *copy]))
             told[day] = dict(one['closing'], **{when: x['how'] for when, x in news.items()})
     return lines, told
@@ -405,7 +407,7 @@ def compose(cfg, kept, day):
     say = dict(WORDS[settings(cfg).get('language', 'en')], zone=profile.get('timezone'))
     nights = harvest.state_paths(profile)[3]
     tries = day_close.outcomes(cfg, day)
-    lines, we, copy = closing_lines(tries, say)
+    lines, we, copy = closing_lines(tries, say, day)
     late, closing = late_lines(cfg, kept, say)
     out = [f"**{say['title'].format(day=date(say, day))}**", ' '.join(lines)]
     warned = [old for old, one in kept['days'].items() if one['result'] in say['sending'] and not one.get('said_in')]
