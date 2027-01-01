@@ -8,6 +8,9 @@ It is a message, not a question. **It wakes a turn of the being only when there 
 not decided. Then it brings the exact orders, and what the being answers is what its person reads. With nothing to judge it is a
 notice in the conversation and starts no turn.
 
+Of the tribe it tells who shared what, what is no longer offered, and who could not be read. What came is in quarantine: this
+version gives no orders to judge it, and it wakes nobody.
+
 ## When
 
 The silence watcher sends it at the end of its check of every five minutes. There is no clock beside it. A day goes from 06:00 to

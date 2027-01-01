@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The close of a being's day: after the sleep, the exchange with its other bodies, the backup, and one file that says so.
+"""The close of a being's day: after the sleep, the exchange with its other bodies, what the tribe
+shares, the backup, and one file that says so.
 
   day_close.py run    --config sueno.json    the steps, one after another, and the file (dmk-day-close.service)
   day_close.py status --config sueno.json    the file as it is, and what was asked today
@@ -45,10 +46,12 @@ def settings(cfg):
     day = cfg.get('day')
     if day is None:
         return None
-    if not isinstance(day, dict) or not {'file', 'worker_profile'} <= set(day) <= {'file', 'worker_profile', 'we_config'}:
-        raise ValueError('day takes file, worker_profile and, if it has other bodies, we_config')
+    needed = {'file', 'worker_profile'}
+    if not isinstance(day, dict) or not needed <= set(day) <= needed | {'we_config', 'tribe'}:
+        raise ValueError('day takes file, worker_profile, we_config if it has other bodies, and tribe if it reads others')
     for key, value in day.items():
-        absolute_path(value, f'config day.{key}')
+        if key != 'tribe':  # a wrong one turns off only its step (`tribe`)
+            absolute_path(value, f'config day.{key}')
     return day
 
 
@@ -105,7 +108,8 @@ def outcomes(cfg, day):
     file = read_json(Path(settings(cfg)['file']), {})  # written before it is kept here that it closed
     if file.get('day') == day:
         trigger = file.get('trigger', 'by_hand')
-        found[trigger] = dict(found.get(trigger, {}), how='closed', **{k: file[k] for k in ('closed_at', 'we', 'backup')})
+        found[trigger] = dict(found.get(trigger, {}), how='closed', **{
+            k: file[k] for k in ('closed_at', 'we', 'tribe', 'backup') if k in file})
     return found
 
 
@@ -197,6 +201,34 @@ def exchange(day):
         return dict(state='unknown', ended_at=now().isoformat(), error=type(error).__name__)
 
 
+def tribe_block(day):
+    """(the block of who is read, or None; why it is not, when it is there and wrong)."""
+    import tribe_reading
+    try:
+        tribe_reading.check(day['tribe'])
+    except Exception as error:  # noqa: BLE001 - whatever it has, it is only this step's
+        return None, said(error)
+    return day['tribe'], None
+
+
+def tribe(cfg, day, today):
+    """What the others of the tribe published, read now by a process of its own, which is ended when its time is over, whatever
+    it waits for: nothing of it holds the backup. What came is in its ledger (tribe_reading.py); here is only how it went."""
+    if 'tribe' not in day:
+        return dict(state='no_automatic_step')
+    try:
+        import tribe_reading
+        import we_exchange
+        block, wrong = tribe_block(day)
+        if wrong:
+            return dict(state='wrong', reason=wrong)
+        given = dict(state_dir=cfg['watch']['state_dir'], tribe=block, day=today)
+        return we_exchange.run_json([sys.executable, '-B', '-I', tribe_reading.__file__, 'read'],
+                                    timeout=tribe_reading.READING_SECONDS, input=json.dumps(given).encode())
+    except Exception as error:  # noqa: BLE001 - said in the file, which is about the backup too
+        return dict(state='unknown', reason=said(error))
+
+
 def backup(day):
     """The copy that has all that was written before this step, proved by what the worker's run left; or ValueError."""
     from periodic_backups import Baselines
@@ -232,7 +264,7 @@ def keep_file(cfg, file):
     trigger = file.get('trigger', 'by_hand')
     if file and 'closed_at' not in asked(cfg, file['day']).get(trigger, {}):
         note(cfg, file['day'], trigger, result='closed', closed_at=file['closed_at'], we=file['we'],
-             backup={k: file['backup'][k] for k in ('created_at', 'bytes')})
+             tribe=file['tribe'], backup={k: file['backup'][k] for k in ('created_at', 'bytes')})
 
 
 def run(cfg):
@@ -262,19 +294,21 @@ def run(cfg):
             slept = iso_time(wake['ended_at'])
         here = slept is not None and day_of(slept) == today
         note(cfg, today, trigger, began_at=at.isoformat())
+        shared = None
         try:
             we = exchange(day)
             note(cfg, today, trigger, we=we)  # before the backup, which can fail
+            shared = tribe(cfg, day, today)
             copy = backup(day)
         except Exception as error:
-            note(cfg, today, trigger, result='not_closed', reason=said(error))
+            note(cfg, today, trigger, result='not_closed', reason=said(error), **(dict(tribe=shared) if shared else {}))
             raise
         ended = now().isoformat()
         write_json(Path(day['file']), dict(
             schema=SCHEMA, day=today, state='closed', trigger=trigger, closed_at=ended,
             sleep=dict(state='in_progress' if wake and wake.get('state') == 'sleeping' else 'done' if here else 'none_this_day',
                        ended_at=slept.isoformat() if slept else None),
-            we=we, tribe=dict(state='no_automatic_step'), backup=copy, **skills(cfg, today)))
+            we=we, tribe=shared, backup=copy, **skills(cfg, today)))
         keep_file(cfg, read_json(Path(day['file']), {}))
         return f"{today} is closed ({trigger}): /we {we['state']}, backup {copy['created_at'][:16]}"
 

@@ -3,9 +3,11 @@
 The copies are the real periodic ones of a synthetic memory. The units are given: what each would do when it is started."""
 import datetime as dt
 import json
+import os
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -17,7 +19,9 @@ import day_close
 import harvest_sueno
 import sueno_watch
 from periodic_backups import Baselines
+from tests.test_tribe_reading import NEW, OLIVE, Tribe, source
 
+RUN = subprocess.run
 ROOT = Path(__file__).resolve().parents[1]
 UTC, MIN = dt.timezone.utc, dt.timedelta(minutes=1)
 HARVEST = 'dmk-harvest-sueno.service'
@@ -54,7 +58,9 @@ class Being:
             (self.path / f'{name}.json').write_text(json.dumps(value))
         self.cfg = sueno_watch.load(str(self.path / 'sueno.json'))
 
-    def systemctl(self, command, check=False, **_):
+    def systemctl(self, command, check=False, **how):
+        if command[0] == sys.executable:  # the step of the tribe is a process of its own
+            return RUN(command, check=check, **how)
         assert command[:3] == ['systemctl', '--user', 'start']
         self.started.append(command[-1])
         code = self.units[command[-1]]()
@@ -134,6 +140,77 @@ def test_a_day_with_everything(being):
     being.latest_in = -MIN
     assert being.check() == []
     assert being.close() == 0 and being.started == []
+
+
+def reads_others(being):
+    """This being reads one other, by a `daimon` that the test gives."""
+    tribe = Tribe(being.path)
+    being.day['tribe'] = tribe.block
+    being.save()
+    being.watch(30 * MIN)
+    return tribe
+
+
+def test_what_the_tribe_shares_is_read_between_the_exchange_and_the_backup(being):
+    tribe = reads_others(being)
+    tribe.says(source(('https://olive.example/one', NEW)))
+    assert being.check() == [day_close.UNIT] and being.close() == 0
+    assert [call['--member'] for call in tribe.calls()] == [OLIVE] and being.started == STEPS
+    assert being.said()['tribe'] == dict(state='whole', members=dict(olive='read'))
+
+
+@pytest.mark.parametrize('wrong, state, asked', [
+    ('no answer', 'not_whole', 1), ('not as expected', 'not_whole', 1), ('a key that is not a file', 'not_whole', 0),
+    ('a ledger that is not a file', 'unknown', 0), ('a ledger that is not one', 'unknown', 0),
+    ('an answer that does not come', 'unknown', 1), ('a block that is not one', 'wrong', 0), ('an empty block', 'wrong', 0)])
+def test_a_reading_that_goes_wrong_holds_no_backup_and_loses_no_exchange(being, monkeypatch, wrong, state, asked):
+    import tribe_reading
+    tribe, ledger = reads_others(being), tribe_reading.ledger_file(being.path / 'watch')
+    if wrong == 'not as expected':
+        tribe.says(1, 'a memory')
+    elif 'key' in wrong:
+        (being.path / 'key').unlink()
+        os.mkfifo(being.path / 'key')
+    elif wrong == 'a ledger that is not a file':
+        os.mkfifo(ledger)
+    elif 'ledger' in wrong:
+        ledger.write_text('["a memory"]')
+    elif wrong == 'an answer that does not come':
+        monkeypatch.setattr(tribe_reading, 'READING_SECONDS', 3)
+        os.mkfifo(being.path / 'O')
+    elif 'block' in wrong:
+        being.day['tribe'] = None if 'empty' in wrong else dict(tribe.block, members=dict(a=OLIVE, b=OLIVE))
+        being.save()
+    assert being.check() == [day_close.UNIT] and being.close() == 0
+    said = being.said()
+    assert said['backup']['state'] == 'verified' and said['we']['state'] == 'whole' and being.started == STEPS
+    assert said['tribe']['state'] == state and 'a memory' not in json.dumps(said) and len(tribe.calls()) == asked
+    if wrong == 'an answer that does not come':
+        assert said['tribe']['reason'] == 'it did not answer in time'
+        [row] = tribe_reading.ledger(being.path / 'watch')['rows']  # kept before it was asked, so it is not asked again
+        assert row['troubles'] == dict(unknown=dict(times=1, reasons=['cut'])) and row['asked'] is True
+        os.close(os.open(being.path / 'O', os.O_RDWR | os.O_NONBLOCK))  # its client ends
+
+
+@pytest.mark.parametrize('answers', [True, False])
+def test_the_second_try_of_a_day_asks_nobody_again(being, answers):
+    tribe = reads_others(being)
+    if answers:
+        tribe.says(source(('https://olive.example/one', NEW)))
+    good, being.units[day_close.WORKER] = being.units[day_close.WORKER], lambda: 1
+    assert being.check() == [day_close.UNIT] and being.close() == 1
+    tried = day_close.asked(being.cfg, day_close.day_of(being.now))['sleep']
+    assert tried['result'] == 'not_closed' and tried['tribe']['state'] == ('whole' if answers else 'not_whole')
+    being.units[day_close.WORKER], being.latest_in = good, -MIN
+    assert being.check() == [day_close.UNIT] and being.close() == 0
+    assert len(tribe.calls()) == 1 and being.said()['tribe']['members'] == dict(olive='read' if answers else 'unknown')
+
+
+def test_the_steps_fit_in_the_time_of_their_unit():
+    import tribe_reading
+    unit = (ROOT / 'templates/systemd/dmk-day-close.service').read_text()
+    hours = int(re.search(r'^TimeoutStartSec=(\d+)h$', unit, re.M)[1])
+    assert day_close.PIPELINE_SECONDS + 2 * day_close.STEP_SECONDS + tribe_reading.READING_SECONDS < hours * 3600
 
 
 def test_a_day_with_no_sleep_is_closed_at_the_latest_hour(being):

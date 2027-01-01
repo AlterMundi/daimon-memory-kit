@@ -2514,8 +2514,11 @@ def not_applied(profile, reasons, otherwise):
             except Exception as error:  # noqa: BLE001 - the others go on
                 where = f'a conversation that cannot be read ({type(error).__name__})'
             lines.append((answer['request_id'], f"second answer: {len(left)} item(s) of {answer['request_id']}, from {where}, are not "
-                          f"written: {later}. Its text is in its answer file, and what is worth keeping is written by hand; "
-                          f"`consolidate --apply --drop` ends each: {', '.join(f'#{index + 1}' for index in left)}"))
+                          f'written: {later}. ' + (
+                              "Its text is in its answer file, and what is worth keeping is written by hand; `consolidate --apply "
+                              f"--drop` ends each: {', '.join(f'#{index + 1}' for index in left)}" if answer.get('second_to') else
+                              'Nothing is to be done with it: once that file is repaired, it is written by itself if it is '
+                              'about other turns')))
             continue
         for index in left:
             event = item_event_id(answer, index)

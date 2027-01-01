@@ -60,7 +60,19 @@ WORDS = dict(
             not_run='The exchange did not run.', unknown='What the exchange did could not be read.',
             no_other_bodies='There are no others.', none='It was not reached.', going='It has not ended: it is told tomorrow.',
             unsure='It is not known whether it ran.'),
-        tribe='**The tribe.**', not_read='What others share was not read: no being can read yet what another one publishes.',
+        tribe='**The tribe.**', tribe_states=dict(
+            whole='What others share was read.', not_whole='Not all that others share could be read.',
+            no_automatic_step='What others share is not read: it is not turned on for this being.',
+            unknown='What others share could not be read.', none='It was not reached.',
+            going='The close has not ended: what comes now is told tomorrow.',
+            unsure='It is not known whether it was read.'),
+        no_news='Nothing new.', came='{who}: {n} new, in the quarantine of Matrix until they are judged.',
+        withdrawn='{who} withdrew {n}.', not_offered='{who} no longer offers {n}.', times='({n} of {of} days)',
+        of_days='{who} ({n} days)', bad_rows='{n} rows of the ledger cannot be read: nobody is asked until it is repaired.',
+        tribe_wrong='What others share is not read: its configuration is wrong ({why}).',
+        refused='{who}: {n} could not be taken.', not_read='{who}: not read ({why}).', in_part='{who}: read in part ({why}).',
+        unknown_reading='{who}: what came of the reading is not known ({why}).',
+        withheld='Of what we share, {n} sources are not offered ({why}).', not_served='What we share is not offered ({why}).',
         backup='**Backup.**', verified='Verified, of {at} ({size} GB).', copies=dict(
             none='None was verified for this day.', going='It has not ended: it is told tomorrow.',
             unsure='It is not known whether one was made.')),
@@ -92,7 +104,19 @@ WORDS = dict(
             not_run='El intercambio no corrió.', unknown='No se pudo leer qué hizo el intercambio.',
             no_other_bodies='No hay otros.', none='No se llegó a ese paso.', going='No terminó: se cuenta mañana.',
             unsure='No se sabe si corrió.'),
-        tribe='**La tribu.**', not_read='No se leyó lo que comparten otros: todavía ningún ser puede leer lo que otro publica.',
+        tribe='**La tribu.**', tribe_states=dict(
+            whole='Se leyó lo que comparten otros.', not_whole='No se pudo leer todo lo que comparten otros.',
+            no_automatic_step='No se lee lo que comparten otros: no está encendido para este ser.',
+            unknown='No se pudo leer lo que comparten otros.', none='No se llegó a ese paso.',
+            going='El cierre no terminó: lo que llegue ahora se cuenta mañana.', unsure='No se sabe si se leyó.'),
+        no_news='Nada nuevo.', came='{who}: {n} para decidir, en la cuarentena de Matrix hasta entonces.',
+        withdrawn='{who} retiró {n}.', not_offered='{who} ya no ofrece {n}.', times='({n} de {of} días)',
+        of_days='{who} ({n} días)', bad_rows='{n} filas del registro no se pueden leer: no se pregunta a nadie hasta repararlo.',
+        tribe_wrong='No se lee lo que comparten otros: su configuración está mal ({why}).',
+        refused='{who}: {n} no se pudieron tomar.', not_read='{who}: sin leer ({why}).', in_part='{who}: leído en parte ({why}).',
+        unknown_reading='{who}: no se sabe qué dejó la lectura ({why}).',
+        withheld='De lo que compartimos, {n} fuentes no se ofrecen ({why}).',
+        not_served='Lo que compartimos no se ofrece ({why}).',
         backup='**Backup.**', verified='Verificado, de las {at} ({size} GB).', copies=dict(
             none='No quedó ninguno verificado de este día.', going='No terminó: se cuenta mañana.',
             unsure='No se sabe si se hizo uno.')))
@@ -282,6 +306,57 @@ def closing_lines(tries, say, late=False):
         [f"{say['backup']} {copy}"]
 
 
+def tribe_lines(cfg, day, tries, say, told):
+    """(what the others shared, the ids of the rows of the ledger that are told by now). Each row is told once, whichever try or
+    day read it; one that is not told now, for whatever reason, is when it can be."""
+    configured = day_close.settings(cfg)
+    if 'tribe' not in configured:
+        return f"{say['tribe']} {say['tribe_states']['no_automatic_step']}", told
+    import tribe_reading
+    kept = told
+    hows = {one['how'] for one in tries.values()}
+    went = next((one['tribe'] for one in reversed(tries.values()) if 'tribe' in one), None)  # also when its ledger could not
+    try:
+        block, wrong = day_close.tribe_block(configured)
+        closes = sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE  # asked before and after: a row can be of one that began now
+        book = tribe_reading.ledger(cfg['watch']['state_dir'])
+        closes = closes or sueno_watch.whose_turn(cfg) == sueno_watch.CLOSE
+        sound = [row for row in book['rows'] if tribe_reading.good(row)]
+        rows = [row for row in sound if row['id'] not in told and not (  # one that may be being read now waits
+            closes and tribe_reading.CUT in row['troubles'].get('unknown', {}).get('reasons', []))]
+        lines = [line for of_one in tribe_reading.by_being(rows).values()
+                 for line in member_lines(tribe_reading.added(of_one), say)]
+        if sound and len(sound) == len(book['rows']):  # only then is it known which ones are not there any more
+            told = [one for one in told if one in {row['id'] for row in sound}]
+        told = [*told, *(row['id'] for row in rows)]
+        if len(sound) < len(book['rows']):
+            lines.append(say['bad_rows'].format(n=len(book['rows']) - len(sound)))
+        wrong = wrong or (went or {}).get('state') == 'wrong' and went['reason']
+        if wrong:
+            return '\n- '.join([f"{say['tribe']} {say['tribe_wrong'].format(why=wrong)}", *lines]), told
+        if 'going' in hows:
+            went = dict(state='going')
+        elif went is None:
+            here = any(row['day'] == day for row in sound)
+            went = tribe_reading.summary(block, dict(rows=sound), day) if here else dict(
+                state='unsure' if hows & {'cut', 'unknown'} else 'none')
+        quiet = f" {say['no_news']}" if went['state'] == 'whole' and not lines else ''
+        return '\n- '.join([f"{say['tribe']} {say['tribe_states'].get(went['state'], went['state'])}{quiet}", *lines]), told
+    except Exception as error:  # noqa: BLE001 - said, and the rest of the report stands
+        return f"{say['tribe']} {say['tribe_states']['unknown']} ({type(error).__name__})", kept
+
+
+def member_lines(row, say):
+    """What is told of one being: a line for each kind, with how many, and one for each way in which it was not read."""
+    who = row['name'] if row['readings'] == 1 else say['of_days'].format(who=row['name'], n=row['readings'])
+    lines = [say[kind].format(who=who, n=n) for kind, n in row['counts'].items()]
+    for state, one in row['troubles'].items():
+        lines.append(say['unknown_reading' if state == 'unknown' else state].format(
+            who=row['name'], n=row['withheld'], why=', '.join(one['reasons'])) + (
+            f" {say['times'].format(n=one['times'], of=row['readings'])}" if row['readings'] > 1 else ''))
+    return lines
+
+
 def skill_lines(cfg, day, say, before):
     """(the lines, the orders for what is left to decide, what is told by now of what was done with them). What was done after
     a report was sent is in the next one. Without the block there are none."""
@@ -353,12 +428,13 @@ def compose(cfg, kept, day):
     out.append('\n'.join(block))
     skills, orders, receipts = skill_lines(cfg, day, say, kept['skills'])
     out += ['\n'.join([say['skills'], *skills])] if skills else []
-    out += [*we, f"{say['tribe']} {say['not_read']}", *copy]
+    shared, tribe = tribe_lines(cfg, day, tries, say, kept.get('tribe', []))
+    out += [*we, shared, *copy]
     if orders:
         out.append(JUDGE.format(nights=nights, orders=orders))
     closing[day] = {when: one['how'] for when, one in tries.items()}
     return SimpleNamespace(text='\n\n'.join(out) + '\n', wake=bool(orders), warned=warned, closing=closing, skills=receipts,
-                           told=ended[-1]['id'] if ended else kept['told'])
+                           tribe=tribe, told=ended[-1]['id'] if ended else kept['told'])
 
 
 # --- the sending
@@ -412,7 +488,7 @@ def send_due(cfg, dry_run=False):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.write_text(made.text)
     key = f"{MODULE}:{json.loads(Path(cfg['profile']).read_text())['being']}:{day}"
-    kept.update(told=made.told, skills=made.skills)
+    kept.update(told=made.told, skills=made.skills, tribe=made.tribe)
     kept['days'][day] = dict(key=key, conversation=block['conversation'], wake=made.wake, at=at.isoformat(), result='unknown')
     for of, how in made.closing.items():
         kept['days'][of]['closing'] = how

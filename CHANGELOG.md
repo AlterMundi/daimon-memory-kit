@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+- The close of the day reads what the others of the tribe published, between the exchange and the backup, and the report of the day
+  tells who shared what, what they no longer offer, and who could not be read ([docs](docs/day-close.md#the-tribe)). It needs a
+  daimon-matrix with `source pull --member`. What arrives stays in quarantine. Nothing runs until `day` has its `tribe` block.
+- An answer that waits because another one could not be read says that this file has to be repaired, and no longer that it is carried
+  by hand.
+
 ## [3.33.1] — 2027-01-01
 
 - An item of a harvest whose kind repeats its destination (`skill_change` in both) is taken as what it is, and no longer makes the
