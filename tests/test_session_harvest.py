@@ -759,6 +759,8 @@ def test_a_late_answer_and_a_current_answer_stay_two_records(core_profile, tmp_p
     harvest.consolidate(core_profile, apply=True, runner=run)
     answer_in_core(core_profile, second['request_id'], ONE_PRACTICE.format('current B'), 'codex', now=later)
     harvest.consolidate(core_profile, apply=True, runner=run)
+    assert [r[3] for r in harvest_rows(db)] == ['late A']  # the one accepted second waits for a decision
+    harvest.consolidate(core_profile, apply=True, runner=run, decisions={f"{second['request_id']}#1": 'write'})
     rows = harvest_rows(db)
     assert sorted(r[3] for r in rows) == ['current B', 'late A']
     assert [r[1] for r in rows] == [1, 1] and len({r[2] for r in rows}) == 2
@@ -928,7 +930,7 @@ def test_a_late_reply_from_the_old_body_and_an_unlinked_answer(core_profile, tmp
     unlinked = harvest.ingest(core_profile, second['request_id'], ONE_PRACTICE.format('unlinked'), now=later)
     assert late['source_instance'] == 'fixture.codex@host'
     assert unlinked['source_instance'] is None and unlinked['harness'] is None
-    harvest.consolidate(core_profile, apply=True, runner=run)
+    harvest.consolidate(core_profile, apply=True, runner=run, decisions={f"{second['request_id']}#1": 'write'})
     metas = {r[3]: json.loads(r[4]) for r in harvest_rows(db)}
     assert metas['late from A']['source_instance'] == 'fixture.codex@host'
     assert 'source_instance' not in metas['unlinked'] and 'body:unknown' in metas['unlinked']['evidence']

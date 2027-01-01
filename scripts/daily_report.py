@@ -221,6 +221,7 @@ def told_by(nights, wake):
 
 # Of the mechanism of the sleep, or with a place of its own here.
 QUIET = re.compile(r'request |planned|written: |notices: |skills[:,]|recovery: asked ')
+SECOND = re.compile(r'second answer: (\d+) item\(s\)')
 UNREAD = re.compile(r'recovery: (\d+) part\(s\) not read yet$')
 
 
@@ -239,6 +240,8 @@ def sleep_lines(lines, say, whole=True):
             waiting += 1
         elif line.startswith('not applied: '):
             unwritten += 1
+        elif found := SECOND.match(line):
+            unwritten += int(found[1])
         elif found := UNREAD.match(line):
             unread = int(found[1])
         elif not QUIET.match(line):

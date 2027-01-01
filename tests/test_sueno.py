@@ -1997,42 +1997,87 @@ def apply(s):
     return harvest.consolidate(s.profile, apply=True, now=s.at, in_sleep=True)
 
 
-@pytest.mark.parametrize('first', [True, False])
-@pytest.mark.parametrize('late_is', ['before the renewal', 'after the renewal was applied'])
-def test_two_answers_about_the_same_turns_are_applied_once(nights, first, late_is):
-    s = nights
-    rid, renewed = renewed_after(s)
-    if not first:  # the conversation was harvested before: no first-question hold is at work
-        path = harvest.state_paths(s.profile)[1]
-        state = harvest.load_cursors(path)
-        for entry in state['sessions'].values():
-            for record in [entry.get('pending_request') or {}] + entry.get('expired_requests', []):
-                record.pop('first', None)
-        harvest.checkpoint(path, state)
-    same = [lesson('Ask the person who lived it before rewriting their story.'), SKILL]
-    only_late = lesson('A quiet instrument teaches more in a short session than a loud one in a long afternoon.')
-    answers = {rid: [*same, only_late], renewed: same}
-    for request in (rid, renewed) if late_is == 'before the renewal' else (renewed, rid):
-        harvest.ingest(s.profile, request, harvest_block(*answers[request]), now=s.at)
-        apply(s)
-    for _ in range(2):  # and again changes nothing
-        assert len(s.rows()) == 2 and len(proposals(s)) == 1
-        apply(s)
-    saved = {p.stem: json.loads(p.read_text()) for p in harvest.state_paths(s.profile)[2].glob('*.json')}
-    assert len(saved[rid]['items']) == 3 and len(saved[renewed]['items']) == 2  # both stay whole
-    later = renewed if late_is == 'before the renewal' else rid
-    assert sorted(saved[later]['repeated']) == ['0', '1']
+def saved(s):
+    return {p.stem: json.loads(p.read_text()) for p in harvest.state_paths(s.profile)[2].glob('*.json')}
 
 
-def test_what_only_resembles_in_the_other_answer_is_held(nights):
+def take(s, request, *items):
+    return harvest.ingest(s.profile, request, harvest_block(*items), now=s.at)
+
+
+ASK = 'Ask the person who lived it before rewriting their story.'
+
+
+@pytest.mark.parametrize('first', ['the late one', 'the renewal'])
+def test_of_two_answers_about_the_same_turns_only_the_one_accepted_first_writes(nights, first):
     s = nights
     rid, renewed = renewed_after(s)
-    said = 'Ask the person who lived it before rewriting their {} story.'.format
-    harvest.ingest(s.profile, renewed, harvest_block(lesson(said('own'))), now=s.at)
+    one, two = (rid, renewed) if first == 'the late one' else (renewed, rid)
+    take(s, one, lesson(ASK), SKILL)
+    take(s, two, lesson(ASK), SKILL, lesson('A quiet instrument teaches more in a short session than a loud one all afternoon.'))
+    for _ in range(3):  # both were waiting, and again changes nothing
+        apply(s)
+        assert len(s.rows()) == 1 and len(proposals(s)) == 1
+    kept = saved(s)
+    assert 'second_to' not in kept[one] and kept[two]['second_to'] == one and len(kept[two]['items']) == 3
+    assert kept[two]['consolidated'] == [] and kept[one]['consolidated'] == [0, 1]
+    # One line, with how many wait; it does not end with the days of a possible duplicate.
+    s.at += dt.timedelta(days=harvest.POSSIBLE_DUPLICATE_HOLD_DAYS + 1)
+    assert harvest.held_duplicates(s.profile, now=s.at) == []
+    [(_, line)] = harvest.not_applied(s.profile, {}, '')
+    assert line.startswith('second answer: 3 item(s) of ' + two) and line.endswith('#1, #2, #3')
+    harvest.consolidate(s.profile, apply=True, now=s.at, in_sleep=True,
+                        decisions={f'{two}#1': 'drop', f'{two}#2': 'drop', f'{two}#3': 'write'})
+    assert len(s.rows()) == 2 and len(proposals(s)) == 1 and saved(s)[two]['consolidated'] == [0, 1, 2]
+    assert harvest.not_applied(s.profile, {}, '') == []
+
+
+@pytest.mark.parametrize('first', ['the late one', 'the renewal'])
+@pytest.mark.parametrize('item, said', [(dict(lesson(ASK), corrects='The earlier advice about who should be asked.'), 1),
+                                        (SKILL, 0)])
+def test_a_cut_between_the_write_and_its_note_leaves_one_write_of_the_first(nights, monkeypatch, first, item, said):
+    s = nights
+    rid, renewed = renewed_after(s)
+    one, two = (rid, renewed) if first == 'the late one' else (renewed, rid)
+    take(s, one, item)
+    real = harvest.checkpoint
+
+    def cut(path, value):
+        if value.get('consolidated'):
+            raise KeyboardInterrupt
+        return real(path, value)
+    with monkeypatch.context() as power:
+        power.setattr(harvest, 'checkpoint', cut)
+        with pytest.raises(KeyboardInterrupt):
+            apply(s)
+    assert (len(s.rows()), len(proposals(s))) == (said, 1 - said)  # written, and nobody noted it
+    take(s, two, item)
+    for _ in range(2):
+        apply(s)
+        assert (len(s.rows()), len(proposals(s))) == (said, 1 - said)
+    assert saved(s)[one]['consolidated'] == [0] and saved(s)[two]['consolidated'] == []
+
+
+def test_what_the_second_says_is_never_compared_with_the_first(nights):
+    s = nights
+    rid, renewed = renewed_after(s)
+    declared = dict(lesson(ASK), corrects='The earlier advice about who should be asked.')
+    take(s, renewed, dict(lesson(ASK), kind='first_idea'), declared)  # the first goes to a project note, for it has no context
+    take(s, rid, lesson(ASK), dict(declared, why_durable='It applies across every project.'))
     apply(s)
-    harvest.ingest(s.profile, rid, harvest_block(lesson(said('whole'))), now=s.at)
-    [held] = apply(s)
-    assert held['action'] == 'hold' and 'possible duplicate' in held['reason'] and len(s.rows()) == 1
+    assert len(s.rows()) == 1 and saved(s)[rid]['consolidated'] == []
+    assert len([e for e in apply(s) if e['action'] == 'hold' and 'were answered before' in e['reason']]) == 2
+
+
+def test_a_clock_that_goes_back_does_not_change_which_is_the_first(nights):
+    s = nights
+    rid, renewed = renewed_after(s)
+    take(s, renewed, lesson(ASK))
+    s.at -= HOUR
+    take(s, rid, lesson(ASK), SKILL)
+    s.at += HOUR
+    apply(s)
+    assert len(s.rows()) == 1 and not proposals(s) and saved(s)[rid]['second_to'] == renewed
 
 
 def test_an_answer_that_an_earlier_reader_refused_is_read_once_more(nights, monkeypatch):

@@ -4,8 +4,8 @@
 
 - An item of a harvest whose kind repeats its destination (`skill_change` in both) is taken as what it is, and no longer makes the
   whole answer invalid. The next sleep reads once more each answer that an earlier version refused, and takes the ones it can.
-- Two answers about the same turns, as when a late one arrives after its question was asked again, no longer apply the same item
-  twice, to memory or as a proposal. One that only resembles what is in memory is held for a decision, as in a first answer.
+- Of two answers about the same turns, as when a late one arrives after its question was asked again, only the one accepted first
+  writes by itself. The other is kept whole and waits for a decision on each item (`--write`, `--drop`), in one line of the report.
 - The report of the day says in the person's language how many parts of old conversations are left to read; before, two lines of the
   night's detail went as they were.
 

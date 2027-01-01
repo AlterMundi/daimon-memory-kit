@@ -1329,6 +1329,19 @@ def find_request(state, request):
                           for old in entry.get('expired_requests', []) if old.get('request_id') == request), None)
 
 
+def one_at_a_time(step):
+    """A step that writes answer files runs alone on its harvest state: a sleep and a person's `ingest`
+    or `consolidate --apply` wait for each other, and the second one starts from what the first left. A
+    process that dies frees it."""
+    @functools.wraps(step)
+    def alone(profile, *args, **kw):
+        with open(state_paths(profile)[0] / 'answers.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return step(profile, *args, **kw)
+    return alone
+
+
+@one_at_a_time
 def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
     now = now or now_utc()
     _, cursor_path, answers, _ = state_paths(profile)
@@ -1351,6 +1364,9 @@ def _accept(profile, request, raw_answer, *, harness, answered_by, now=None):
     # Two files, written in this order: the answer, then the cursor. An interruption between
     # them is completed from the answer by `settle_accepted`, never by asking again.
     answers.mkdir(parents=True, exist_ok=True, mode=0o700)
+    before = [other for _, other in saved_answers(profile) if same_turns(record, other)]
+    if before:  # fixed here, while nobody else accepts: no cut, order of files or change of the clock makes it the first
+        record['second_to'] = min(before, key=lambda other: (parse_time(other['answered_at']), other['request_id']))['request_id']
     checkpoint(target, record)
     advance_cursor(entry, record)
     checkpoint(cursor_path, state)
@@ -2328,18 +2344,6 @@ def failure(error):
     return ((getattr(error, 'stderr', None) or '').strip().splitlines()[-1:] or [type(error).__name__])[0][:200]
 
 
-def one_at_a_time(step):
-    """A step that writes answer files runs alone on its harvest state: a sleep and a person's
-    `consolidate --apply` wait for each other, and the second one starts from what the first left. A
-    process that dies frees it."""
-    @functools.wraps(step)
-    def alone(profile, *args, **kw):
-        with open(state_paths(profile)[0] / 'answers.lock', 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            return step(profile, *args, **kw)
-    return alone
-
-
 class UnknownDuplicate(ValueError):
     """A decision names something that is not a held possible duplicate."""
 
@@ -2496,10 +2500,20 @@ def learned_told(profile, report, *, now=None):
 
 def not_applied(profile, reasons, otherwise):
     """[(item, line)] for each item that is still not applied, with why: `reasons` ({'<request>#<item>': why})
-    of the run that tried, or `otherwise`."""
+    of the run that tried, or `otherwise`. An answer that is `second_to` another has one line for all."""
     names, lines = topic_names(profile), []
     for _, answer in saved_answers(profile):
-        for index in sorted(set(range(len(answer['items']))) - set(answer.get('consolidated', []))):
+        left = sorted(set(range(len(answer['items']))) - set(answer.get('consolidated', [])))
+        if answer.get('second_to') and left:
+            try:
+                where = about(profile, answer, names)
+            except Exception as error:  # noqa: BLE001 - the others go on
+                where = f'a conversation that cannot be read ({type(error).__name__})'
+            lines.append((answer['request_id'], f"second answer: {len(left)} item(s) of {answer['request_id']}, from {where}, wait "
+                          f"with no limit: its turns were answered before, by {answer['second_to']}. `consolidate --apply` decides "
+                          f"each with --write or --drop: {', '.join(f'#{index + 1}' for index in left)}"))
+            continue
+        for index in left:
             event = item_event_id(answer, index)
             why = reasons.get(event, otherwise)
             try:
@@ -2513,7 +2527,8 @@ def not_applied(profile, reasons, otherwise):
 
 def same_turns(answer, other):
     """Whether two answers are about some of the same turns of one conversation: a question that expired and the one that
-    took its place, whichever was answered first. What was read in a text has its own rules."""
+    took its place, whichever was answered first. Only the one accepted first writes by itself (`second_to`). What was
+    read in a text has its own rules."""
     def conversation(one):
         return one.get('destination') or core_conversation_of(one.get('session_id'))
     if answer['request_id'] == other['request_id'] or answer.get('recovered') or other.get('recovered') \
@@ -2525,15 +2540,6 @@ def same_turns(answer, other):
     return bool(answer.get('since') and other.get('since')) and \
         max(parse_time(answer['since']), parse_time(other['since'])) < \
         min(parse_time(answer['through_at']), parse_time(other['through_at']))
-
-
-def done_before(item, others):
-    """The '<request>#<item>' of the same item in an answer about the same turns that is over with it, or None. The same
-    is all that it says; its title and its kind are names for that."""
-    def says(one):
-        return {key: value for key, value in one.items() if key not in ('title', 'kind')}
-    return next((item_event_id(other, index) for other in others for index in sorted(other.get('consolidated', []))
-                 if index < len(other['items']) and says(other['items'][index]) == says(item)), None)
 
 
 def consolidate(profile, *, apply=False, **how):
@@ -2549,9 +2555,9 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
     performed stays checkpointed, so a later run resumes with exactly one write per item.
 
     A possible duplicate in the answer to a session's first question is held before its write: the
-    session may hold what was already harvested before it. So is one in an answer about turns that another answer is
-    about (`same_turns`), and what the two say in the same words is applied once (`repeated`).
-    `decisions` ({'<request>#<item>': 'write' or 'drop'}) says what to do with the ones held; every other item goes on.
+    session may hold what was already harvested before it. `decisions` ({'<request>#<item>': 'write'
+    or 'drop'}) says what to do with the ones held; every other item goes on. An answer that is `second_to`
+    another writes no item without its decision, whatever it says: what two answers did is not known by comparing them.
     'drop' also gives up any other item that waits, such as one that can never be applied.
 
     `permit(answer, do)` does the write of an item that comes from a recovered part, only if it is permitted now
@@ -2566,6 +2572,8 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
             for index, one in answer.get('duplicates', {}).items() if not one.get('ended')}
     waits = {item_event_id(answer, index) for _, answer in files
              for index in set(range(len(answer['items']))) - set(answer.get('consolidated', []))}
+    held |= {event for event in waits if event.partition('#')[0] in {
+        answer['request_id'] for _, answer in files if answer.get('second_to')}}
     unknown = sorted(event for event, decision in decisions.items()
                      if event not in (held | waits if decision == 'drop' else held))
     if unknown:
@@ -2587,9 +2595,6 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
         reason = None if read_in_sleep(answer) else ineligibility(
             profile, answer.get('session_id'),
             answer.get('destination') or core_conversation_of(answer.get('session_id')), view)
-        others = [other for _, other in files if same_turns(answer, other)]
-        careful = bool(answer.get('first') or others)
-        what = 'a first answer' if answer.get('first') else 'an answer about turns that were asked twice'
         for index, item in enumerate(answer['items']):
             if index in done:
                 continue
@@ -2607,46 +2612,38 @@ def route_answers(profile, *, apply=False, runner=subprocess.run, before_effect=
                 effects.append(dict(destination=item.get('destination'), action='hold', request_id=answer['request_id'],
                                     item=index, reason=f'not eligible now: {reason}'))
                 continue
+            if answer.get('second_to') and item_event_id(answer, index) not in decisions:
+                effects.append(dict(destination=item.get('destination'), action='hold', request_id=answer['request_id'],
+                                    item=index, reason=f"its turns were answered before, by {answer['second_to']}: decide "
+                                                       f'with --write or --drop {item_event_id(answer, index)}'))
+                continue
             effect = route(profile, answer, item, index)
             effect['request_id'], effect['item'] = answer['request_id'], index
-            before = live and done_before(item, others)
-            if before:
-                halted = before_effect(dict(action='repeated')) if before_effect else None
-                if halted:
-                    return effects + [dict(effect, action='hold', reason=f'halted before the effect: {halted}', halted=True)]
-                if str(index) in answer.get('duplicates', {}):
-                    end_duplicate(answer, index, 'repeated', now)
-                else:
-                    answer.setdefault('consolidated', []).append(index)
-                answer.setdefault('repeated', {})[str(index)] = before
-                checkpoint(path, answer)
-                effects.append(dict(effect, action='repeated', reason=f'{before} is the same and was before it'))
-                continue
             if live and effect['action'] != 'hold':
                 decided = decisions.get(item_event_id(answer, index))
                 if effect['action'] == 'add-text' and not effect['declared'] and not decided:
                     try:
                         # Written before, and cut before it was noted: acknowledged below, never held.
-                        mine = careful and already_written(effect, runner)
+                        mine = answer.get('first') and already_written(effect, runner)
                         uid = None if mine else possible_duplicate(effect, runner)
                     except DivergentRecord as error:  # the owner reviews it, as when the write finds it
                         effects.append(dict(effect, action='hold', reason=str(error)))
                         continue
-                    except Exception as error:  # noqa: BLE001 - only these answers need it
+                    except Exception as error:  # noqa: BLE001 - only a first answer needs it
                         effect['possible_duplicate_check'] = f'could not run: {error}'
-                        if careful:
-                            effect.update(action='hold', reason=f'the possible duplicate check of {what} '
+                        if answer.get('first'):
+                            effect.update(action='hold', reason='the possible duplicate check of a first answer '
                                                                 f'could not run ({failure(error)}); it stays pending')
                             effects.append(effect)
                             continue
                     else:
                         if uid:
                             effect.update(possible_duplicate=uid, note=f'possible duplicate of {uid}')
-                            if careful:
+                            if answer.get('first'):
                                 answer.setdefault('duplicates', {}).setdefault(
                                     str(index), dict(held_at=now.isoformat()))['record_uid'] = uid
                                 checkpoint(path, answer)
-                                effect.update(action='hold', reason=f'possible duplicate of {uid} in {what}: '
+                                effect.update(action='hold', reason=f'possible duplicate of {uid} in a first answer: '
                                               f'decide with --write or --drop {effect["event_id"]}')
                                 effects.append(effect)
                                 continue
