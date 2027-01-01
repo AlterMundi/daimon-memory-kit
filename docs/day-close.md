@@ -103,7 +103,8 @@ is left out by a being with no other bodies. To read others, `day` has also:
     "tribe": {"command": ["/abs/daimon", "--socket", "/abs/matrix.sock", "--client-config", "/abs/sources/client.json"],
               "key_file": "/abs/sources/capability.key", "members": {"olive": "dm:being:v1:…"}}
 
-with the socket of the body and its `sources` client, not the one of the tribe's conversation.
+with the socket of a body that has the being's mailbox and its `sources` client, not the one of the tribe's conversation. A body
+without a mailbox answers `source_reading_unavailable`. To try it, put the being itself as the only member: that brings nothing.
 
 The unit is in `templates/systemd/`. With this on, `dmk-we-exchange.timer` is
 disabled. The worker's own timer stays, moved to after 20:00 UTC: it makes the copy also if all this fails.
