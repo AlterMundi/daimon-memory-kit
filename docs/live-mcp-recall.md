@@ -94,13 +94,12 @@ eight current and four historical navigation entries per pool, from bounded
 lexical candidates. This route does **not** offer semantic/hybrid recall parity.
 Existing embedding indices and manual hybrid commands remain unchanged.
 
-Records of exactly the same text are given once, and do not take the place of others. The one that is given lists the rest in
-`same_text`; each can be read by its id, with its own title, dates and provenance. Nothing is written for it, in any record. The
-same text with two dates of the fact, or told by two, is two memories and is given twice; one that is signed in Matrix is never
-joined. This holds for every search and for the packs that come from one; `engram-pack` searches each type of memory apart, so two
-copies of different types are given twice there. Which one is given comes from the date, the title, the summary and the rest of what the
-record says and shows: two bodies with the same records give the same one. While one has a correction that the other has not got
-yet, they can differ. The ids do not decide, because each body has its own and the exchange does not always bring the first one.
+Records that are the same in everything that they say and show are given once, and do not take the place of others: the text,
+the date of the fact, the title (without the `Sync` of the exchange), the shelf, the actor, the summary, the type, the place, the
+importance, the tags, the kind of source and its metadata. Not by which way it came to this body (the book and its path). The one
+that is given lists the rest in `same_text`, and each can be read by its id. Nothing is written for it, in any record. As they are the same, it does not matter which one is given, and two bodies with the same
+records give the same. One that differs in any of it is given apart, also if its text is the same: nobody has read both to say
+which account stands. One that is signed in Matrix is never joined. This holds for every search and for the packs from one.
 
 Original text is paged explicitly. Continue with `next_offset` and the first
 page's `revision` as `expected_revision`. If a correction occurs between reads,

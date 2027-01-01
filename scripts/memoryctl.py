@@ -1600,12 +1600,11 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
     out = []
     for score, row in sorted(scored, key=lambda item: item[0], reverse=True):
         row["score"] = round(score, 4)
-        row["lexical_overlap"] = text_overlap_score(query, row)
         row["tags"] = json.loads(row["tags_json"] or "[]")
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
-    return groups.once(out, _read_chapter, ("score", "bm25_score"), most="lexical_overlap")[:limit]
+    return groups.once(out, _read_chapter, ("score", "bm25_score"))[:limit]
 
 
 def linked_neighbors(chapter_id):
@@ -2079,8 +2078,7 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
             # an embedding matches poorly. Use content overlap, not the FTS
             # rank/recency score, as this floor: age, popularity and being the
             # best of unrelated candidates cannot manufacture relevance.
-            # It is that of whichever record of this text has more of it.
-            row['lexical_relevance'] = round(max(text_overlap_score(query, row), row.get('lexical_overlap', 0.0)), 6)
+            row['lexical_relevance'] = round(text_overlap_score(query, row), 6)
             score = max(score, row['lexical_relevance'] + domain_prior)
         row["score"] = round(score, 4)
         ranked.append(row)

@@ -9,9 +9,9 @@
 - `harvest_dates.py` gives their time to the records that were written before, and lists the ones whose text names another day.
 - The possible duplicate of a harvested item is looked for on every shelf, and from a share of 0.4 of the words: a story that was
   kept by hand, and told again in other words, passed before.
-- Records of exactly the same text are given once by the searches and their packs, and the one that is given names the others
-  (`same_text`). Nothing is written, and each can still be read by its id. With two dates of the fact, or told by two, they are
-  two memories.
+- Records that are the same in everything that they say and show (text, summary, title, date, teller, place, tags, provenance) are
+  given once by the searches and their packs, and the one that is given names the others (`same_text`). Nothing is written, and
+  each can still be read by its id. One that differs in any of it is given apart.
 
 ## [3.34.0] — 2027-01-01
 
