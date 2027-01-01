@@ -386,25 +386,34 @@ def undated_answer(s, since, through, stays, accepted=None):
         path.write_text(json.dumps(answer))
 
 
-@pytest.mark.parametrize('zone, since, through, kept', [
-    ('Pacific/Auckland', '2026-06-28T15:00', '2026-07-03T12:00', True),  # the day that its text names
-    ('Europe/London', '2026-06-30T23:05', '2026-07-01T10:00', True),  # the one day asked about, with no noon at home yet
-    ('Europe/London', '2026-06-30T23:05', '2026-07-01T02:00', False),  # it was still June at home
-    ('Asia/Tokyo', '2026-06-30T15:05', '2026-06-30T20:00', False)])
-def test_a_day_that_loses_its_place_is_read_as_the_same_day(night, zone, since, through, kept):  # noqa: F811
+@pytest.mark.parametrize('zone, since, through, kept, has', [
+    ('Pacific/Auckland', '2026-06-28T15:00', '2026-07-03T12:00', True, None),  # the day that its text names
+    ('Europe/London', '2026-06-30T23:05', '2026-07-01T10:00', True, None),  # the one day asked about, with no noon at home yet
+    ('Europe/London', '2026-06-30T23:05', '2026-07-01T02:00', False, None),  # it was still June at home
+    ('Asia/Tokyo', '2026-06-30T15:05', '2026-06-30T20:00', False, None),
+    ('Pacific/Auckland', '2026-06-28T15:00', '2026-07-03T12:00', True, 'Pacific/Auckland'),  # its record says where it was
+    ('Asia/Tokyo', '2026-06-30T15:05', '2026-06-30T20:00', True, 'Asia/Tokyo'),
+    ('Asia/Tokyo', '2026-06-28T15:00', '2026-07-03T12:00', True, 'Pacific/Auckland'),  # also if it is not the one of the stay
+    ('Asia/Tokyo', '2026-06-30T15:05', '2026-06-30T20:00', False, 'Europe/London'),
+    (None, '2026-06-28T15:00', '2026-07-03T12:00', True, 'Pacific/Auckland'),  # or there is no stay
+    ('Pacific/Auckland', '2026-06-28T15:00', '2026-07-03T12:00', True, '')])  # a place with no zone is read at home
+def test_a_day_that_the_command_finds_is_read_as_the_same_day(night, zone, since, through, kept, has):  # noqa: F811
     s = night
     evening(s, says='Ada waited on 2026-07-01')
     s.export()
     s.by_hand()
     configured(s, CORDOBA)
     before(s)
-    s.profile['stays'] = [{'from': '2026-07-01', 'to': '2026-07-20', 'place': 'Away', 'country': 'Far', 'timezone': zone}]
+    s.profile['stays'] = [{'from': '2026-07-01', 'to': '2026-07-20', 'place': 'Away', 'country': 'Far', 'timezone': zone}] if zone else []
     configured(s, CORDOBA)
     undated_answer(s, since, through, s.profile['stays'])
+    place = None if has is None else json.dumps(dict(place='There', **(dict(timezone=has) if has else {})))
+    with closing(sqlite3.connect(s.db)) as con, con:
+        con.execute('UPDATE chapters SET location_json=?', (place,))
     told = [dates(s, apply=True) for _ in range(2)]
     [record] = records(s).values()
-    assert record['location_json'] is None and [one.get('written') for one in told] == [1 if kept else None, None]
-    assert [[one['precision'] for one in run['look']['place']] for run in told] == [['day']] * 2
+    assert record['location_json'] == place and [one.get('written') for one in told] == [1 if kept else None, None]
+    assert [[one['precision'] for one in run['look']['place']] for run in told] == [['day'] if not kept or place is None else []] * 2
     assert not told[0]['look']['other'] and not told[1]['look']['other']
     if kept:
         assert as_read(record) == '2026-07-01' and record['event_ts'] <= at(through + '+00:00')

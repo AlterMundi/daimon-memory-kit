@@ -430,8 +430,9 @@ records are given their place with the `stays` that the profile has now, so a st
 `harvest_dates.py`. It takes the time of the record as it is now, not the one of its answer, and never changes a place
 that is there. A record that has only its day or its month gets none: when its answer was accepted, the time that was asked about
 could say where it was, and the record does not keep that time. `look.place` lists those of a stay, each time anew, for who knows
-where they were. A day that the command finds itself is kept as that same date in the hours of home, where a record with no place
-is read. If that day had not begun at home when it was told, the record stays without its time, and is listed there too.
+where they were. A day that the command finds itself is kept as that same date in the hours in which the record is read: those of
+the place that it has already, or of home. If that day had not begun there when it was told, the record stays without its time,
+and is listed there too.
 
 Of a place whose zone is not known, a day that had begun there and not yet at home can be left with no date.
 
