@@ -41,7 +41,7 @@ MONTHS = {name: n for names in ('january february march april may june july augu
                                 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre')
           for n, name in enumerate(names.split(), 1)} | {'setiembre': 9}
 NAME = '|'.join(MONTHS)
-HOUR = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)')  # of a message, with its zone
+HOUR = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:[0-5]\d)')  # of a message, with its zone
 DAYS = (re.compile(r'(?<![\d-])(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})(?![\d-])'),
         re.compile(r'(?<![\d/])(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<y>\d{4})(?![\d/])'),
         re.compile(rf'\b(?P<d>\d{{1,2}})(?: de | )(?P<m>{NAME})\b(?:(?: de | del |,? )(?P<y>\d{{4}}))?', re.I),
@@ -78,8 +78,10 @@ def records(database):
 @functools.lru_cache(maxsize=32)
 def kept_hours(envelope):
     """{sha256 of a message: when it was}, of those that an artifact keeps with a whole hour: a day alone is none."""
-    hours = {}
-    for name, content in codex_projection.restore_learning(json.loads(envelope)).items():
+    hours, bundle = {}, json.loads(envelope)
+    if not isinstance(bundle, dict):
+        raise ValueError('it is no artifact')
+    for name, content in codex_projection.restore_learning(bundle).items():
         for line in content.splitlines(keepends=True) if name.startswith('sources/') else ():
             try:
                 said = json.loads(line)['timestamp']

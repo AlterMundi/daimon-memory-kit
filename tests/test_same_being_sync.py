@@ -879,6 +879,19 @@ def test_the_receipt_of_an_echo_that_was_superseded_when_it_came_holds_until_som
             check()
 
 
+def test_a_receipt_without_the_binding_of_its_record_does_not_hold(three):
+    first, second, _ = three
+    first[0].add_text("library", "a walk", "by the river")
+    page = packet(first[0], "first")
+    sync.apply(second[0], page, owner("second"), operation_id="walk")
+    with second[0].connect() as con:
+        con.execute("DELETE FROM dmk_sync_bindings WHERE origin_hash=?", (page["records"][-1]["origin_hash"],))
+    for check in (lambda: sync.status(second[0], operation_id="walk"),
+                  lambda: sync.apply(second[0], page, owner("second"), operation_id="walk")):
+        with pytest.raises(ValueError, match="lost its receiving binding"):
+            check()
+
+
 def test_the_receipt_of_a_page_with_a_record_and_its_correction_holds(three):
     """The third has both: it corrected its own in another way, and then got the one of the second."""
     first, second, third = three

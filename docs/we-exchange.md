@@ -31,8 +31,9 @@ and source included, count as one.
 signed events stay as received and not adopted, as daimon-matrix keeps them.
 
 A run asks from what this memory has, so there is no list of what is left to do. One that was cut, or a record that
-`same_being_sync.py` refuses, is asked for again by the next one. A refused record keeps no other out, and neither does one
-that is too large for a packet (16 MiB with its history); the exchange is not whole while there is one.
+`same_being_sync.py` refuses, is asked for again by the next one. A refused record keeps no other out. Neither does one
+that the other body cannot give, as one that is too large for a packet (16 MiB with its history) or one whose provenance it
+does not find: what the run says has how many and why, and its links wait with it. The exchange is not whole while there is one.
 
 ## When
 
@@ -119,7 +120,8 @@ for every being.
 - `alerts_worker_profile` is the one of [`sueno.json`](sueno.md#configuration): it says where the notice goes. Without it,
   the notice is only in the journal.
 - `legacy` (optional) is the list of `--legacy-…` options of `same_being_sync.py apply`, for a memory with records of the
-  exchange that came before it.
+  exchange that came before it. **The command that serves this memory to the others needs the same options** after
+  `--binding …`: without them it cannot give those records.
 
 The other body has the same file, with this one in `bodies`. Each one works also while the other has none.
 

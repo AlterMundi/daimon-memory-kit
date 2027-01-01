@@ -304,6 +304,14 @@ def test_what_is_not_only_quotes_stays_without_its_time(night):  # noqa: F811
     assert dates(night, apply=True)['unknown'] == {'not all of it is messages that it quotes': 1}
 
 
+def test_an_hour_of_no_zone_and_an_artifact_that_is_nothing_say_nothing(night):  # noqa: F811
+    assert harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:59') and not harvest_dates.HOUR.fullmatch('2026-10-17T01:10:00-03:60')
+    captured(night)
+    with closing(sqlite3.connect(night.db)) as con, con:
+        con.execute("UPDATE native_learning_artifacts SET envelope_json='null'")
+    assert dates(night, apply=True)['unknown'] == {'its messages are not kept with their hours': 1}
+
+
 def test_an_artifact_that_was_changed_says_nothing(night):  # noqa: F811
     captured(night)
     with closing(sqlite3.connect(night.db)) as con, con:
