@@ -101,6 +101,21 @@ def lived(start, end, hours, low=None, high=None):
     return [one for one in found if one[1] < one[2]] + ([(None, home[0][0], home[-1][1])] if home else [])
 
 
+def minutes(at, there):
+    """The real moments that a wall clock said `at`, of one minute each: two when the clocks went back, none when they skipped it."""
+    found = {at.replace(tzinfo=there, fold=fold).astimezone(dt.timezone.utc) for fold in (0, 1)}
+    return sorted(one for one in found if one.astimezone(there).replace(tzinfo=None) == at)
+
+
+def lived_minute(at, hours, low=None, high=None):
+    """As `lived`, of one minute that a clock said: [(the stay or None, the moment it began, the one that ended it)], one for
+    each time that a clock said it where the person was then."""
+    found = [(stay, one) for stay in [*_stays(hours), None] for one in minutes(at, zone(stay['timezone'] if stay else usual(hours)))
+             if (stay in _in(one, hours) if stay else not _in(one, hours))]
+    until = dt.timedelta(minutes=1)
+    return [(stay, one, one + until) for stay, one in found if (not low or one + until > low) and (not high or one < high)]
+
+
 def of_days(could, first, last):
     """Of what `lived` gives for whole days: only the stay that has all of them, if there is one. The hours that the same days
     had at home, before or after it, are of the trip."""

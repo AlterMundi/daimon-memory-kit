@@ -183,7 +183,8 @@ def look(record, found, hours):
 def lived_in(ts, precision, hours):
     """Where a record that says no place was: (its stay or None, whether it can have been in one that it is not given).
     Of a day or of a month with no more, the date is the one that it has where the person usually lives, as it is read now: it is
-    given a stay only if all of it was there, and if it goes on being that date in the hours of there."""
+    given a stay only if all of it was there, and if it goes on being that date in the hours of there. The first or the last day of
+    a trip can have been at home too: when its answer was accepted the time that was asked about said it, and here nothing does."""
     at = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
     if precision in (None, 'minute', 'hour'):
         return local_time.stay_at(at, hours), False
@@ -193,7 +194,7 @@ def lived_in(ts, precision, hours):
     if precision == 'month':
         first, last = local_time.month(first)
     start, end = (dt.datetime.combine(day, dt.time()) for day in (first, last + dt.timedelta(days=1)))
-    could = local_time.of_days(local_time.lived(start, end, hours), first, last)
+    could = local_time.lived(start, end, hours)
     stay = could[0][0] if len(could) == 1 else None
     if stay and first <= at.astimezone(local_time.zone(stay['timezone'])).date() <= last:
         return stay, False
