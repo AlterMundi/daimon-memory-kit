@@ -430,7 +430,8 @@ records are given their place with the `stays` that the profile has now, so a st
 `harvest_dates.py`. It takes the time of the record as it is now, not the one of its answer. A record that has only its day or its
 month gets a place if all of it was there and it goes on being that date in the hours of there. Not so the first or the last day of a
 stay, which was in part somewhere else: when an answer is accepted, the time that was asked about can say where it was, and the
-record does not keep that time. `look.place` lists the others, for who knows where it was.
+record does not keep that time. A place that a record has is never changed. `look.place`
+lists the others, each time anew, for who knows where it was.
 
 Of a place whose zone is not known, a day that had begun there and not yet at home can be left with no date.
 
