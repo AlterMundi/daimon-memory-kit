@@ -116,17 +116,16 @@ def lived_minute(at, hours, low=None, high=None):
     return [(stay, one, one + until) for stay, one in found if (not low or one + until > low) and (not high or one < high)]
 
 
-def lived_days(first, last, hours, asked=None):
-    """As `lived`, of whole days that somebody names with no hour; `asked` is the time that was asked about, (from or None, until).
+def lived_days(first, last, hours, low, high):
+    """As `lived`, of whole days that somebody names with no hour, in the time that was asked about.
 
-    A place is written only if all the possible ones agree (`agreed`), and whoever knows less never decides more. By agreement, a
-    day that is named whole is of the stay that has it in its `from` and `to`, also the day of the trip, because its person said so
-    there; but never of one that the time that was asked about leaves out. Without that time (None) nobody knows if it does: the
-    first and the last day of a stay can then have been at home too."""
+    A place is written only if all the possible ones agree (`agreed`). By agreement, a day that is named whole is of the stay that
+    has it in its `from` and `to`, also the day of the trip, because its person said so there; but never of one that the time that
+    was asked about leaves out. Whoever does not know that time gives no place to a day (`harvest_dates.py`)."""
     start, end = dt.datetime.combine(first, dt.time()), dt.datetime.combine(last, dt.time()) + dt.timedelta(days=1)
-    could = lived(start, end, hours, *(asked or ()))
+    could = lived(start, end, hours, low, high)
     of_it = [one for one in could if one[0] and one[0]['from'] <= first.isoformat() and last.isoformat() <= one[0]['to']]
-    return of_it if asked and of_it else could
+    return of_it or could
 
 
 def agreed(wheres):

@@ -4,7 +4,8 @@
 
 - What happened in another place has the hour of there and says where it was: `stays` in the harvest profile names the times that the
   being's person was somewhere else ([docs](docs/session-harvest.md#in-another-place)). The questions, the texts to read, the reports
-  and the records follow it, and `harvest_dates.py` gives its place to what was written before.
+  and the records follow it, and `harvest_dates.py` gives its place to what was written before with its
+  hour, and lists in `look.place` what has only its day or its month.
 - A conversation can say that what it tells happened before (`told_later`): the record has the time of the fact, and in `reported_at`
   when it was told. Before, such a date was refused. Of a fact with only its month known (`2026-07`) that is kept, as `month`.
 - `memoryctl add-text` and `update` take a place (`--location-json`, and `--clear-location` in `update`).

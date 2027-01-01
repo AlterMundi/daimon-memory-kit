@@ -130,13 +130,11 @@ def test_a_month_that_is_all_of_a_stay_or_of_the_time_asked_about_is_there():
     assert 'no beginning' in harvest.happened(dict(asked(), since=None), ITEM, '2026-07')['why']
 
 
-@pytest.mark.parametrize('precision, there', [(None, True), ('minute', True), ('hour', True), ('day', True), ('month', False),
+@pytest.mark.parametrize('precision, there', [(None, True), ('minute', True), ('hour', True), ('day', False), ('month', False),
                                               ('year', False), ('range', False)])
 def test_a_record_gets_a_place_only_if_its_time_is_exact_enough(precision, there):
     ts = at('2026-07-15T12:00+09:00')
     assert bool(harvest_dates.lived_in(ts, precision, HOURS)[0]) is there
-    whole = local_time.hours(dict(timezone=CORDOBA, stays=[dict(TOKYO, **{'from': '2026-06-30', 'to': '2026-08-01'})]))
-    assert bool(harvest_dates.lived_in(ts, precision, whole)[0]) is (there or precision == 'month')
 
 
 def test_nothing_is_said_of_a_place_at_home_nor_after_a_return_that_is_not_known():
@@ -315,15 +313,11 @@ def test_a_question_of_an_earlier_version_takes_the_hours_of_the_profile():
     assert harvest.asked_hours(dict(LIFE, being='x'), {}) == LIFE and harvest.asked_hours(LIFE, dict(hours={})) == {}
 
 
-@pytest.mark.parametrize('ts, precision, place, perhaps', [
-    ('2026-07-15T12:00-03:00', 'day', None, True),  # midnight of the 16th there: it would be another day
-    ('2026-07-15T09:00-03:00', 'day', 'Kanazawa', False), ('2026-07-25T12:00-03:00', 'day', 'Lima', False),
-    ('2026-07-21T12:00-03:00', 'day', None, True),  # the day of the trip: for some hours of it they were not there yet
-    ('2026-07-20T09:00-03:00', 'day', None, True), ('2026-07-22T12:00-03:00', 'day', 'Lima', False),
-    ('2026-09-01T12:00-03:00', 'day', None, False), ('2026-07-15T12:00-03:00', 'month', None, True)])
-def test_a_day_gets_no_place_in_which_it_would_be_another(ts, precision, place, perhaps):
-    stay, might = harvest_dates.lived_in(at(ts), precision, HOURS)
-    assert (stay and stay['place'], might) == (place, perhaps)
+@pytest.mark.parametrize('ts, precision, perhaps', [
+    ('2026-07-15T12:00-03:00', 'day', True), ('2026-07-21T12:00-03:00', 'day', True), ('2026-09-01T12:00-03:00', 'day', False),
+    ('2026-07-15T12:00-03:00', 'month', True), ('2026-09-15T12:00-03:00', 'month', False)])
+def test_a_day_or_a_month_of_a_stay_is_told_and_gets_no_place(ts, precision, perhaps):
+    assert harvest_dates.lived_in(at(ts), precision, HOURS) == (None, perhaps)
 
 
 @pytest.mark.parametrize('stay, since, through, said, later', [
@@ -338,7 +332,12 @@ def test_what_was_accepted_with_no_place_gets_none_afterwards(stay, since, throu
     assert harvest_dates.lived_in(found['ts'], 'day', local_time.hours(answer)) == (None, True)
 
 
-def test_the_command_lists_a_day_of_the_trip_and_gives_it_no_place(night):  # noqa: F811
+LONDON = dict(TOKYO, place='London', country='England', timezone='Europe/London')
+MONTEVIDEO = dict(TOKYO, place='Montevideo', country='Uruguay', timezone='America/Montevideo')  # the same hours as at home
+
+
+def test_the_command_gives_no_place_to_a_day_and_lists_it_each_time(night):  # noqa: F811
+    """Of the first day, of the last and of one between them, whatever side of the world the trip was to."""
     s = night
     evening(s)
     s.export()
@@ -347,15 +346,27 @@ def test_the_command_lists_a_day_of_the_trip_and_gives_it_no_place(night):  # no
     before(s)
     dates(s, apply=True)
     [(text, was)] = records(s).items()
-    with closing(sqlite3.connect(s.db)) as con, con:
-        con.execute('UPDATE chapters SET event_ts=?, source_metadata_json=?', (
-            at('2026-07-21T12:00-03:00'), json.dumps(dict(was['meta'], date_precision='day'))))
-    for first, placed in (('2026-07-21', False), ('2026-07-20', True)):
-        s.profile['stays'] = [dict(LIMA, **{'from': first})]
+
+    def becomes(ts, precision):
+        with closing(sqlite3.connect(s.db)) as con, con:
+            con.execute('UPDATE chapters SET event_ts=?, source_metadata_json=?', (
+                at(ts), json.dumps(dict(was['meta'], date_precision=precision))))
+    for stay in (LIMA, LONDON, MONTEVIDEO):
+        s.profile['stays'] = [stay]
         configured(s, CORDOBA)
-        told = dates(s, apply=True)
-        assert ('written' in told, [one['precision'] for one in told['look']['place']]) == (placed, [] if placed else ['day'])
-        assert (records(s)[text]['location_json'] is not None) is placed
+        for date, precision in ((stay['from'], 'day'), (stay['to'], 'day'), ('2026-07-10', 'month'), ('2026-07-25', 'month')):
+            becomes(f'{date}T12:00-03:00', precision)
+            for _ in range(2):
+                told = dates(s, apply=True)
+                assert 'written' not in told and [one['precision'] for one in told['look']['place']] == [precision]
+                assert records(s)[text]['location_json'] is None
+    becomes('2026-07-10T12:00-03:00', 'minute')  # a moment of then was there
+    assert dates(s, apply=True)['written'] == 1
+    there = records(s)[text]
+    assert json.loads(there['location_json'])['place'] == 'Montevideo'
+    becomes('2026-07-10T12:00-03:00', 'day')  # and a place that it has stays, and is not listed
+    told = dates(s, apply=True)
+    assert 'written' not in told and not told['look']['place'] and records(s)[text]['location_json'] == there['location_json']
 
 
 NEW_YORK = {'from': '2026-03-01', 'to': '2026-11-10', 'place': 'New York', 'country': 'United States', 'timezone': 'America/New_York'}
