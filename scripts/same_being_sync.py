@@ -34,6 +34,7 @@ BINDING_FIELDS = {
 }
 VOLATILE = {"last_access", "access_count"}
 PREFIX = "dmk:same-being:"
+SUPERSEDED = "superseded"  # for `applied_hash`, which no digest is
 RECEIVED = re.compile("^(Sync [0-9a-f]{16} )+")  # before the title of a record that came from another body
 
 
@@ -176,9 +177,6 @@ def _references(doc):
 def _represented(saved, row):
     """Which of its bound origins a record is now, or None if it was changed here since."""
     exact = [item for item in saved if item["applied_hash"] == digest(row)]
-    # A correction that changed nothing here leaves the record as both: it is the one that follows from the other.
-    before = {old for item in exact for old in json.loads(item["document"])["prior_origins"]}
-    exact = [item for item in exact if item["origin_hash"] not in before]
     # One same version can have been reached by two histories; any other coincidence is not decided here.
     if len({_version(json.loads(item["document"])["record"]) for item in exact}) > 1:
         raise ValueError("ambiguous native origin representation; preserve variants")
@@ -563,6 +561,31 @@ def _schema(con, owner):
     )
 
 
+def _stands_for(con, record_uid, row):
+    """The documents of the origins that a record is now: one, or several that are the same version."""
+    return [json.loads(saved[0]) for saved in con.execute(
+        "SELECT o.document FROM dmk_sync_bindings b JOIN dmk_sync_origins o ON o.origin_hash=b.origin_hash "
+        "WHERE b.target_uid=? AND b.applied_hash=?", (record_uid, digest(row)))]
+
+
+def _bind(con, origin, doc, row, native):
+    """From now on a record stands for this origin, and no more for what it stood for before, also when the two left the
+    same bytes here: a correction that undid another is a version of its own, and what comes from the one before it is a
+    branch beside it. Two histories of one same version are both it."""
+    version, now = _version(doc["record"]), digest(row)
+    con.execute(
+        "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
+        (origin, doc["logical_key"], wire(doc).decode()),
+    )
+    stands = _stands_for(con, row["record_uid"], row)
+    if native and any(_version(other["record"]) != version for other in stands):
+        now = SUPERSEDED  # an echo of what the record was before it went on
+    elif any(_version(other["record"]) != version for other in stands):
+        con.execute("UPDATE dmk_sync_bindings SET applied_hash=? WHERE target_uid=? AND applied_hash=?",
+                    (SUPERSEDED, row["record_uid"], now))
+    con.execute("INSERT INTO dmk_sync_bindings VALUES(?,?,?,?)", (origin, row["record_uid"], now, native))
+
+
 def _bound_record(con, origin):
     saved = con.execute(
         "SELECT target_uid,applied_hash FROM dmk_sync_bindings WHERE origin_hash=?",
@@ -654,8 +677,7 @@ def _continues(con, doc, previous):
 
 
 def _own_origins(con, owner, legacy=None):
-    """{origin: (chapter, its digest)} of what this memory would give now. What was written here has no binding until it
-    returns."""
+    """{origin: chapter} of what this memory gives now. What was written here has no binding until it returns."""
     found = {}
     for (chapter_id,) in con.execute("SELECT id FROM chapters ORDER BY id").fetchall():
         try:
@@ -663,11 +685,11 @@ def _own_origins(con, owner, legacy=None):
         except ValueError:  # its provenance cannot be told, so nothing is said to come from it
             continue
         if doc:
-            found[digest(doc)] = chapter_id, digest(record(con, chapter_id))
+            found[digest(doc)] = chapter_id
     return found
 
 
-def _corrected(con, doc, own_origins):
+def _corrected(con, doc, owner, legacy, own_origins):
     """The record here that another body corrected, if it is still exactly what that body had before its correction.
 
     A body that corrects a record it was given writes it as its own, and names the origins that the record was. Whoever has
@@ -680,9 +702,9 @@ def _corrected(con, doc, own_origins):
         except ValueError:  # changed here since
             continue
         if target is None:
-            target, was = own_origins().get(origin, (None, None))
-            if target is not None and digest(record(con, target)) != was:
-                continue
+            target = own_origins().get(origin)
+            if target is not None and digest(_document(con, target, owner, {}, legacy)) != origin:
+                continue  # it went on since, by another entry of this same packet
         if target is not None:
             targets.add(target)
     target = targets.pop() if len(targets) == 1 else None
@@ -744,18 +766,12 @@ def _import(memory, con, entry, owner, legacy=None, own_origins=dict):
                     "original native record changed; retain its local correction"
                 )
             if not changed:
-                con.execute(
-                    "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
-                    (origin, doc["logical_key"], wire(doc).decode()),
-                )
-                con.execute(
-                    "INSERT INTO dmk_sync_bindings VALUES(?,?,?,1)",
-                    (origin, actual["record_uid"], digest(actual)),
-                )
+                _bind(con, origin, doc, actual, 1)
                 return own["id"], False
             # This pool was restored, or its own version went another way since: one that follows from what is here
-            # goes on in the same record, and any other stays beside it.
-            if _continues(con, doc, dict(doc, record=actual)):
+            # goes on in the same record, and any other stays beside it. So does one that another body corrected since.
+            if _continues(con, doc, dict(doc, record=actual)) and all(
+                    other["logical_key"] == doc["logical_key"] for other in _stands_for(con, actual["record_uid"], actual)):
                 restored = own["id"]
     title = str(source["title"] or source["book_title"])
     if restored is None:
@@ -785,14 +801,7 @@ def _import(memory, con, entry, owner, legacy=None, own_origins=dict):
         previous = json.loads(mirror["document"])
         if _version(previous["record"]) == _version(source):
             # The same version, reached by another history (it was written again after a restore): it is one.
-            con.execute(
-                "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
-                (origin, doc["logical_key"], wire(doc).decode()),
-            )
-            con.execute(
-                "INSERT INTO dmk_sync_bindings VALUES(?,?,?,0)",
-                (origin, mirror["target_uid"], mirror["applied_hash"]),
-            )
+            _bind(con, origin, doc, record(con, native["id"]), 0)
             return native["id"], False
         if _continues(con, doc, previous):
             continuing.append(native["id"])
@@ -800,7 +809,7 @@ def _import(memory, con, entry, owner, legacy=None, own_origins=dict):
         raise ValueError("ambiguous receiving correction; preserve variants")
     corrected = None
     if restored is None and not continuing and legacy_target is None:
-        corrected = _corrected(con, doc, own_origins)
+        corrected = _corrected(con, doc, owner, legacy, own_origins)
     if legacy_target is not None and protected(con, legacy_target):
         raise ValueError("signed receiving row is not native memory")
     if restored is not None or continuing or legacy_target is not None or corrected is not None:
@@ -876,14 +885,7 @@ def _import(memory, con, entry, owner, legacy=None, own_origins=dict):
         raise ValueError("native import would relax original embedding policy")
     # The canonical native API creates receiving identity/history. Original UID,
     # full fields and revisions stay immutable in the attributed origin ledger.
-    con.execute(
-        "INSERT INTO dmk_sync_origins VALUES(?,?,?)",
-        (origin, doc["logical_key"], wire(doc).decode()),
-    )
-    con.execute(
-        "INSERT INTO dmk_sync_bindings VALUES(?,?,?,0)",
-        (origin, copied["record_uid"], digest(copied)),
-    )
+    _bind(con, origin, doc, copied, 0)
     return target, True
 
 
