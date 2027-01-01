@@ -138,6 +138,74 @@ def test_every_body_gives_the_same_one_also_who_gets_it_corrected(pools, tmp_pat
         assert one['title'].split()[-1] == 'Blue' and one['event_ts'] == 123
 
 
+@pytest.mark.parametrize('field, values', [
+    ('summary', ('One account', 'Another account')), ('engram_type', ('episodic', 'semantic')), ('importance', (0.9, 0.2)),
+    ('location', (dict(place='x'), dict(place='y')))])
+def test_two_bodies_with_the_same_records_show_the_same_account(pools, field, values):
+    """Each wrote its own, with ids that would choose another in each body."""
+    for (mc, body), value in zip(((pools[0], 'source'), (pools[1], 'target')), values, strict=True):
+        mc.add_text('library', 'Same', TEXT, event_ts=123, **{field: value})
+    here, there = pools
+    while pull(here, 'source', there, 'target') + pull(there, 'target', here, 'source'):
+        pass
+    for n, mc in enumerate(pools):
+        with mc.connect() as con:  # the smaller one is its own in each
+            for m, (chapter,) in enumerate(con.execute('SELECT id FROM chapters ORDER BY id').fetchall()):
+                uid, = con.execute('SELECT record_uid FROM chapters WHERE id=?', (chapter,)).fetchone()
+                con.execute('UPDATE dmk_sync_bindings SET target_uid=? WHERE target_uid=?', (f'{m}{uid}', uid))
+                con.execute('UPDATE chapters SET record_uid=? WHERE id=?', (f'{m}{uid}', chapter))
+    shown = [{key: one[key] for key in ('spr', 'engram_type', 'importance', 'location_json')} for mc in pools for one in given(mc)]
+    assert len(shown) == 2 and shown[0] == shown[1]
+
+
+def test_the_words_of_a_copy_count_for_the_one_that_is_given(setup, monkeypatch):
+    mc, _ = setup
+    ids = [mc.add_text('episodes', title, TEXT, importance=0.3) for title in ('All', 'Signal')]
+    vectors(mc, monkeypatch)
+    [item] = mc.hybrid_pack('signal')['items']
+    assert named([item]) == [set(ids)] and item['lexical_relevance'] == 1
+
+
+def test_copies_do_not_lower_the_text_that_comes_after_them(setup):
+    mc, _ = setup
+    for n in range(5):
+        mc.add_text('episodes', f'Copy {n}', 'brace brace brace')
+    other = mc.add_text('episodes', 'Another', 'there was also a brace somewhere among many other words')
+    [score] = [row['score'] for row in mc.search('brace') if row['id'] == other]
+    mc.delete_chapter(1), mc.delete_chapter(2)
+    assert score == pytest.approx([row['score'] for row in mc.search('brace') if row['id'] == other][0], abs=0.001)
+
+
+def test_a_search_is_of_one_moment_whatever_is_written_meanwhile(setup, monkeypatch):
+    import same_text
+    mc, _ = setup
+    first, second = (mc.add_text('episodes', title, TEXT, tags=['blue']) for title in ('All', 'Signal'))
+    vectors(mc, monkeypatch, first, second)
+    import contextvars
+    writer = contextvars.Context()  # outside of the view of the reader
+    cut = same_text.Groups.cut
+
+    def meanwhile(groups, rows, limit):
+        out = cut(groups, rows, limit)
+        writer.run(mc.update_chapter, first, content='Something else', tags=['red'])
+        return out
+    with monkeypatch.context() as patched:
+        patched.setattr(same_text.Groups, 'cut', meanwhile)
+        [one] = mc.search('brace', tags='blue')
+    assert one['raw'] == TEXT and named([one]) == [{first, second}]
+    writer.run(mc.update_chapter, first, content=TEXT, tags=['blue'])
+    with mc.connect() as con:
+        con.execute('DELETE FROM chapter_embeddings')
+    vectors(mc, monkeypatch, first, second)
+
+    def dated(*args, **how):
+        writer.run(mc.update_chapter, second, event_ts=123)
+        return [[1.0, 0.0]]
+    monkeypatch.setattr(mc, 'embed_texts', dated)
+    [item] = mc.hybrid_pack('brace', threshold=0)['items']
+    assert named([item]) == [{first, second}]
+
+
 def test_a_recall_says_which_others_there_are(setup):
     import deep_recall
     mc, p = setup

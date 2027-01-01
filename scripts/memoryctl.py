@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import json
@@ -297,6 +298,19 @@ def read_scope(database):
     finally:
         _READ_CONNECTION.reset(token)
         con.close()
+
+
+def one_view(read):
+    """A search reads the memory more than once: all of it as it was at one moment, whatever is written meanwhile. Inside an
+    explicit `read_scope`, that one."""
+    @functools.wraps(read)
+    def whole(*args, **kwargs):
+        if _READ_CONNECTION.get() is not None:
+            return read(*args, **kwargs)
+        init_db()
+        with read_scope(Path(DB_PATH).resolve()):
+            return read(*args, **kwargs)
+    return whole
 
 
 def connect():
@@ -1476,12 +1490,14 @@ def source_domain_prior(query, row):
     return 0.0
 
 
-def score_candidates(rows, query):
+def score_candidates(rows, query, same=lambda chapter_id: chapter_id):
+    """`same`: which text a record is, for the copies of one not to put the next one lower."""
     if not rows:
         return []
     now = now_ts()
-    scored = []
-    for rank, row in enumerate(rows, start=1):
+    scored, ranks = [], {}
+    for row in rows:
+        rank = ranks.setdefault(same(row["id"]), len(ranks) + 1)
         recency_days = max(0.0, (now - (row["updated_at"] or row["created_at"])) / 86400.0)
         recency = math.exp(-recency_days / 30.0)
         importance = max(0.0, min(1.0, float(row["importance"])))
@@ -1501,6 +1517,7 @@ def overlap_ratio(a, b):
     return len(ta & tb) / max(1, len(ta | tb))
 
 
+@one_view
 def search(query, limit=12, shelves=None, exclude_shelves=None,
            tags=None, exclude_tags=None, engram_types=None, record_uids=None):
     if not tokenize_query(query) or limit <= 0:
@@ -1579,15 +1596,16 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         (q, json.dumps([hit["id"] for hit in hits])),
     ).fetchall()
     con.close()
-    scored = score_candidates(rows, query)
+    scored = score_candidates(rows, query, groups.given)
     out = []
     for score, row in sorted(scored, key=lambda item: item[0], reverse=True):
         row["score"] = round(score, 4)
+        row["lexical_overlap"] = text_overlap_score(query, row)
         row["tags"] = json.loads(row["tags_json"] or "[]")
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
-    return groups.once(out, _read_chapter, ("score", "bm25_score"))[:limit]
+    return groups.once(out, _read_chapter, ("score", "bm25_score"), most="lexical_overlap")[:limit]
 
 
 def linked_neighbors(chapter_id):
@@ -1812,6 +1830,7 @@ def backfill_embeddings(provider=None, model=None, batch_size=8, limit=0, only_m
         _unlock_maintenance(fd)
 
 
+@one_view
 def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
                     shelves=None, exclude_shelves=None, tags=None, exclude_tags=None, engram_types=None,
                     _query_cache=None, record_uids=None):
@@ -2009,6 +2028,7 @@ def pack(query, budget_tokens=4000, limit=8, threshold=0.60,
                         retrieval_status='ok', score_space='lexical')
 
 
+@one_view
 def hybrid_candidates(query, limit=8, provider=None, model=None,
                       shelves=None, exclude_shelves=None, tags=None, exclude_tags=None,
                       engram_types=None, _query_cache=None, record_uids=None):
@@ -2059,7 +2079,8 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
             # an embedding matches poorly. Use content overlap, not the FTS
             # rank/recency score, as this floor: age, popularity and being the
             # best of unrelated candidates cannot manufacture relevance.
-            row['lexical_relevance'] = round(text_overlap_score(query, row), 6)
+            # It is that of whichever record of this text has more of it.
+            row['lexical_relevance'] = round(max(text_overlap_score(query, row), row.get('lexical_overlap', 0.0)), 6)
             score = max(score, row['lexical_relevance'] + domain_prior)
         row["score"] = round(score, 4)
         ranked.append(row)

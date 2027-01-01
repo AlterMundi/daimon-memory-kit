@@ -96,10 +96,11 @@ Existing embedding indices and manual hybrid commands remain unchanged.
 
 Records of exactly the same text are given once, and do not take the place of others. The one that is given lists the rest in
 `same_text`; each can be read by its id, with its own title, dates and provenance. Nothing is written for it, in any record. The
-same text with same text with two dates of the fact, or told by two, is two memories and is given twice; one that is signed in Matrix is never
+same text with two dates of the fact, or told by two, is two memories and is given twice; one that is signed in Matrix is never
 joined. This holds for every search and for the packs that come from one; `engram-pack` searches each type of memory apart, so two
-copies of different types are given twice there. Which one is given comes from the date, the title and the rest of what the record
-says, which are the same in every body of the being: its own ids are not, and the exchange does not always bring the first one.
+copies of different types are given twice there. Which one is given comes from the date, the title, the summary and the rest of what the
+record says and shows: two bodies with the same records give the same one. While one has a correction that the other has not got
+yet, they can differ. The ids do not decide, because each body has its own and the exchange does not always bring the first one.
 
 Original text is paged explicitly. Continue with `next_offset` and the first
 page's `revision` as `expected_revision`. If a correction occurs between reads,

@@ -23,10 +23,12 @@ def alike(rows):
 
 
 def order(row):
-    """Which one of a group is given: one with the date of the fact, and then by what it says, which is the same in every
-    body. The ids are not: each body has its own. They decide only between records with nothing to tell them apart."""
-    return (row['event_ts'] is None, RECEIVED.sub('', row['title'] or ''), row['shelf'], row['actor'] or '', row['tags_json'],
-            row['source_metadata_json'], row['record_uid'] or '', row['id'])
+    """Which one of a group is given: one with the date of the fact, and then by all that it says and shows, so that two bodies
+    with the same records give the same one. The ids do not tell: each body has its own. They decide only between records
+    that are the same in everything."""
+    return (row['event_ts'] is None, RECEIVED.sub('', row['title'] or ''), row['shelf'], row['actor'] or '', row['spr'],
+            row['engram_type'], row['location_json'] or '', -row['importance'], row['tags_json'], row['source_metadata_json'],
+            row['record_uid'] or '', row['id'])
 
 
 class Groups:
@@ -38,7 +40,8 @@ class Groups:
         for row in con.execute(
                 'WITH could AS (SELECT c.id, c.raw FROM chapters c JOIN books b ON b.id=c.book_id JOIN shelves s ON s.id=b.shelf_id '
                 f'LEFT JOIN daimon_projections p ON p.chapter_id=c.id WHERE p.chapter_id IS NULL{scope}) '
-                'SELECT c.id, c.record_uid, c.title, c.raw, c.event_ts, c.actor, c.tags_json, c.source_metadata_json, s.name AS shelf '
+                'SELECT c.id, c.record_uid, c.title, c.raw, c.event_ts, c.actor, c.tags_json, c.source_metadata_json, '
+                'c.spr, c.engram_type, c.location_json, c.importance, s.name AS shelf '
                 'FROM could JOIN chapters c ON c.id=could.id JOIN books b ON b.id=c.book_id JOIN shelves s ON s.id=b.shelf_id '
                 'WHERE could.raw IN (SELECT raw FROM could GROUP BY raw HAVING count(*)>1)', params):
             texts[row['raw']].append(dict(row))
@@ -63,8 +66,9 @@ class Groups:
             out.append(row)
         return out
 
-    def once(self, rows, read, scores):
-        """One of these rows, best first, for each text: the one that is given, with the scores of the best that was found."""
+    def once(self, rows, read, scores, most=None):
+        """One of these rows, best first, for each text: the one that is given, with the scores of the best that was found.
+        `most`: what each has apart from its place, of which the greatest in the group counts."""
         out, seen = [], set()
         for row in rows:
             one = self.given(row['id'])
@@ -77,5 +81,7 @@ class Groups:
                 row.update({key: best[key] for key in scores if key in best}, same_text=[
                     {key: other[key] for key in ('id', 'record_uid', 'title', 'shelf', 'event_ts')}
                     for other in self.members[one] if other['id'] != one])
+                if most:
+                    row[most] = max(found[most] for found in rows if self.given(found['id']) == one)
             out.append(row)
         return out
