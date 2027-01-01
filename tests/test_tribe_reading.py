@@ -194,6 +194,16 @@ def test_a_key_that_is_not_a_file_is_not_waited_for(tribe):
     assert kinds(tribe.read()[1]) == [('olive', {}, dict(not_read=['key_not_read']))] and tribe.calls() == []
 
 
+def test_a_key_that_was_missing_is_used_when_it_is_there(tribe):
+    tribe.says()
+    key = tribe.path / 'runtime' / 'key'  # its path says nothing of why
+    tribe.block['key_file'] = str(key)
+    assert kinds(tribe.read()[1]) == [('olive', {}, dict(not_read=['key_not_read']))]
+    key.parent.mkdir()
+    key.write_text('the key')
+    assert tribe.read()[0]['members'] == dict(olive='read') and len(tribe.calls()) == 1
+
+
 def test_a_refusal_is_told_by_its_code_and_holds_nobody(tribe):
     tribe.block['members']['emma'] = EMMA
     (tribe.path / 'O').write_text(json.dumps(dict(response=dict(error=dict(code='source_reading_unavailable')))))

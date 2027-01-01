@@ -223,12 +223,13 @@ def read(state_dir, tribe, day):
             row = dict(row_of(ref, name, day, asked), state=state)
             row['troubles'][state] = dict(times=1, reasons=codes([reason]))
             return row
+        if time.monotonic() + STARTS_IN + MEMBER_SECONDS > until:
+            put(book, trouble('not_read', 'no_time_left', asked=False))
+            continue
         try:
-            if time.monotonic() + STARTS_IN + MEMBER_SECONDS > until:
-                raise ValueError('no_time_left')
             key = opened(tribe['key_file'])
-        except (OSError, ValueError) as error:
-            put(book, trouble('not_read', str(error) if 'time' in str(error) else 'key_not_read', asked=False))
+        except (OSError, ValueError):
+            put(book, trouble('not_read', 'key_not_read', asked=False))
             continue
         try:
             if not up(tribe['command']):
