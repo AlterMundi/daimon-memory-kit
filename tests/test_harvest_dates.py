@@ -1,7 +1,10 @@
 """The time of what a sleep writes: when it happened, in the hours of who lived it, and never when it was harvested."""
+import base64
 import datetime as dt
+import hashlib
 import json
 import sqlite3
+import subprocess
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -200,7 +203,6 @@ def test_what_was_written_before_gets_its_time_once_and_keeps_the_rest(night):  
 
 
 def test_one_that_was_revised_meanwhile_is_left_as_it_is(night):  # noqa: F811
-    import subprocess
     s = night
     evening(s)
     s.export()
@@ -213,6 +215,50 @@ def test_one_that_was_revised_meanwhile_is_left_as_it_is(night):  # noqa: F811
         return subprocess.run(argv, **how)
     told = dates(s, apply=True, runner=runner)
     assert len(told['failed']) == 1 and [one['event_ts'] for one in records(s).values()] == [5]
+
+
+def captured(s, *, kept=True, event_ts=None):
+    """A record of the capture of before the sleep, with the artifact that keeps its messages."""
+    lines = [json.dumps(dict(timestamp=hour, payload=dict(text=text))).encode() + b'\n' for hour, text in (
+        ('2026-10-17T01:10:00.500Z', 'one'), ('2026-10-17T01:12:00Z', 'two'), ('2026-10-20T01:12:00Z', 'of another record'))]
+    quotes = '\n\n'.join(f"[source t:forward:1:{n}:{hashlib.sha256(line).hexdigest()} received 2026-12-01]" for n, line in enumerate(lines[:2]))
+    meta = dict(source_event_id='portable-batch:' + 'a' * 64, evidence=['artifact:sha256:' + 'b' * 64])
+    if kept:
+        with closing(sqlite3.connect(s.db)) as con, con:
+            con.execute('CREATE TABLE IF NOT EXISTS native_learning_artifacts(artifact_id TEXT PRIMARY KEY, envelope_json TEXT)')
+            con.execute('INSERT INTO native_learning_artifacts VALUES(?,?)', ('b' * 64, json.dumps(dict(members={
+                'proposal.json': dict(base64=''), 'sources/c.jsonl': dict(base64=base64.b64encode(b''.join(lines)).decode())}))))
+    owner = harvest.pool_owner(s.profile)
+    command, _ = harvest.writer_command(s.profile['routing']['dmk'])
+    subprocess.run([*command, 'add-text', '--shelf', 'library', '--title', 'x', '--raw', 'captured\n\n' + quotes, '--metadata-json', json.dumps(meta),
+                    *([f'--event-ts={event_ts}'] if event_ts else [])], check=True, capture_output=True, env=harvest.pool_env(owner))
+
+
+def test_a_record_of_the_capture_gets_the_hours_of_the_messages_that_it_quotes(night):  # noqa: F811
+    s = night
+    captured(s)
+    assert dates(s)['by_minute'] == 1 and records(s)['captured']['event_ts'] is None
+    told = dates(s, apply=True)
+    assert told.get('written') == 1, told['failed']
+    now = records(s)['captured']
+    assert (now['event_ts'], now['meta']['event_end_ts']) == (at('2026-10-17T01:10:00+00:00'), at('2026-10-17T01:12:00+00:00'))
+    assert now['meta']['date_precision'] == 'minute' and now['meta']['evidence'][-1] == 'event-time:by the messages that it quotes'
+    assert dates(s, apply=True)['had_it'] == 1
+
+
+def test_a_record_of_the_capture_whose_messages_are_not_here_stays_without_it(night):  # noqa: F811
+    captured(night, kept=False)
+    told = dates(night, apply=True)
+    assert told['unknown'] == {'its messages are not kept with their hours': 1} and 'written' not in told
+
+
+@pytest.mark.parametrize('zone, listed', [(CORDOBA, ['2026-10-17']), ('Asia/Tokyo', []), (None, [])])
+def test_the_midnight_of_utc_is_listed_where_it_is_another_day(night, zone, listed):  # noqa: F811
+    captured(night, event_ts=at('2026-10-17T00:00:00+00:00'))
+    configured(night, zone)
+    told = dates(night, apply=True)
+    assert [one['day_in_utc'] for one in told['look']['midnight']] == listed
+    assert records(night)['captured']['event_ts'] == at('2026-10-17T00:00:00+00:00')
 
 
 @pytest.mark.parametrize('text, days', [

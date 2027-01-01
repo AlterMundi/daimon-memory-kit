@@ -5,17 +5,21 @@
   harvest_dates.py --config sueno.json --apply    give their time to the records that have none
 
 Each record of the sleep names its answer and its item, and the answer that is kept names the events that the item comes from.
-Their hours are in the stores of the being's conversations. Nothing here asks a model or reads what was said. A record gets its
-time as a new revision of itself (memoryctl update, on the revision that was read): its text stays as it is, and so does what
-it was. One that has a time already is never touched, so this can be run again. One whose time nothing says stays without it,
-and is counted with why.
+Their hours are in the stores of the being's conversations. A record of the capture of before the sleep (`portable-batch`) quotes
+its messages by their hash, and the artifact that it was written with keeps them with their hours. Nothing here asks a model or
+judges what was said. A record gets its time as a new revision of itself (memoryctl update, on the revision that was read): its
+text stays as it is, and so does what it was. One that has a time already is never touched, so this can be run again. One whose
+time nothing says stays without it, and is counted with why.
 
 `look`, in what it prints, is for a person or the being itself: the records whose text names a day that is not one of their
 events. In `utc` that day is the one that the same hours have in UTC, which is how an earlier version wrote them. In `other` it
-can be right, when what is told is from before the conversation. Documented in docs/session-harvest.md.
+can be right, when what is told is from before the conversation. In `midnight`, whoever wrote the record: those that have as
+their time the midnight of a day in UTC, which for who lives west of it is the day before. Documented in docs/session-harvest.md.
 """
 import argparse
+import base64
 import datetime as dt
+import hashlib
 import json
 import re
 import sqlite3
@@ -54,8 +58,8 @@ def days_named(text, year):
     return found
 
 
-def records(database, being):
-    """What the sleep of this being wrote, as it is now."""
+def records(database):
+    """Every record with its source metadata, as it is now."""
     with closing(sueno_watch.open_ro(database)) as con:
         con.row_factory = sqlite3.Row
         for row in con.execute('SELECT record_uid, revision, title, raw, event_ts, source_metadata_json FROM chapters ORDER BY id'):
@@ -63,8 +67,40 @@ def records(database, being):
                 meta = json.loads(row['source_metadata_json'] or '{}')
             except ValueError:
                 continue
-            if isinstance(meta, dict) and str(meta.get('source_uri')).startswith(f'session-harvest:{being}:'):
+            if isinstance(meta, dict):
                 yield dict(row, meta=meta)
+
+
+def quoted(con, record):
+    """When what a record of the capture tells happened: the hours of the messages that it quotes, in the artifacts that it
+    names. What it quotes and is not there, as another record, says nothing."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='native_learning_artifacts'").fetchone():
+        return dict(why='its messages are not kept with their hours')
+    quotes, hours = set(re.findall(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])', record['raw'])), {}
+    evidence = record['meta'].get('evidence') or []
+    names = [one.removeprefix('artifact:sha256:') for one in evidence if one.startswith('artifact:sha256:')]
+    for name in names:
+        kept = con.execute('SELECT envelope_json FROM native_learning_artifacts WHERE artifact_id=?', (name,)).fetchone()
+        for member, content in (json.loads(kept[0])['members'] if kept else {}).items():
+            for line in base64.b64decode(content['base64']).splitlines(keepends=True) if member.startswith('sources/') else ():
+                one = hashlib.sha256(line).hexdigest()
+                if one in quotes:
+                    try:
+                        hours[one] = int(harvest.parse_time(json.loads(line)['timestamp']).timestamp())
+                    except (ValueError, KeyError, TypeError, AttributeError):  # a message without its hour
+                        pass
+    if not hours:
+        return dict(why='its messages are not kept with their hours')
+    first, last = min(hours.values()), max(hours.values())
+    return dict(ts=first, precision='minute', by='the messages that it quotes', **(dict(end=last) if last > first else {}))
+
+
+def at_midnight(record, timezone):
+    """Whether its time is the midnight in UTC of a day, which is another day for its person."""
+    ts = record['event_ts']
+    return (type(ts) is int and ts % 86400 == 0 and record['meta'].get('date_precision') != 'minute'
+            and local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), timezone)
+            != local_time.day(dt.datetime.fromtimestamp(ts, dt.timezone.utc), None))
 
 
 def source_of(record, answers):
@@ -122,24 +158,32 @@ def look(record, found, timezone):
 def run(cfg, profile, *, apply=False, runner=subprocess.run):
     owner, damaged = harvest.pool_owner(profile), []
     answers = {answer['request_id']: answer for _, answer in harvest.saved_answers(profile, damaged)}
-    mine = [(record, source_of(record, answers)) for record in records(owner['database'], profile['being'])]
-    known = times(cfg, profile, [found for _, found in mine if found])
-    timezone = profile.get('timezone')
-    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[]), []
+    timezone, mine, midnight = profile.get('timezone'), [], []
+    with closing(sueno_watch.open_ro(owner['database'])) as con:
+        for record in records(owner['database']):
+            if at_midnight(record, timezone):
+                midnight.append(dict(record_uid=record['record_uid'], title=record['title'], day_in_utc=local_time.day(
+                    dt.datetime.fromtimestamp(record['event_ts'], dt.timezone.utc), None)))
+            if str(record['meta'].get('source_uri')).startswith(f"session-harvest:{profile['being']}:"):
+                mine.append((record, source_of(record, answers), None))
+            elif str(record['meta'].get('source_event_id')).startswith('portable-batch:'):
+                mine.append((record, None, quoted(con, record) if record['event_ts'] is None else None))
+    known = times(cfg, profile, [found for _, found, _ in mine if found])
+    counts, unknown, looks, failed = Counter(records=len(mine)), Counter(), dict(utc=[], other=[], midnight=midnight), []
     command, unbound = harvest.writer_command(profile.get('routing', {}).get('dmk', {}))
     if unbound:
         raise ValueError(unbound)
-    for record, found in mine:
+    for record, found, time in mine:
         had = record['event_ts'] is not None
         counts['had_it'] += had
-        if not found:
+        if not found and not time:
             unknown['its answer is not kept here'] += not had
             continue
-        time = when(*found, known, timezone, f"{record['title']}\n{record['raw']}")
+        quotes, time = bool(time), time or when(*found, known, timezone, f"{record['title']}\n{record['raw']}")
         if 'ts' not in time:
             unknown[time['why']] += not had
             continue
-        strange = look(record, time, timezone)
+        strange = None if quotes else look(record, time, timezone)  # the text of those is the messages themselves
         if strange:
             looks[strange[0]].append(dict(
                 record_uid=record['record_uid'], title=record['title'], text_says=[str(day) for day in strange[1]],
