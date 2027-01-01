@@ -810,6 +810,17 @@ def test_what_a_body_corrects_of_another_goes_on_in_the_same_record_everywhere(t
     assert [pull(*here, *there) for here in three for there in three if here != there] == [0] * 6
 
 
+def test_a_value_of_here_that_json_cannot_carry_does_not_hold_the_correction_of_another_record(three):
+    first, second, _ = three
+    other = first[0].add_text("library", "another", "of here")
+    with first[0].connect() as con:
+        con.execute("UPDATE chapters SET importance=? WHERE id=?", (float("inf"), other))
+        con.commit()
+    correct(second[0], content="as it is")
+    assert pull(*first, *second) == 1
+    assert sorted(row["raw"] for row in canonical_rows(first[0])) == ["as it is", "of here"]
+
+
 def test_what_was_corrected_in_two_bodies_stays_twice(three):
     first, second, third = three
     correct(second[0], content="one way")

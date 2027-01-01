@@ -733,10 +733,11 @@ def _own_origins(con, owner, legacy=None):
     for (chapter_id,) in con.execute("SELECT id FROM chapters ORDER BY id").fetchall():
         try:
             doc = _document(con, chapter_id, owner, {}, legacy)
-        except ValueError:  # its provenance cannot be told, so nothing is said to come from it
+            origin = digest(doc) if doc else None
+        except ValueError:  # its provenance cannot be told, or its value cannot be given: nothing is said to come from it
             continue
-        if doc:
-            found[digest(doc)] = chapter_id
+        if origin:
+            found[origin] = chapter_id
     return found
 
 
