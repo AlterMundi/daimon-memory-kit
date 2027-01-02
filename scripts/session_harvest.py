@@ -76,7 +76,7 @@ POSSIBLE_DUPLICATE_JACCARD = 0.4   # a pool record sharing this share of content
 POSSIBLE_DUPLICATE_MIN_WORDS = 5   # shorter texts are named only when equal
 POSSIBLE_DUPLICATE_SEARCH_LIMIT = 10
 POSSIBLE_DUPLICATE_HOLD_DAYS = 7    # a held one nobody decides on is then not written, and told once
-MAX_QUESTIONS_PER_SLEEP = 3         # what a sleep may ask at most, one per Topic
+MAX_QUESTIONS_PER_SLEEP = 6         # what a sleep may ask at most, one per Topic
 EDGE_NOTICE_DAYS = 7                # a Topic is told this long before its unasked turns leave the lookback
 WRITER_SECONDS = 120                # a writer that hangs holds its one item, never the sleep
 MAX_ITEMS = 24
@@ -1192,6 +1192,7 @@ def plan(profile, *, now=None, wake=None, coverage=None, limit=None):
             since_turn=since_turn, since=since, through_turn=through_turn, through_at=through_at,
             **(dict(first=True) if first else {}),
             **(dict(earlier=dict(count=len(past), until=past[-1])) if past else {}),
+            waits_since=topics[session['conversation']]['since'].isoformat(),
             request_id=fresh_request_id(profile['being'], session['id'], through_turn, cursor,
                                         state_paths(profile)[2])))
     # The one order: the Topic whose oldest unasked turn has waited longest, in whole days, which is the

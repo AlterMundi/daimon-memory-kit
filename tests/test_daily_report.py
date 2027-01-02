@@ -528,7 +528,7 @@ def test_the_record_and_the_texts_do_not_grow(being):
 
 def test_what_a_sleep_did_is_told_in_short(being):
     being.at(1).sleeps(
-        'request 12345678: collected, 3 item(s)', 'written: 5 item(s)', 'planned: 1, 2', 'notices: 3 open',
+        'request 12345678: collected, 3 item(s)', 'written: 5 item(s)', 'planned: 1, 2', 'longest wait, asked now: 7.8 days, Alpha', 'notices: 3 open',
         'skills: nothing to decide', 'recovery: asked Alpha, part 1 of 2, 12345678', 'recovery: 21 part(s) not read yet',
         learned('Alpha, the Topic', 'one', 'a "quoted": title', 'three', 'four'),
         'learned in Beta, between a and b, by a body:\n  - "a proposal": a skill proposal, for review [r#1]',
@@ -542,7 +542,7 @@ def test_what_a_sleep_did_is_told_in_short(being):
     for said in ('New in the memory: 4.', 'proposals): 1.', 'not asked yet: 1.', 'Not written yet: 3.', 'to be read: 21.',
                  '- not asked: Delta', '- something that went wrong'):
         assert said in text, text
-    assert not any(quiet in text for quiet in ('12345678', 'recovery', 'planned', 'notices', 'nothing to decide', 'x' * 300))
+    assert not any(quiet in text for quiet in ('12345678', 'recovery', 'planned', 'longest wait', 'notices', 'nothing to decide', 'x' * 300))
 
 
 def test_a_record_set_aside_whose_pair_changed_is_told_until_it_is_read_again(being, monkeypatch):

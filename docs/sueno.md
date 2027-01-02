@@ -12,7 +12,7 @@ example configuration is in `templates/sueno.json.example`.
   and starts the pipeline. It never sends anything to a conversation.
 - `harvest_sueno.py`, the **sleep**, is started only by the watcher
   (`dmk-harvest-sueno.service` has no timer). In each wake it collects the
-  answers to what earlier sleeps asked, writes them, and then asks up to three
+  answers to what earlier sleeps asked, writes them, and then asks up to six
   Topics, one question each. A question goes to its conversation's own core
   ingress: a routine `harvest` module original with an internal return address.
 
@@ -46,11 +46,14 @@ The night report says, in the section of each sleep:
 - `not applied:` each item that is still not written, with its reason. The
   `unapplied` alert stays open while there is one;
 - `not asked:` each Topic that could be asked and had no place, and each one near
-  its edge ([below](#who-is-asked-first)).
+  its edge ([below](#who-is-asked-first));
+- `longest wait, asked now:` and `longest wait, not asked yet:` the days that the Topic that waited
+  longest did, of each group. More places per sleep shorten it. They do not empty the queue while
+  most Topics go on living.
 
 ## Who is asked first
 
-One sleep asks at most `max_requests_per_sleep` Topics, 1 to 3, and at most one
+One sleep asks at most `max_requests_per_sleep` Topics, 1 to 6, and at most one
 question to each. A question that an earlier sleep asked and nobody answered
 yet takes one of the places when it is resumed.
 
@@ -310,8 +313,8 @@ holds the night or changes what is asked.
 empty values exit 2, as in `session_harvest`:
 - `runtime` is the release's `scripts` directory. The pipeline refuses a
   `session_harvest` imported from anywhere else.
-- `profile` is a live harvest profile with `max_sessions_per_night` from 1 to 3.
-- `max_requests_per_sleep` (optional, default 1, at most 3) is how many Topics one
+- `profile` is a live harvest profile with `max_sessions_per_night` from 1 to 6.
+- `max_requests_per_sleep` (optional, default 1, at most 6) is how many Topics one
   sleep may ask. The smaller of this one and the profile's holds.
 - `consolidate_in_sleep` (optional, default `false`) makes the sleep write what it
   collected.
