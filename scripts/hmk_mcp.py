@@ -220,6 +220,8 @@ def server(binding):
 
         Search with concrete words, names or places; refinement is lexical.
         Pass expected_revision from search/first page when reading more pages.
+        A search with a record_uid and no words lists the records set aside for
+        that one; its next_offset goes on with the list.
         Unknown applicability remains unknown. Matrix-origin history is external.
         """
         with models:

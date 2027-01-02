@@ -12,8 +12,10 @@ import datetime as dt
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +53,9 @@ WORDS = dict(
         not_asked='Topics with something that was not asked yet: {n}.', not_applied='Not written yet: {n}.',
         old_parts='Parts of old conversations still to be read: {n}.',
         others='And {n} more lines.',
+        aside='Set aside for another one that tells the same, until one of the two changed: {n}. They wait until '
+              'you read both again: {titles}.',
+        aside_unread='It could not be read which of the records set aside wait to be read again ({why}).',
         skills='**Skills.**', skill_states=dict(
             compared='Compared.', not_compared='Not compared this day.', begun='The comparison was cut.',
             not_seen='The repository could not be seen.', failed='The comparison failed.', unknown='It could not be read.'),
@@ -95,6 +100,9 @@ WORDS = dict(
         not_asked='Topics con algo que todavía no se preguntó: {n}.', not_applied='Sin escribir todavía: {n}.',
         old_parts='Partes de conversaciones viejas que faltan leer: {n}.',
         others='Y {n} líneas más.',
+        aside='Apartados por otro que cuenta lo mismo, hasta que uno de los dos cambió: {n}. Esperan '
+              'hasta que vuelvas a leer los dos: {titles}.',
+        aside_unread='No se pudo leer qué recuerdos apartados esperan otra lectura ({why}).',
         skills='**Skills.**', skill_states=dict(
             compared='Comparados.', not_compared='Sin comparar este día.', begun='La comparación se cortó.',
             not_seen='No se pudo ver el repositorio.', failed='La comparación falló.', unknown='No se pudo leer.'),
@@ -250,6 +258,22 @@ SECOND = re.compile(r'second answer: (\d+) item\(s\)')
 UNREAD = re.compile(r'recovery: (\d+) part\(s\) not read yet$')
 
 
+def named(titles, say):
+    rest = len(titles) - TITLES
+    return ', '.join(f'"{title}"' for title in titles[:TITLES]) + (f", {say['more'].format(n=rest)}" if rest > 0 else '')
+
+
+def aside_lines(harvest, profile, say):
+    """Of the records that were set aside, those whose mark no longer holds. Nobody judges them again but who reads both."""
+    import set_aside
+    if not (profile.get('routing') or {}).get('dmk'):
+        return []
+    with closing(sueno_watch.open_ro(harvest.pool_owner(profile)['database'])) as con:
+        con.row_factory = sqlite3.Row
+        titles = set_aside.waiting(con)
+    return [say['aside'].format(n=len(titles), titles=named(titles, say))] if titles else []
+
+
 def sleep_lines(lines, say, whole=True):
     topics, apart, waiting, unwritten, unread, others = {}, 0, 0, 0, 0, []
     for line, items in lines:
@@ -273,10 +297,7 @@ def sleep_lines(lines, say, whole=True):
             others.append(line if len(line) <= LINE else line[:LINE] + '…')
     count = sum(map(len, topics.values()))
     out = [say['learned'].format(n=count)] if count else [say['nothing']] if whole else []
-    for name, titles in topics.items():
-        rest = len(titles) - TITLES
-        out.append(f"- {name}: " + ', '.join(f'"{title}"' for title in titles[:TITLES]) + (
-            f", {say['more'].format(n=rest)}" if rest > 0 else ''))
+    out += [f'- {name}: {named(titles, say)}' for name, titles in topics.items()]
     out += [say[key].format(n=n) for key, n in (('kept', apart), ('not_asked', waiting), ('not_applied', unwritten),
                                                 ('old_parts', unread)) if n]
     out += [f'- {line}' for line in others[:OTHERS]]
@@ -428,6 +449,10 @@ def compose(cfg, kept, day):
             block.append(say['unread'].format(why=type(error).__name__))
     block += [] if ended or going else [say['none']]
     block += [say['going']] if going else []
+    try:
+        block += aside_lines(harvest, profile, say)
+    except Exception as error:  # noqa: BLE001 - said, and the rest of the report stands
+        block.append(say['aside_unread'].format(why=type(error).__name__))
     out.append('\n'.join(block))
     skills, orders, receipts = skill_lines(cfg, day, say, kept['skills'])
     out += ['\n'.join([say['skills'], *skills])] if skills else []

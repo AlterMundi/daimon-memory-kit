@@ -171,6 +171,71 @@ def test_a_body_that_nobody_writes_to_has_what_its_sibling_learned_yesterday(two
     assert 'OnCalendar=*-*-* ' in timer and 'Persistent=true' in timer
 
 
+DECIDE = '__import__("set_aside").decide(m, *a)'
+
+
+def ferries(two, **texts):
+    """The same records in both bodies, and of each body: how to decide, and what is set aside for which, by title."""
+    for title, text in texts.items():
+        two.cata.add(title, text)
+    two.here.exchange()
+
+    def act(body, title, other=None):
+        kept = {name.split()[-1]: (uid, number) for name, uid, number in body.run(
+            '[list(r) for r in m.connect().execute("SELECT title,record_uid,revision FROM chapters")]')}
+        return body.run(DECIDE, *kept[title], *(kept[other] if other else (None, None)), 'the same trip')
+
+    def aside(body):
+        """{of each record with a mark, what it says: the title of the one that stays, or None when the mark does not hold}"""
+        names = {uid: title.split()[-1] for title, uid in body.run('[list(r) for r in m.connect().execute("SELECT title,record_uid FROM chapters")]')}
+        said = body.run('[[r["title"], r["set_aside"].get("stays")] for r in (m._read_chapter(r[0]) for r in '
+                        'm.connect().execute("SELECT id FROM chapters")) if r.get("set_aside")]')
+        return {title.split()[-1]: names.get(stays) for title, stays in said}
+
+    def meet():
+        two.at(dt.datetime.fromisoformat(os.environ['SUENO_NOW']) + DAY)
+        for body in (two.here, two.cata, two.here, two.cata):
+            body.exchange()
+    return act, aside, meet
+
+
+def test_one_set_aside_is_so_in_every_body_until_it_is_undone_and_is_no_newer(two):
+    act, aside, meet = ferries(two, Short='We sailed on the ferry.', Long='The ferry took us to the island.')
+    when = 'sorted(r[0] for r in m.connect().execute("SELECT updated_at FROM chapters"))'
+    was = two.here.run(when), two.cata.run(when)
+    act(two.here, 'Short', 'Long')
+    meet()
+    assert aside(two.here) == aside(two.cata) == dict(Short='Long')
+    act(two.cata, 'Short')
+    meet()
+    assert aside(two.here) == aside(two.cata) == {}
+    assert (two.here.run(when), two.cata.run(when)) == was  # some seconds later
+
+
+def test_two_decisions_that_meet_in_a_chain_hold_none(two):
+    act, aside, meet = ferries(two, A='ferry one', B='ferry two', C='ferry three')
+    act(two.here, 'A', 'B')
+    act(two.cata, 'B', 'C')
+    meet()
+    assert aside(two.here) == aside(two.cata) == dict(A=None, B=None)
+    act(two.cata, 'B')
+    meet()
+    assert aside(two.here) == aside(two.cata) == dict(A='B')
+
+
+def test_one_that_each_body_changed_is_not_taken_for_the_one_that_was_read(two):
+    act, aside, meet = ferries(two, Short='ferry short', Long='ferry long')
+    change = 'm.update_chapter(m.connect().execute("SELECT id FROM chapters WHERE title LIKE \'%Long\'").fetchone()[0], content=a[0])'
+    two.here.run(change, 'ferry local')
+    two.cata.run(change, 'ferry distant')
+    act(two.here, 'Short', 'Long')
+    assert aside(two.here) == dict(Short='Long')
+    meet()
+    for body in (two.here, two.cata):
+        body.run('m.delete_chapter(m.connect().execute("SELECT id FROM chapters WHERE raw=?", (a[0],)).fetchone()[0])', 'ferry local')
+    assert aside(two.here) == aside(two.cata) == dict(Short=None)
+
+
 def test_one_that_both_changed_keeps_its_two_versions_and_holds_nothing_else(two):
     song = two.here.add('A song', 'as it was written')
     two.cata.exchange()

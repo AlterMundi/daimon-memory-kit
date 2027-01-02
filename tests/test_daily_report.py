@@ -545,6 +545,34 @@ def test_what_a_sleep_did_is_told_in_short(being):
     assert not any(quiet in text for quiet in ('12345678', 'recovery', 'planned', 'notices', 'nothing to decide', 'x' * 300))
 
 
+def test_a_record_set_aside_whose_pair_changed_is_told_until_it_is_read_again(being, monkeypatch):
+    import memoryctl
+    import set_aside
+    from session_harvest import pool_owner
+    monkeypatch.setattr(memoryctl, 'DB_PATH', Path(pool_owner(daily_report.harvest_of(being.cfg)[1])['database']))
+    monkeypatch.setattr(memoryctl, 'BASE_DIR', memoryctl.DB_PATH.parent)
+    of = {}
+    with daily_report.closing(memoryctl.connect()) as con:
+        for title in ('Short', 'Long'):
+            of[title] = memoryctl.add_text('library', title, f'{title}: the ferry')
+        uids = {title: con.execute('SELECT record_uid FROM chapters WHERE id=?', (cid,)).fetchone()[0] for title, cid in of.items()}
+    set_aside.decide(memoryctl, uids['Short'], 1, uids['Long'], 1, 'the same trip')
+    being.at(1).closes()
+    [text] = being.check()
+    assert 'Set aside' not in text
+    memoryctl.update_chapter(None, record_uid=uids['Long'], content='The ferry was cancelled.')
+    being.at(25).closes(daily_report.back(DAY, -1))
+    [text] = being.check()
+    assert 'until one of the two changed: 1.' in text and 'read both again: "Short".' in text
+
+
+def test_marks_that_cannot_be_read_are_said_and_hide_nothing_else(being, monkeypatch):
+    monkeypatch.setattr('set_aside.waiting', lambda con: 1 / 0)
+    being.at(1).closes()
+    [text] = being.check()
+    assert 'wait to be read again (ZeroDivisionError)' in text and '**Backup.**' in text
+
+
 @pytest.mark.parametrize('state, says', [('interrupted', 'because you came back'), ('stopped', 'One was stopped')])
 def test_a_sleep_that_did_not_end_well_is_told_as_it_was(being, state, says):
     being.at(1).sleeps('something', state=state)

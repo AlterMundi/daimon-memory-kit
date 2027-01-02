@@ -19,7 +19,7 @@ NOTES = ('event-time:', 'event-date:', 'event-place:', 'same-as:')
 TIME = ('event_ts', 'event_end_ts', 'date_precision')
 
 
-def _said(row):
+def said_by(row):
     """What a version says, apart from its time and its place, and those two: who told it and what it rests on are in it."""
     metadata = json.loads(row.get('source_metadata_json') or '{}')
     time = {'event_ts': row.get('event_ts'), **{key: metadata.pop(key, None) for key in TIME[1:]}}
@@ -37,7 +37,7 @@ def tells_the_same(con, uid, revision):
     if saved is None:
         return False
     row = con.execute('SELECT c.*,b.source_kind FROM chapters c JOIN books b ON b.id=c.book_id WHERE c.record_uid=?', (uid,)).fetchone()
-    (said, time, place), (says, times, placed) = _said(json.loads(saved['snapshot_json'])), _said(dict(row))
+    (said, time, place), (says, times, placed) = said_by(json.loads(saved['snapshot_json'])), said_by(dict(row))
     unknown = time['event_ts'] is None and time['event_end_ts'] is None  # a precision alone is of no date
     return said == says and (unknown or time == times) and place in (None, placed)
 

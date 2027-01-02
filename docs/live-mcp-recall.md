@@ -106,6 +106,34 @@ The combined response is limited to 24,000 UTF-8 JSON bytes; metadata and histor
 are not silently truncated. Select a single pool if a broad request exceeds its
 budget. Budget failures are incomplete access, never complete recall.
 
+Two records can tell the same with other words. Who has read both can set one
+aside, one pair at a time, and nothing decides it from the texts:
+
+```sh
+python scripts/memoryctl.py set-aside --record-uid ASIDE --if-revision N --same-as STAYS --same-as-revision M --why "the same trip"
+python scripts/memoryctl.py set-aside --record-uid ASIDE --if-revision N --undo
+```
+
+The revisions are the ones that were read. A search goes on giving both, and
+the mark changes neither their places nor what they cost. It is seen on reading:
+the one that has it says which one stays and why, in `set_aside`. Nothing is
+merged or hidden.
+
+`set_aside.state` says when the mark does not hold:
+
+- one of the two tells another thing than when they were read: its text, its
+  title, its summary, its date or place, or who told it. They wait to be read
+  again, and the [report of the day](daily-report.md) names them until then.
+  Tags and importance do not count;
+- the one that stays is not here, or more than one here fits;
+- there is a chain: the one that stays is itself set aside for a third, as when
+  two bodies decided apart. Several set aside for the same one are not a chain.
+
+A reading of the one that stays says how many are set aside for it. A `search`
+with its `record_uid` and no words lists them, and its `next_offset` goes on
+with the list. The mark is one line in the record's `evidence`, so the other
+bodies receive it with the record.
+
 Applicability is unknown unless retained in source metadata. Existing active
 Matrix-origin rows remain retrieval projections, with their source metadata and
 an explicit warning that this reader does not verify ledger freshness. Their

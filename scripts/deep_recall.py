@@ -16,10 +16,12 @@ import codex_projection as projection
 import local_time
 import memoryctl as memory
 import memory_navigation
+import set_aside
 
 TOOL = "hmk_recall"
 ROUTE = "hmk.deep-recall.route/v1"
 RESULT = "hmk.deep-recall.result/v1"
+SET_ASIDE_PAGE = 8
 
 
 def tool_spec():
@@ -39,16 +41,16 @@ def tool_spec():
             properties={
                 "action": dict(type="string", enum=["search", "read", "history", "checkpoint"]),
                 "query": dict(
-                    type="string", description="Search words; empty for read/history."
+                    type="string", description="Search words; empty for read/history and to list what is set aside for a UID."
                 ),
                 "record_uid": dict(
                     type="string",
-                    description="Stable UID from search; empty for search.",
+                    description="Stable UID from search; empty for search, or with no words: the records set aside for that one.",
                 ),
                 "offset": dict(
                     type="integer",
                     minimum=0,
-                    description="Raw-text character offset for read; revision index for history; zero for search.",
+                    description="Raw-text character offset for read; revision index for history; zero for search, or next_offset of a list.",
                 ),
             },
             required=["action", "query", "record_uid", "offset"],
@@ -173,6 +175,38 @@ class Reader:
             result['source_excerpt'] = row['source_excerpt']
         return result
 
+    def _over(self, result):
+        return self._bytes(result) > self.max_bytes - 200
+
+    @staticmethod
+    def _bytes(result):
+        """With the same room for any revision of what a search gives: a new one that says the same takes nothing out."""
+        wide = sum(2 * max(0, 5 - len(str(item["revision"]))) for item in result.get("items", []))
+        wide += sum(max(0, 5 - len(str(item["current_revision"]))) for item in result.get("historical_matches", []))
+        return len(json.dumps(result, ensure_ascii=False).encode()) + wide
+
+    def _budget_exceeded(self):
+        return self._result("budget_exceeded",
+                            detail="No truncated evidence returned. Host must select a larger bounded budget.")
+
+    def _dates(self, result):
+        if isinstance(result.get("record"), dict):
+            # Preserve original epoch fields and supply their exact calendar
+            # representation; these are local storage times, not event dates.
+            record = result["record"]
+            storage = {}
+            for field in ("created_at", "updated_at", "changed_at"):
+                value = record.get(field)
+                if type(value) in {int, float}:
+                    try:
+                        storage[field] = datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+                    except (OverflowError, OSError, ValueError):
+                        pass
+            result["local_storage_time_utc"] = storage
+            happened = event_time(record, getattr(self, 'timezone', None))
+            if happened:
+                result["event_time"] = happened
+
     def call(self, arguments):
         started = time.monotonic()
         memory = getattr(self, 'backend', globals()['memory'])
@@ -229,7 +263,18 @@ class Reader:
                             return self._result('stale_binding', detail='Refresh the host selection before use.')
                         ids[uid] = row['id']
                 action = arguments["action"]
-                if action == "search":
+                if action == "search" and arguments["record_uid"] and not arguments["query"].strip():
+                    # The ones set aside for this one. The offset is the last one given: undoing one skips none.
+                    uid = arguments["record_uid"]
+                    count, page, after = memory.set_aside_for(
+                        ids[uid], None if live else set(ids), arguments["offset"], SET_ASIDE_PAGE) if uid in ids else (0, [], None)
+                    result = self._result("ok" if page else "no_matches", items=[self._navigation(row) for row in page],
+                                          navigation_only=True, count=count, next_offset=after)
+                    while self._over(result) and len(page) > 1:
+                        page.pop()
+                        result["items"].pop()
+                        result["next_offset"] = page[-1]["id"]
+                elif action == "search":
                     if (
                         not memory.tokenize_query(arguments["query"])
                         or arguments["offset"]
@@ -293,6 +338,10 @@ class Reader:
                             self._navigation(r)
                             for r in memory.recall_neighbors(ids[uid], record_uids=None if live else list(ids))
                         ]
+                        # The mark is said apart, and only while there is room for it.
+                        if current.get("set_aside"):
+                            current["source_metadata_json"] = json.dumps(
+                                set_aside.without(json.loads(current["source_metadata_json"])), ensure_ascii=False)
                         result = self._result(
                             "ok",
                             record=current,
@@ -303,45 +352,37 @@ class Reader:
                             next_offset=None,
                             complete=offset == 0,
                         )
+                        kept_for = 0 if offset else memory.set_aside_for(ids[uid], None if live else set(ids))[0]
+                        if kept_for:
+                            result["set_aside_for_it"] = dict(count=kept_for, how=dict(action="search", record_uid=uid))
                         if projected:
                             result["authority_note"] = (
                                 "Existing Matrix retrieval projection; origin retained, no ledger freshness verification or new admission."
                             )
-                        while (
-                            len(json.dumps(result, ensure_ascii=False).encode())
-                            > self.max_bytes - 200
-                            and result["raw"]
-                        ):
-                            result["raw"] = result["raw"][: len(result["raw"]) // 2]
-                            result["next_offset"] = offset + len(result["raw"])
-                            result["complete"] = False
-            if isinstance(result.get("record"), dict):
-                # Preserve original epoch fields and supply their exact calendar
-                # representation; these are local storage times, not event dates.
-                record = result["record"]
-                storage = {}
-                for field in ("created_at", "updated_at", "changed_at"):
-                    value = record.get(field)
-                    if type(value) in {int, float}:
-                        try:
-                            storage[field] = datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
-                        except (OverflowError, OSError, ValueError):
-                            pass
-                result["local_storage_time_utc"] = storage
-                happened = event_time(record, getattr(self, 'timezone', None))
-                if happened:
-                    result["event_time"] = happened
+                        self._dates(result)
+                        text = result["raw"]
+                        # What only helps to go on leaves before a page that gives nothing of the text.
+                        for extra in ((), (result, "set_aside_for_it"), (result, "neighbors"), (current, "set_aside")):
+                            if extra:
+                                extra[0].pop(extra[1], None)
+                            result.update(raw=text, next_offset=None, complete=offset == 0)
+                            while self._over(result) and result["raw"]:
+                                result["raw"] = result["raw"][: len(result["raw"]) // 2]
+                                result["next_offset"] = offset + len(result["raw"])
+                                result["complete"] = False
+                            if not self._over(result) and (result["raw"] or not text):
+                                break
+                        else:
+                            return self._budget_exceeded()
+            self._dates(result)
             result["seconds"] = round(time.monotonic() - started, 6)
             # Optional navigation quotes must not turn a previously fitting
             # search into a budget failure. Full evidence remains paginated.
-            if len(json.dumps(result, ensure_ascii=False).encode()) > self.max_bytes:
+            if self._bytes(result) > self.max_bytes:
                 for item in result.get('items', []):
                     item.pop('source_excerpt', None)
-            if len(json.dumps(result, ensure_ascii=False).encode()) > self.max_bytes:
-                return self._result(
-                    "budget_exceeded",
-                    detail="No truncated evidence returned. Host must select a larger bounded budget.",
-                )
+            if self._bytes(result) > self.max_bytes:
+                return self._budget_exceeded()
             return result
         except (sqlite3.Error, OSError):
             return self._result(

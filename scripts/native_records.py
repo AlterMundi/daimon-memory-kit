@@ -93,6 +93,9 @@ def ensure_schema(con, db_path, *, snapshot=True):
         raise
 
 
+MARK = 'mark'  # the reason of a version that only a mark replaced: the next one says the same, and searches of history do not have it
+
+
 def archive(con, row, reason):
     snapshot = dict(row)
     book = con.execute("SELECT b.title AS book_title,b.source_kind,b.source_path,s.name AS shelf "
@@ -101,13 +104,16 @@ def archive(con, row, reason):
     cursor = con.execute("INSERT INTO chapter_revisions(record_uid,chapter_id,revision,snapshot_json,reason,archived_at) "
                          "VALUES(?,?,?,?,?,?)", (row['record_uid'], row['id'], row['revision'],
                          json.dumps(snapshot, ensure_ascii=False), reason, int(time.time())))
-    con.execute("INSERT INTO chapter_revisions_fts(rowid,title,spr,raw,tags) VALUES(?,?,?,?,?)",
-                (cursor.lastrowid, row['title'] or '', row['spr'], row['raw'], row['tags_json']))
+    if reason != MARK:
+        con.execute("INSERT INTO chapter_revisions_fts(rowid,title,spr,raw,tags) VALUES(?,?,?,?,?)",
+                    (cursor.lastrowid, row['title'] or '', row['spr'], row['raw'], row['tags_json']))
 
 
 def forget_history(con, record_uid):
-    rows = con.execute("SELECT id,snapshot_json FROM chapter_revisions WHERE record_uid=?", (record_uid,)).fetchall()
+    rows = con.execute("SELECT id,snapshot_json,reason FROM chapter_revisions WHERE record_uid=?", (record_uid,)).fetchall()
     for row in rows:
+        if row['reason'] == MARK:
+            continue
         old = json.loads(row['snapshot_json'])
         con.execute("INSERT INTO chapter_revisions_fts(chapter_revisions_fts,rowid,title,spr,raw,tags) "
                     "VALUES('delete',?,?,?,?,?)", (row['id'],old['title'] or '',old['spr'],old['raw'],old['tags_json']))

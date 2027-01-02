@@ -23,6 +23,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import native_records
+import set_aside
 
 # v3.0: NO hardcoded fallbacks. Cascade resolves from env; if none is set,
 # BASE_DIR / DB_PATH / HERMES_HOME remain None and _require_config() hard-fails
@@ -645,7 +646,7 @@ def _attach_daimon_origin(row):
     }
     if row.get("daimon_projection_id") is None:
         row["origin"] = {"kind": row.get("source_kind") or "hmk-native"}
-        source_metadata = json.loads(row.get("source_metadata_json") or "{}")
+        source_metadata = set_aside.without(json.loads(row.get("source_metadata_json") or "{}"))
         if source_metadata:
             row["origin"]["source"] = source_metadata
     else:
@@ -1952,10 +1953,16 @@ def _compact_record(row):
     return result
 
 
+def _wide(row):
+    """As it is counted: with the same room for any revision, so that a new one that says the same does not cost more."""
+    return dict(row, revision=max(99999, row['revision'])) if row.get('revision') else row
+
+
 def _item_cost(item):
     # Estimate the entire returned item, including source and neighbor metadata.
     # This is an estimate, not a provider-specific tokenizer count.
-    text = json.dumps(item, ensure_ascii=False, separators=(',', ':'))
+    item = dict(item, neighbors=[_wide(neighbor) for neighbor in item.get('neighbors', [])])
+    text = json.dumps(_wide(item), ensure_ascii=False, separators=(',', ':'))
     return max(token_estimate(text), math.ceil(len(text) / 4))
 
 
@@ -2231,14 +2238,24 @@ def _read_chapter(chapter_id):
         """,
         (chapter_id,),
     ).fetchone()
+    data = dict(row) if row else None
+    if data and set_aside.written(data['source_metadata_json']):
+        data['set_aside'] = set_aside.said_of(con, data['id'])
     con.close()
     if not row:
         raise SystemExit(f"chapter not found: {chapter_id}")
-    data = dict(row)
     data["tags"] = json.loads(data["tags_json"] or "[]")
     _attach_daimon_origin(data)
     _qualify_support(data)
     return data
+
+
+def set_aside_for(chapter_id, record_uids=None, after=0, limit=None):
+    con = connect()
+    try:
+        return set_aside.for_it(con, chapter_id, record_uids, after, limit)
+    finally:
+        con.close()
 
 
 def expand(chapter_id):
@@ -2246,6 +2263,9 @@ def expand(chapter_id):
     if out is None:
         raise SystemExit(f"chapter not found: {chapter_id}")
     out['neighbors'] = recall_neighbors(chapter_id)
+    for_it = set_aside_for(chapter_id)[1]
+    if for_it:
+        out['set_aside_for_it'] = for_it
     touch_access(chapter_id)
     return out
 
@@ -2557,11 +2577,14 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
         book_before = con.execute('SELECT source_path,source_kind FROM books WHERE id=?', (old['book_id'],)).fetchone()
         source_changed = ((source_path is not _UNSET and source_path != book_before['source_path'])
                           or (source_kind is not None and source_kind != book_before['source_kind']))
-        unchanged = (not content_changed and new_tags == json.loads(old['tags_json'] or '[]')
-                     and new_importance == old['importance'] and new_kind == old['engram_type']
-                     and new_event == old['event_ts'] and new_actor == old['actor']
-                     and new_location == old['location_json']
-                     and json.loads(new_metadata) == json.loads(old['source_metadata_json']) and not source_changed)
+        alike = (not content_changed and new_tags == json.loads(old['tags_json'] or '[]')
+                 and new_importance == old['importance'] and new_kind == old['engram_type']
+                 and new_event == old['event_ts'] and new_actor == old['actor']
+                 and new_location == old['location_json'])
+        was, will = json.loads(old['source_metadata_json'] or '{}'), json.loads(new_metadata or '{}')
+        unchanged = alike and will == was and not source_changed
+        # A mark says nothing new of what happened, here or in the body that receives it: the record is as recent as it was.
+        only_mark = alike and will != was and set_aside.without(will) == set_aside.without(was)
         if unchanged:
             return {'chapter_id': chapter_id, 'record_uid': old['record_uid'], 'revision': old['revision'],
                     'content_changed': False, 'embeddings_dropped': 0, 'title': new_title,
@@ -2581,7 +2604,7 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
 
         # Archive before changing the book container, so source/title history stays
         # attached to the prior revision. Access statistics do not create revisions.
-        native_records.archive(con, old, 'update')
+        native_records.archive(con, old, native_records.MARK if only_mark else 'update')
         if source_path is not _UNSET or source_kind is not None:
             book = con.execute('SELECT source_path,source_kind FROM books WHERE id=?', (old['book_id'],)).fetchone()
             con.execute('UPDATE books SET source_path=?,source_kind=? WHERE id=?',
@@ -2615,7 +2638,7 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
                 new_raw,
                 token_estimate(new_raw),
                 new_importance,
-                now_ts(),
+                old['updated_at'] if only_mark else now_ts(),
                 json.dumps(new_tags),
                 embed_disabled_new,
                 embed_disable_reason_new,
@@ -3116,6 +3139,16 @@ def main():
     p_update.add_argument('--metadata-json')
     p_update.add_argument('--if-revision', type=int)
 
+    p_aside = sub.add_parser('set-aside', help='of two records that tell the same with other words, say which one stays; '
+                             'for who has read both, one pair at a time')
+    p_aside.add_argument('--record-uid', required=True, help='the one that is set aside')
+    p_aside.add_argument('--if-revision', type=int, required=True, help='the revision that you read')
+    chosen = p_aside.add_mutually_exclusive_group(required=True)
+    chosen.add_argument('--same-as', help='the UID of the one that stays')
+    p_aside.add_argument('--same-as-revision', type=int, help='the revision of it that you read; needed with --same-as')
+    chosen.add_argument('--undo', action='store_true', help='take the mark away')
+    p_aside.add_argument('--why', help='why they are the same; needed with --same-as')
+
     p_delete = sub.add_parser("delete", help="delete a chapter (cascades embeddings/links; prunes empty book)")
     p_delete.add_argument("--id", type=int, required=True)
     p_delete.add_argument("--keep-book", action="store_true", help="keep the parent book even if left empty")
@@ -3260,6 +3293,11 @@ def main():
         print(json.dumps(history(args.id), indent=2, ensure_ascii=False))
     elif args.command == 'history-search':
         print(json.dumps(history_search(args.query, args.limit), indent=2, ensure_ascii=False))
+    elif args.command == 'set-aside':
+        if args.undo == any(one is not None for one in (args.why, args.same_as_revision)) or args.same_as and args.same_as_revision is None:
+            parser.error('--same-as needs --same-as-revision and --why, and --undo takes neither')
+        print(json.dumps({'ok': True, **set_aside.decide(sys.modules[__name__], args.record_uid, args.if_revision,
+                                                         args.same_as, args.same_as_revision, args.why)}, indent=2, ensure_ascii=False))
     elif args.command == "update":
         if args.id is None and args.record_uid is None:
             parser.error("update needs --id or --record-uid")
