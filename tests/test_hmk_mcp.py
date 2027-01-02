@@ -302,7 +302,7 @@ def test_the_model_is_given_back_after_a_while_with_no_search_and_loaded_again(m
     import threading
     import types
     import hmk_mcp
-    import memoryctl
+    memoryctl = hmk_mcp.memoryctl  # the one that it uses: another test can have put a new one in sys.modules
 
     loads, released = [], threading.Event()
 
