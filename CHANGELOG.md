@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- The harvest takes a labels registry with `display_names`, the name that a being chose, and signs with its label as before. An
+  earlier version refuses the whole registry and holds what it harvested: install this one before that name is written.
+
 ## [3.36.1] — 2027-01-02
 
 - The recall server of a conversation gives back the memory of its embedding model after a minute with no search (1.2 GB with
