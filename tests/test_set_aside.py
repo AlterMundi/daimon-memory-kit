@@ -232,11 +232,11 @@ def test_when_it_cannot_be_told_which_one_stays_all_are_given_and_it_is_said(mc,
 
 def test_a_name_of_two_that_tell_the_same_is_of_none(mc):
     """Two copies here of the one that stays: nobody said which."""
-    a, b, c = (uid(mc, mc.add_text('episodes', title, raw)) for title, raw in (('Short', SHORT), ('Long', LONG), ('Long', 'x')))
-    mc.update_chapter(None, record_uid=c, content=LONG)
+    a, b, c = (uid(mc, mc.add_text(shelf, title, raw, engram_type='episodic')) for shelf, title, raw in (
+        ('episodes', 'Short', SHORT), ('episodes', 'Long', LONG), ('library', 'Long', LONG)))
     mark(mc, a, b, c, tells=b)
-    assert mc._read_chapter(cid(mc, a))['set_aside']['state'] in (SEVERAL, CHANGED)
-    assert 'Short' in found(mc)
+    assert mc._read_chapter(cid(mc, a))['set_aside']['state'] == SEVERAL
+    assert found(mc) == ['Long', 'Long', 'Short']
 
 
 @pytest.mark.parametrize('which,change,state', (
