@@ -114,18 +114,15 @@ python scripts/memoryctl.py set-aside --record-uid ASIDE --if-revision N --same-
 python scripts/memoryctl.py set-aside --record-uid ASIDE --if-revision N --undo
 ```
 
-The revisions are the ones that were read. Where a search would give both, it
-then gives the one that stays. That is its last step, and only for the two
-versions that were compared: the search ranks, cuts and fits as if nothing were
-set aside, so a mark takes nothing else out of it, in any budget. If the one
-that stays would not be given, the other one is. Reading by UID, the links of a
-record and history always show both, and nothing is merged.
+The revisions are the ones that were read. A search goes on giving both, and
+the mark changes neither their places nor what they cost. It is seen on reading:
+the one that has it says which one stays and why, in `set_aside`. Nothing is
+merged or hidden.
 
-Both are given, and the reading of the one that has the mark says why in
-`set_aside.state`, when:
+`set_aside.state` says when the mark does not hold:
 
 - one of the two tells another thing than when they were read: its text, its
-  title, its summary, its date or place, or who told it. They wait to be judged
+  title, its summary, its date or place, or who told it. They wait to be read
   again, and the [report of the day](daily-report.md) names them until then.
   Tags and importance do not count;
 - the one that stays is not here, or more than one here fits;

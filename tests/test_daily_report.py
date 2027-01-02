@@ -563,7 +563,7 @@ def test_a_record_set_aside_whose_pair_changed_is_told_until_it_is_read_again(be
     memoryctl.update_chapter(None, record_uid=uids['Long'], content='The ferry was cancelled.')
     being.at(25).closes(daily_report.back(DAY, -1))
     [text] = being.check()
-    assert 'until one of the two changed: 1.' in text and 'once more: "Short".' in text
+    assert 'until one of the two changed: 1.' in text and 'read both again: "Short".' in text
 
 
 def test_marks_that_cannot_be_read_are_said_and_hide_nothing_else(being, monkeypatch):

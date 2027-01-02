@@ -31,7 +31,7 @@ def search(memory, query, *, mode='hybrid', record_uids=None, limit=12):
             status = 'degraded' if rows else 'unavailable'
         else:
             pack = memory.hybrid_candidates(query, limit=limit, record_uids=record_uids)
-            rows = memory.given(pack['items'][:limit])
+            rows = pack['items'][:limit]
             errors = pack.get('backend_errors', [])
             status = pack['retrieval_status']
             details = {k:pack[k] for k in ('provider','model','score_space','reason','used_tokens_estimate') if k in pack}

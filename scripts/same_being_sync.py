@@ -884,6 +884,8 @@ def _import(memory, con, entry, owner, legacy=None, own_origins=dict):
             source_path = source["book_source_path"]
             if (source_path or "").startswith(PREFIX):
                 source_path = before["book_source_path"]
+        elif (continuing or corrected is not None) and RECEIVED.sub("", str(before["title"])) == RECEIVED.sub("", title):
+            title = before["title"]  # the name that it was received with: another one is as another text, for who searches
         memory.update_chapter(
             target,
             content=source["raw"],

@@ -1,10 +1,12 @@
 ## [Unreleased]
 
-- Of two records that tell the same with other words, a search gives one: who has read both sets one aside with
-  `memoryctl set-aside`, one pair at a time, and undoes it the same way ([docs](docs/live-mcp-recall.md#read-contract)). Reading by
-  UID and history show both, and say it; a `search` with a `record_uid` and no words lists those set aside for that one. A mark takes
-  nothing else out of a search, and the report of the day names those whose pair changed since. The mark is a line in the record's
-  `evidence`: it reaches the other bodies with the record, and an earlier version takes it and still gives both.
+- Who has read two records that tell the same with other words can say which one stays: `memoryctl set-aside`, one pair at a time,
+  and it is undone the same way ([docs](docs/live-mcp-recall.md#read-contract)). Searches go on giving both, as before; reading one
+  says it, and a `search` with a `record_uid` and no words lists those set aside for that one. The report of the day names those
+  whose pair changed since. The mark is a line in the record's `evidence`, and reaches the other bodies with the record.
+- A pack counts the same room for any revision number.
+- A record that came from another body keeps its name here when a new version of it arrives, and with it its embedding if the text is
+  the same.
 
 ## [3.37.0] — 2027-01-02
 

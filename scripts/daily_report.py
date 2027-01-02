@@ -53,8 +53,8 @@ WORDS = dict(
         not_asked='Topics with something that was not asked yet: {n}.', not_applied='Not written yet: {n}.',
         old_parts='Parts of old conversations still to be read: {n}.',
         others='And {n} more lines.',
-        aside='Set aside for another one that tells the same, until one of the two changed: {n}. Searches give both again, '
-              'until you read them once more: {titles}.',
+        aside='Set aside for another one that tells the same, until one of the two changed: {n}. They wait until '
+              'you read both again: {titles}.',
         aside_unread='It could not be read which of the records set aside wait to be read again ({why}).',
         skills='**Skills.**', skill_states=dict(
             compared='Compared.', not_compared='Not compared this day.', begun='The comparison was cut.',
@@ -100,8 +100,8 @@ WORDS = dict(
         not_asked='Topics con algo que todavía no se preguntó: {n}.', not_applied='Sin escribir todavía: {n}.',
         old_parts='Partes de conversaciones viejas que faltan leer: {n}.',
         others='Y {n} líneas más.',
-        aside='Apartados por otro que cuenta lo mismo, hasta que uno de los dos cambió: {n}. Las búsquedas vuelven a dar los dos, '
-              'hasta que los leas de nuevo: {titles}.',
+        aside='Apartados por otro que cuenta lo mismo, hasta que uno de los dos cambió: {n}. Esperan '
+              'hasta que vuelvas a leer los dos: {titles}.',
         aside_unread='No se pudo leer qué recuerdos apartados esperan otra lectura ({why}).',
         skills='**Skills.**', skill_states=dict(
             compared='Comparados.', not_compared='Sin comparar este día.', begun='La comparación se cortó.',

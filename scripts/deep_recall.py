@@ -176,7 +176,14 @@ class Reader:
         return result
 
     def _over(self, result):
-        return len(json.dumps(result, ensure_ascii=False).encode()) > self.max_bytes - 200
+        return self._bytes(result) > self.max_bytes - 200
+
+    @staticmethod
+    def _bytes(result):
+        """With the same room for any revision of what a search gives: a new one that says the same takes nothing out."""
+        wide = sum(2 * max(0, 5 - len(str(item["revision"]))) for item in result.get("items", []))
+        wide += sum(max(0, 5 - len(str(item["current_revision"]))) for item in result.get("historical_matches", []))
+        return len(json.dumps(result, ensure_ascii=False).encode()) + wide
 
     def _budget_exceeded(self):
         return self._result("budget_exceeded",
@@ -257,7 +264,7 @@ class Reader:
                         ids[uid] = row['id']
                 action = arguments["action"]
                 if action == "search" and arguments["record_uid"] and not arguments["query"].strip():
-                    # The ones that searches leave out for this one. The offset is the last one given: undoing one skips none.
+                    # The ones set aside for this one. The offset is the last one given: undoing one skips none.
                     uid = arguments["record_uid"]
                     count, page, after = memory.set_aside_for(
                         ids[uid], None if live else set(ids), arguments["offset"], SET_ASIDE_PAGE) if uid in ids else (0, [], None)
@@ -371,10 +378,10 @@ class Reader:
             result["seconds"] = round(time.monotonic() - started, 6)
             # Optional navigation quotes must not turn a previously fitting
             # search into a budget failure. Full evidence remains paginated.
-            if len(json.dumps(result, ensure_ascii=False).encode()) > self.max_bytes:
+            if self._bytes(result) > self.max_bytes:
                 for item in result.get('items', []):
                     item.pop('source_excerpt', None)
-            if len(json.dumps(result, ensure_ascii=False).encode()) > self.max_bytes:
+            if self._bytes(result) > self.max_bytes:
                 return self._budget_exceeded()
             return result
         except (sqlite3.Error, OSError):

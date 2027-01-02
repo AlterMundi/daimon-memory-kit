@@ -1518,19 +1518,8 @@ def overlap_ratio(a, b):
     return len(ta & tb) / max(1, len(ta | tb))
 
 
-def given(rows):
-    """What a search gives, without the ones set aside for another one that it gives too. It is the last step of each one:
-    what was ranked, cut and fitted is what it would be if nothing were set aside, so no mark takes out anything else."""
-    con = connect()
-    try:
-        return set_aside.leave_out(con, rows)
-    finally:
-        con.close()
-
-
 def search(query, limit=12, shelves=None, exclude_shelves=None,
-           tags=None, exclude_tags=None, engram_types=None, record_uids=None, _every=False):
-    """`_every` is for who ranks the rows again: it gives also the ones set aside, and that one leaves them out at its end."""
+           tags=None, exclude_tags=None, engram_types=None, record_uids=None):
     if not tokenize_query(query) or limit <= 0:
         return []
     init_db()
@@ -1603,7 +1592,7 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
-    return out[:limit] if _every else given(out[:limit])
+    return out[:limit]
 
 
 def linked_neighbors(chapter_id):
@@ -1830,7 +1819,7 @@ def backfill_embeddings(provider=None, model=None, batch_size=8, limit=0, only_m
 
 def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
                     shelves=None, exclude_shelves=None, tags=None, exclude_tags=None, engram_types=None,
-                    _query_cache=None, record_uids=None, _every=False):
+                    _query_cache=None, record_uids=None):
     """Semantic search via embeddings.
 
     If use_binary is True (default when binary embeddings exist), does a two-pass:
@@ -1952,7 +1941,7 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
         _qualify_support(data)
         scored.append(data)
     scored.sort(key=lambda r: r["semantic_score"], reverse=True)
-    return scored[:limit] if _every else given(scored[:limit])
+    return scored[:limit]
 
 
 def _compact_record(row):
@@ -1964,10 +1953,16 @@ def _compact_record(row):
     return result
 
 
+def _wide(row):
+    """As it is counted: with the same room for any revision, so that a new one that says the same does not cost more."""
+    return dict(row, revision=max(99999, row['revision'])) if row.get('revision') else row
+
+
 def _item_cost(item):
     # Estimate the entire returned item, including source and neighbor metadata.
     # This is an estimate, not a provider-specific tokenizer count.
-    text = json.dumps(item, ensure_ascii=False, separators=(',', ':'))
+    item = dict(item, neighbors=[_wide(neighbor) for neighbor in item.get('neighbors', [])])
+    text = json.dumps(_wide(item), ensure_ascii=False, separators=(',', ':'))
     return max(token_estimate(text), math.ceil(len(text) / 4))
 
 
@@ -2001,9 +1996,6 @@ def _select_pack(query, candidates, budget_tokens, limit, threshold, *, record_a
         used += cost
         if len(items) >= limit:
             break
-    if record_access:  # a partial pack is ranked again by who asks
-        items = given(items)
-        used = sum(map(_item_cost, items))
     reason = ('ok' if items else 'budget_exhausted' if eligible else
               'below_threshold' if candidates else 'no_candidates')
     if not candidates and details.get('retrieval_status') == 'unavailable':
@@ -2022,7 +2014,7 @@ def pack(query, budget_tokens=4000, limit=8, threshold=0.60,
          shelves=None, exclude_shelves=None, tags=None, exclude_tags=None):
     candidates = search(query, limit=limit * 2,
                         shelves=shelves, exclude_shelves=exclude_shelves,
-                        tags=tags, exclude_tags=exclude_tags, _every=True)
+                        tags=tags, exclude_tags=exclude_tags)
     return _select_pack(query, candidates, budget_tokens, limit, threshold,
                         retrieval_status='ok', score_space='lexical')
 
@@ -2034,7 +2026,6 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
 
     A rank or cosine is not a relevance verdict. Navigating clients must read
     original evidence and assess relevance before answering or selecting memory.
-    It has also the ones set aside: who cuts it leaves them out (`given`).
     """
     cfg = embeddings_runtime_config(provider=provider, model=model)
     provider = cfg["provider"]
@@ -2042,13 +2033,13 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
     lexical = search(query, limit=limit * 2,
                      shelves=shelves, exclude_shelves=exclude_shelves,
                      tags=tags, exclude_tags=exclude_tags,
-                     engram_types=engram_types, record_uids=record_uids, _every=True)
+                     engram_types=engram_types, record_uids=record_uids)
     backend_errors = []
     try:
         semantic = semantic_search(query, limit=limit * 2, provider=provider, model=model,
                                    shelves=shelves, exclude_shelves=exclude_shelves,
                                    tags=tags, exclude_tags=exclude_tags, engram_types=engram_types,
-                                   _query_cache=_query_cache, record_uids=record_uids, _every=True)
+                                   _query_cache=_query_cache, record_uids=record_uids)
     except EmbeddingBackendError:
         semantic = []
         backend_errors.append('embedding_backend_unavailable')
@@ -2172,8 +2163,6 @@ def engram_pack(query, budget_tokens=4000, limit=8, threshold=0.30,
         used += cost
         if len(chosen) >= limit:
             break
-    chosen = given(chosen)
-    used = sum(map(_item_cost, chosen))
     status = 'ok' if all(s == 'ok' for s in statuses.values()) else ('degraded' if chosen or any(s != 'unavailable' for s in statuses.values()) else 'unavailable')
     reason = 'ok' if chosen else ('backend_unavailable' if status == 'unavailable' else 'budget_exhausted' if lookup else 'below_threshold')
     result = {'query': query, 'engram_pack': True, 'rrf_k': k, 'quotas': quotas,
@@ -2588,11 +2577,14 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
         book_before = con.execute('SELECT source_path,source_kind FROM books WHERE id=?', (old['book_id'],)).fetchone()
         source_changed = ((source_path is not _UNSET and source_path != book_before['source_path'])
                           or (source_kind is not None and source_kind != book_before['source_kind']))
-        unchanged = (not content_changed and new_tags == json.loads(old['tags_json'] or '[]')
-                     and new_importance == old['importance'] and new_kind == old['engram_type']
-                     and new_event == old['event_ts'] and new_actor == old['actor']
-                     and new_location == old['location_json']
-                     and json.loads(new_metadata) == json.loads(old['source_metadata_json']) and not source_changed)
+        alike = (not content_changed and new_tags == json.loads(old['tags_json'] or '[]')
+                 and new_importance == old['importance'] and new_kind == old['engram_type']
+                 and new_event == old['event_ts'] and new_actor == old['actor']
+                 and new_location == old['location_json'])
+        was, will = json.loads(old['source_metadata_json'] or '{}'), json.loads(new_metadata or '{}')
+        unchanged = alike and will == was and not source_changed
+        # A mark says nothing new of what happened, here or in the body that receives it: the record is as recent as it was.
+        only_mark = alike and will != was and set_aside.without(will) == set_aside.without(was)
         if unchanged:
             return {'chapter_id': chapter_id, 'record_uid': old['record_uid'], 'revision': old['revision'],
                     'content_changed': False, 'embeddings_dropped': 0, 'title': new_title,
@@ -2646,7 +2638,7 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
                 new_raw,
                 token_estimate(new_raw),
                 new_importance,
-                now_ts(),
+                old['updated_at'] if only_mark else now_ts(),
                 json.dumps(new_tags),
                 embed_disabled_new,
                 embed_disable_reason_new,
@@ -3158,14 +3150,14 @@ def main():
     p_update.add_argument('--metadata-json')
     p_update.add_argument('--if-revision', type=int)
 
-    p_aside = sub.add_parser('set-aside', help='of two records that tell the same with other words, give one in searches; '
+    p_aside = sub.add_parser('set-aside', help='of two records that tell the same with other words, say which one stays; '
                              'for who has read both, one pair at a time')
     p_aside.add_argument('--record-uid', required=True, help='the one that is set aside')
     p_aside.add_argument('--if-revision', type=int, required=True, help='the revision that you read')
     chosen = p_aside.add_mutually_exclusive_group(required=True)
     chosen.add_argument('--same-as', help='the UID of the one that stays')
     p_aside.add_argument('--same-as-revision', type=int, help='the revision of it that you read; needed with --same-as')
-    chosen.add_argument('--undo', action='store_true', help='give it again')
+    chosen.add_argument('--undo', action='store_true', help='take the mark away')
     p_aside.add_argument('--why', help='why they are the same; needed with --same-as')
 
     p_delete = sub.add_parser("delete", help="delete a chapter (cascades embeddings/links; prunes empty book)")
