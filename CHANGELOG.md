@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- A date or a place that is added to a record no longer makes the accounts that cite it out of date: they were sent to a model to be
+  written again, and if that was refused the worker stayed stopped. Another text, teller or date still does.
+
 ## [3.36.1] — 2027-01-02
 
 - The recall server of a conversation gives back the memory of its embedding model after a minute with no search (1.2 GB with

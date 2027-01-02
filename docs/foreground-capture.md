@@ -159,6 +159,8 @@ If a support later changes/disappears, recall exposes `support_status` as
 `needs_reconciliation`, with changed/missing checks. This is version currency,
 not a truth score. Inspect corrections before presenting a derived claim as
 current; no factual retraction or identity merge is inferred from a text edit.
+A later revision that only adds a date or a place that was not known, or names its source in another way, is no
+change: it still says all that the cited one did.
 Extracted facts with known native source revisions use the same qualification.
 
 ### Native accounts and selected support sets
