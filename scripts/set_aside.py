@@ -38,13 +38,11 @@ def written(metadata):
 
 
 def without(metadata):
-    """The metadata of a record as it would be if it had never been set aside."""
+    """The metadata of a record as it would be if it had never been set aside. No evidence is the same as an empty list of it."""
     evidence = metadata.get('evidence') if isinstance(metadata, dict) else None
     if not isinstance(evidence, list):
         return metadata
     rest = [one for one in evidence if not (isinstance(one, str) and MARK.fullmatch(one))]
-    if len(rest) == len(evidence):
-        return metadata
     return {key: value for key, value in dict(metadata, evidence=rest).items() if key != 'evidence' or rest}
 
 

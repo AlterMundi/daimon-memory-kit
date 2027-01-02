@@ -137,15 +137,15 @@ def searches(mc, query='ferry'):
                 reader=[one['title'] for one in asked['items']], before=[(one['title'], one['revision']) for one in asked['historical_matches']])
 
 
-@pytest.mark.parametrize('revised', (0, 7, 8))
-def test_a_mark_changes_nothing_of_a_search(mc, near, monkeypatch, revised):
+@pytest.mark.parametrize('revised,metadata', ((0, None), (7, None), (8, None), (0, dict(evidence=[])), (8, dict(evidence=['a letter']))))
+def test_a_mark_changes_nothing_of_a_search(mc, near, monkeypatch, revised, metadata):
     """Old and new ones, some found by words and some by meaning, and a revision whose number gets longer."""
     clock = [1_800_000_000]
     monkeypatch.setattr(mc, 'now_ts', lambda: clock[0])
     kept = []
     for n in range(9):
         clock[0] = 1_800_000_000 - 90 * 86400 * (n in (3, 7))
-        kept.append(uid(mc, mc.add_text('episodes', f'Title {n}', f'ferry with Mara {n}', importance=.7)))
+        kept.append(uid(mc, mc.add_text('episodes', f'Title {n}', f'ferry with Mara {n}', importance=.7, metadata=metadata)))
         near(kept[-1], 1.0, n / 10)
     for n in range(revised):
         mc.update_chapter(None, record_uid=kept[7], importance=.6 if n % 2 == revised % 2 else .7)
@@ -170,6 +170,32 @@ def test_the_only_one_that_fits_still_does(mc, near, pack):
     room = next(room for room in range(60, 200) if given(room))
     decide(mc, short, long, '🛶' * 300)
     assert (revision(mc, short), given(room), given(room - 1)) == (10, ['Short'], [])
+
+
+def test_a_mark_is_not_in_the_searches_of_history_and_what_is_changed_later_is(mc):
+    words = [('ferry', 3), ('island', 3), ('gates', 4)]
+    for n, word in enumerate(word for word, times in words for _ in range(times)):
+        record = uid(mc, mc.add_text('episodes', ('A' if n < 3 else 'B' * 80) + str(n), f'we saw the {word}'))
+        mc.update_chapter(None, record_uid=record, content='today was different')
+    short = uid(mc, mc.add_text('episodes', 'Short', 'we took the ferry'))
+    long = uid(mc, mc.add_text('episodes', 'Long', 'we took the ferry with Mara'))
+
+    def given():
+        asked = reader(mc, max_bytes=2300)('search', query='ferry island')
+        return asked['status'], titles(asked['items']), [one['record_uid'] for one in mc.history_search('ferry island', limit=4)]
+    before = given()
+    assert before[:2] == ('ok', ['Long', 'Short'])
+    decide(mc, short, long)
+    assert given() == before
+    undo(mc, short)
+    assert given() == before and len(mc.history(cid(mc, short))) == 2
+    mc.update_chapter(None, record_uid=short, content='we stayed')
+    assert [one['revision'] for one in mc.history_search('took')] == [3]
+    mc.delete_chapter(cid(mc, short))  # its history leaves the index as it came into it
+    assert mc.history_search('took') == []
+    con = mc.connect()
+    con.execute("INSERT INTO chapter_revisions_fts(chapter_revisions_fts) VALUES('integrity-check')")
+    con.close()
 
 
 def test_a_mark_makes_nothing_more_recent_and_what_says_more_does(mc, three, monkeypatch):

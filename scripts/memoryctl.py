@@ -2604,7 +2604,7 @@ def update_chapter(chapter_id, content=None, title=None, tags=None, importance=N
 
         # Archive before changing the book container, so source/title history stays
         # attached to the prior revision. Access statistics do not create revisions.
-        native_records.archive(con, old, 'update')
+        native_records.archive(con, old, native_records.MARK if only_mark else 'update')
         if source_path is not _UNSET or source_kind is not None:
             book = con.execute('SELECT source_path,source_kind FROM books WHERE id=?', (old['book_id'],)).fetchone()
             con.execute('UPDATE books SET source_path=?,source_kind=? WHERE id=?',
@@ -2704,23 +2704,12 @@ def history_search(query, limit=12, record_uids=None):
         if clauses:
             scope += ' AND ' + ' AND '.join(clauses)
         params = [fts_query_string(query), *scope_params]
-        rows = con.execute('SELECT r.snapshot_json,r.reason,r.archived_at,c.id AS chapter_id FROM chapter_revisions_fts f '
+        rows = con.execute('SELECT r.snapshot_json,r.reason,r.archived_at FROM chapter_revisions_fts f '
                            'JOIN chapter_revisions r ON r.id=f.rowid JOIN chapters c ON c.id=r.chapter_id '
                            'LEFT JOIN daimon_projections p ON p.chapter_id=c.id WHERE chapter_revisions_fts MATCH ? '+scope+
-                           ' ORDER BY bm25(chapter_revisions_fts)', params)
-        # A version that was replaced only to put or to take a mark tells what the next one does: it is not another account.
-        found = []
-        for r in rows:
-            old, cid = json.loads(r['snapshot_json']), r['chapter_id']
-            after = con.execute('SELECT snapshot_json FROM chapter_revisions WHERE chapter_id=? AND revision=?',
-                                (cid, old['revision'] + 1)).fetchone()
-            after = json.loads(after[0]) if after else dict(con.execute('SELECT * FROM chapters WHERE id=?', (cid,)).fetchone())
-            if (set_aside.written(old.get('source_metadata_json')) == set_aside.written(after.get('source_metadata_json'))
-                    or set_aside.told(old) != set_aside.told(after)):
-                found.append({**old, 'revision_reason': r['reason'], 'archived_at': r['archived_at'], 'historical': True})
-            if len(found) >= limit:
-                break
-        return found
+                           ' ORDER BY bm25(chapter_revisions_fts) LIMIT ?', (*params, limit)).fetchall()
+        return [{**json.loads(r['snapshot_json']), 'revision_reason': r['reason'], 'archived_at': r['archived_at'],
+                 'historical': True} for r in rows]
     finally:
         con.close()
 
