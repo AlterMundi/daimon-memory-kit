@@ -134,6 +134,10 @@ with its `record_uid` and no words lists them, and its `next_offset` goes on
 with the list. The mark is one line in the record's `evidence`, so the other
 bodies receive it with the record.
 
+Going back to a version before 3.38.0: with it, do not delete a record that was
+ever marked, also if the mark was undone. That version would take out of the
+index of history what was never in it.
+
 Applicability is unknown unless retained in source metadata. Existing active
 Matrix-origin rows remain retrieval projections, with their source metadata and
 an explicit warning that this reader does not verify ledger freshness. Their
