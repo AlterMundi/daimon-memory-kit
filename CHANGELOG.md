@@ -2,6 +2,8 @@
 
 - The harvest takes a labels registry with `display_names`, the name that a being chose, and signs with its label as before. An
   earlier version refuses the whole registry and holds what it harvested: install this one before that name is written.
+- A date or a place that is added to a record no longer makes the accounts that cite it out of date: they were sent to a model to be
+  written again, and if that was refused the worker stayed stopped. Another text, teller or date still does.
 
 ## [3.36.1] — 2027-01-02
 

@@ -14,11 +14,40 @@ def references(metadata, source_kind=None):
     return list(dict.fromkeys(refs))
 
 
+# Notes that a record keeps of how its date or its place is known, or of which record a search gives in its place.
+NOTES = ('event-time:', 'event-date:', 'event-place:', 'same-as:')
+TIME = ('event_ts', 'event_end_ts', 'date_precision')
+
+
+def _said(row):
+    """What a version says, apart from its time and its place, and those two: who told it and what it rests on are in it."""
+    metadata = json.loads(row.get('source_metadata_json') or '{}')
+    time = {'event_ts': row.get('event_ts'), **{key: metadata.pop(key, None) for key in TIME[1:]}}
+    metadata.pop('source_uri', None)  # how its source is named
+    notes = metadata.pop('evidence', [])
+    rest = sorted({one for one in notes if not one.startswith(NOTES)})
+    place = json.loads(row.get('location_json') or 'null')
+    return [metadata, rest, *(row.get(key) for key in ('title', 'raw', 'spr', 'engram_type', 'actor', 'source_kind'))], time, place
+
+
+def tells_the_same(con, uid, revision):
+    """Whether a record still says all that this revision of it said. A date or a place that was not known and was added since
+    takes nothing from who cited it; anything else that is different does, and so does a known date that says another thing."""
+    saved = con.execute('SELECT snapshot_json FROM chapter_revisions WHERE record_uid=? AND revision=?', (uid, revision)).fetchone()
+    if saved is None:
+        return False
+    row = con.execute('SELECT c.*,b.source_kind FROM chapters c JOIN books b ON b.id=c.book_id WHERE c.record_uid=?', (uid,)).fetchone()
+    (said, time, place), (says, times, placed) = _said(json.loads(saved['snapshot_json'])), _said(dict(row))
+    unknown = time['event_ts'] is None and time['event_end_ts'] is None  # a precision alone is of no date
+    return said == says and (unknown or time == times) and place in (None, placed)
+
+
 def check(con, refs):
     """Evaluate the reachable revision graph once, without recursive depth limits.
 
-    An unchanged account can still depend on a changed original. Cycles are
-    unresolved, never corroboration. The caller owns the read/write transaction.
+    An unchanged account can still depend on a changed original. A later revision
+    that says all that the cited one did is not a change. Cycles are unresolved,
+    never corroboration. The caller owns the read/write transaction.
     """
     nodes, states = {}, {}
     for root in dict.fromkeys(refs):
@@ -40,7 +69,7 @@ def check(con, refs):
             row = con.execute('SELECT c.revision,c.source_metadata_json,b.source_kind '
                               'FROM chapters c JOIN books b ON b.id=c.book_id '
                               'WHERE c.record_uid=?', (uid,)).fetchone()
-            if not row or row['revision'] != revision:
+            if not row or (row['revision'] != revision and not (row['revision'] > revision and tells_the_same(con, uid, revision))):
                 states[key] = 'missing' if not row else 'changed'
                 continue
             children = references(json.loads(row['source_metadata_json'] or '{}'), row['source_kind'])
