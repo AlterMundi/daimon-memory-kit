@@ -20,6 +20,7 @@ import memory_navigation
 TOOL = "hmk_recall"
 ROUTE = "hmk.deep-recall.route/v1"
 RESULT = "hmk.deep-recall.result/v1"
+SET_ASIDE = "set_aside_for_it"  # the query of a read that asks for that list and not for the text
 
 
 def tool_spec():
@@ -257,7 +258,14 @@ class Reader:
                             "unavailable",
                             detail="Requires the verified owning Matrix adapter.",
                         )
-                    if action == "history":
+                    if action == "read" and arguments["query"] == SET_ASIDE:
+                        # The reverse navigation has its own pages, so that it never takes the room of the original.
+                        page = memory.set_aside_for(ids[uid], None if live else set(ids), arguments["offset"], 8)
+                        result = self._result("ok", current_reference=self._navigation(current), navigation_only=True, set_aside_for_it=page)
+                        while len(json.dumps(result, ensure_ascii=False).encode()) > self.max_bytes - 200 and len(page["records"]) > 1:
+                            page["records"].pop()
+                            page["next_offset"] = arguments["offset"] + len(page["records"])
+                    elif action == "history":
                         if projected:
                             return self._result(
                                 "external_history",
@@ -305,9 +313,12 @@ class Reader:
                             next_offset=None,
                             complete=offset == 0,
                         )
-                        kept_for = memory.set_aside_for(uid, None if live else set(ids))
-                        if kept_for:
-                            result['set_aside_for_it'] = kept_for
+                        kept_for = memory.set_aside_for(ids[uid], None if live else set(ids))
+                        if kept_for['count']:
+                            after = kept_for.pop('next_offset')
+                            result['set_aside_for_it'] = dict(
+                                kept_for, records=[{k: v for k, v in one.items() if k != 'why'} for one in kept_for['records']],
+                                **(dict(next=dict(action='read', query=SET_ASIDE, record_uid=uid, offset=after)) if after else {}))
                         if projected:
                             result["authority_note"] = (
                                 "Existing Matrix retrieval projection; origin retained, no ledger freshness verification or new admission."

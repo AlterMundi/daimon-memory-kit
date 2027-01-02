@@ -171,21 +171,64 @@ def test_a_body_that_nobody_writes_to_has_what_its_sibling_learned_yesterday(two
     assert 'OnCalendar=*-*-* ' in timer and 'Persistent=true' in timer
 
 
+DECIDE = '__import__("set_aside").decide(m, *a)'
+
+
+def ferries(two, **texts):
+    """The same records in both bodies, and of each body: how to decide, and what a search gives, by title."""
+    for title, text in texts.items():
+        two.cata.add(title, text)
+    two.here.exchange()
+
+    def act(body, title, other=None):
+        kept = {name.split()[-1]: (uid, number) for name, uid, number in body.run(
+            '[list(r) for r in m.connect().execute("SELECT title,record_uid,revision FROM chapters")]')}
+        return body.run(DECIDE, *kept[title], *(kept[other] if other else (None, None)), 'the same trip')
+
+    def given(body):
+        return sorted(title.split()[-1] for title in body.run('[r["title"] for r in m.search("ferry")]'))
+
+    def meet():
+        two.at(dt.datetime.fromisoformat(os.environ['SUENO_NOW']) + DAY)
+        for body in (two.here, two.cata, two.here, two.cata):
+            body.exchange()
+    return act, given, meet
+
+
 def test_one_set_aside_is_so_in_every_body_and_gives_again_when_it_is_undone(two):
-    for text in ('We sailed on the ferry.', 'The ferry took us to the island.'):
-        two.cata.add(text[:9], text)
-    two.here.exchange()
-    short, long = two.here.rows('SELECT record_uid FROM chapters ORDER BY id')
-    decide = '__import__("set_aside").decide(m, *a)'
-    shown = '[r["raw"] for r in m.search("ferry")]'
-    two.here.run(decide, short, two.here.rows('SELECT revision FROM chapters ORDER BY id')[0], long, 'the same trip')
-    two.cata.exchange()
-    assert two.here.run(shown) == two.cata.run(shown) == ['The ferry took us to the island.']
-    short, revision = two.cata.rows('SELECT record_uid FROM chapters ORDER BY id')[0], two.cata.rows('SELECT revision FROM chapters ORDER BY id')[0]
-    two.cata.run(decide, short, revision)
-    two.at(NOW + DAY)
-    two.here.exchange()
-    assert len(two.here.run(shown)) == len(two.cata.run(shown)) == 2
+    act, given, meet = ferries(two, Short='We sailed on the ferry.', Long='The ferry took us to the island.')
+    act(two.here, 'Short', 'Long')
+    meet()
+    assert given(two.here) == given(two.cata) == ['Long']
+    act(two.cata, 'Short')
+    meet()
+    assert given(two.here) == given(two.cata) == ['Long', 'Short']
+
+
+def test_two_decisions_that_meet_hide_none_of_the_three(two):
+    act, given, meet = ferries(two, A='ferry one', B='ferry two', C='ferry three')
+    act(two.here, 'A', 'B')
+    act(two.cata, 'B', 'C')
+    meet()
+    assert given(two.here) == given(two.cata) == ['A', 'B', 'C']
+    act(two.cata, 'B')
+    meet()
+    assert given(two.here) == given(two.cata) == ['B', 'C']
+
+
+def test_one_that_each_body_changed_is_not_taken_for_the_one_that_was_read(two):
+    act, given, meet = ferries(two, Short='ferry short', Long='ferry long')
+    change = 'm.update_chapter(m.connect().execute("SELECT id FROM chapters WHERE title LIKE \'%Long\'").fetchone()[0], content=a[0])'
+    two.here.run(change, 'ferry local')
+    two.cata.run(change, 'ferry distant')
+    act(two.here, 'Short', 'Long')
+    assert given(two.here) == ['Long']
+    meet()
+    assert given(two.here) == given(two.cata)
+    for body in (two.here, two.cata):
+        body.run('m.delete_chapter(m.connect().execute("SELECT id FROM chapters WHERE raw=?", (a[0],)).fetchone()[0])', 'ferry local')
+    shown = [body.run('[[r["raw"], r.get("set_aside", {}).get("stays")] for r in m.search("ferry")]') for body in (two.here, two.cata)]
+    assert [sorted(one) for one in shown] == [[['ferry distant', None], ['ferry short', None]]] * 2
 
 
 def test_one_that_both_changed_keeps_its_two_versions_and_holds_nothing_else(two):

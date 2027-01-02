@@ -2,7 +2,9 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
+import ctypes
 import fcntl
+import gc
 import hashlib
 import importlib.util
 import json
@@ -275,12 +277,6 @@ class _ReadConnection:
 
     def close(self):
         pass
-
-
-def _one_moment(con):
-    """What the next reads say is of one moment, also outside a read scope."""
-    if not con.in_transaction:
-        con.execute('BEGIN')
 
 
 @contextmanager
@@ -1206,9 +1202,9 @@ def embed_texts_local(texts, input_type="passage", model=None):
         ) from exc
 
     cache_key = (model, device)
-    if cache_key not in LOCAL_MODEL_CACHE:
-        LOCAL_MODEL_CACHE[cache_key] = SentenceTransformer(model, device=device)
-    encoder = LOCAL_MODEL_CACHE[cache_key]
+    encoder = LOCAL_MODEL_CACHE.get(cache_key)
+    if encoder is None:
+        encoder = LOCAL_MODEL_CACHE[cache_key] = SentenceTransformer(model, device=device)
 
     prepared = texts
     model_lower = model.lower()
@@ -1232,11 +1228,26 @@ def embed_texts_model2vec(texts, input_type="passage", model=None):
             "model2vec backend unavailable: pip install model2vec (CPU-only static embeddings)"
         ) from exc
     cache_key = (model,)
-    if cache_key not in MODEL2VEC_CACHE:
-        MODEL2VEC_CACHE[cache_key] = StaticModel.from_pretrained(model)
-    encoder = MODEL2VEC_CACHE[cache_key]
+    encoder = MODEL2VEC_CACHE.get(cache_key)
+    if encoder is None:
+        encoder = MODEL2VEC_CACHE[cache_key] = StaticModel.from_pretrained(model)
     vectors = encoder.encode(texts, show_progress_bar=False)
     return [list(map(float, row.tolist())) for row in vectors]
+
+
+def release_models():
+    """Give back the memory of the embedding models that this process loaded.
+
+    The next search loads its model again. For a process that outlives its searches:
+    potion-multilingual-128M holds 1.2 GB for as long as it is kept.
+    """
+    LOCAL_MODEL_CACHE.clear()
+    MODEL2VEC_CACHE.clear()
+    gc.collect()
+    # glibc keeps what was freed unless it is asked to give it back.
+    trim = getattr(ctypes.CDLL(None), 'malloc_trim', None) if sys.platform == 'linux' else None
+    if trim is not None:
+        trim(0)
 
 
 def embed_texts(provider, texts, input_type="passage", model=None, output_dimensionality=None):
@@ -1507,8 +1518,22 @@ def overlap_ratio(a, b):
     return len(ta & tb) / max(1, len(ta | tb))
 
 
+def _labelled(rows):
+    con = connect()
+    try:
+        return set_aside.label(con, rows)
+    finally:
+        con.close()
+
+
+def given(rows, limit):
+    """What a search gives of its rows, in order: without the one set aside where the other one is given too."""
+    return set_aside.choose(rows, _labelled(rows), limit)[0]
+
+
 def search(query, limit=12, shelves=None, exclude_shelves=None,
-           tags=None, exclude_tags=None, engram_types=None, record_uids=None):
+           tags=None, exclude_tags=None, engram_types=None, record_uids=None, _every=False):
+    """`_every` is for who ranks the rows again: it gives also the ones set aside, and that one leaves them out at its end."""
     if not tokenize_query(query) or limit <= 0:
         return []
     init_db()
@@ -1520,16 +1545,6 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         engram_types=engram_types, record_uids=record_uids,
     )
     extra_sql = (" AND " + " AND ".join(extra_clauses)) if extra_clauses else ""
-    _one_moment(con)
-    aside = set_aside.marks(con)
-    stays = [one['stays_id'] for one in aside.values() if 'stays' in one]
-    if stays:  # before the cut: one that is given for another takes one place
-        found = {row[0] for row in con.execute(
-            'SELECT c.id FROM chapters_fts JOIN chapters c ON c.id=chapters_fts.rowid JOIN books b ON b.id=c.book_id '
-            'JOIN shelves s ON s.id=b.shelf_id WHERE chapters_fts MATCH ? '
-            f'AND c.id IN (SELECT value FROM json_each(?)){extra_sql}', (q, json.dumps(stays), *extra_params))}
-        extra_sql += ' AND c.id NOT IN (SELECT value FROM json_each(?))'
-        extra_params.append(json.dumps([cid for cid, one in aside.items() if one.get('stays_id') in found]))
     rows = con.execute(
         f"""
         SELECT
@@ -1591,8 +1606,7 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
-    set_aside.label(out, aside)
-    return out[:limit]
+    return out[:limit] if _every else given(out, limit)
 
 
 def linked_neighbors(chapter_id):
@@ -1667,7 +1681,7 @@ def capture_neighbors(chapter_id):
     return result
 
 
-def recall_neighbors(chapter_id, record_uids=None):
+def recall_neighbors(chapter_id, record_uids=None, limit=math.inf):
     linked = linked_neighbors(chapter_id)
     ids = {row['id'] for row in linked}
     candidates = linked + [row for row in capture_neighbors(chapter_id) if row['id'] not in ids]
@@ -1679,8 +1693,8 @@ def recall_neighbors(chapter_id, record_uids=None):
             'SELECT c.id FROM chapters c LEFT JOIN daimon_projections p ON p.chapter_id=c.id '
             'WHERE c.id IN (SELECT value FROM json_each(?)) AND (p.active IS NULL OR p.active=1)' + extra,
             (json.dumps([r['id'] for r in candidates]), *params))}
-        own = con.execute('SELECT record_uid FROM chapters WHERE id=?', (chapter_id,)).fetchone()
-        return set_aside.given([r for r in candidates if r['id'] in eligible], [own[0]] if own else [])
+        candidates = [r for r in candidates if r['id'] in eligible]
+        return set_aside.choose(candidates, set_aside.label(con, candidates), limit, there=(chapter_id,))[0]
     finally:
         con.close()
 
@@ -1820,7 +1834,7 @@ def backfill_embeddings(provider=None, model=None, batch_size=8, limit=0, only_m
 
 def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
                     shelves=None, exclude_shelves=None, tags=None, exclude_tags=None, engram_types=None,
-                    _query_cache=None, record_uids=None):
+                    _query_cache=None, record_uids=None, _every=False):
     """Semantic search via embeddings.
 
     If use_binary is True (default when binary embeddings exist), does a two-pass:
@@ -1857,8 +1871,6 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
     )
     _sem_extra_sql = (" AND " + " AND ".join(_sem_extra_clauses)) if _sem_extra_clauses else ""
     con = connect()
-    _one_moment(con)
-    aside = set_aside.marks(con)
     rows = con.execute(
         f"""
         SELECT
@@ -1918,8 +1930,6 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
 
     # Older writers may have left stale vectors after a concurrent update.
     rows = [r for r in rows if r["input_text_hash"] == text_hash(embed_input_text(dict(r)))]
-    there = {r['id'] for r in rows}
-    rows = [r for r in rows if aside.get(r['id'], {}).get('stays_id') not in there]
     have_binary = all(r["embedding_bin"] is not None for r in rows)
     use_binary = have_binary if use_binary is None else (use_binary and have_binary)
 
@@ -1945,9 +1955,8 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
         _attach_daimon_origin(data)
         _qualify_support(data)
         scored.append(data)
-    set_aside.label(scored, aside)
     scored.sort(key=lambda r: r["semantic_score"], reverse=True)
-    return scored[:limit]
+    return scored[:limit] if _every else given(scored, limit)
 
 
 def _compact_record(row):
@@ -1970,11 +1979,7 @@ def _select_pack(query, candidates, budget_tokens, limit, threshold, *, record_a
     if limit <= 0 or budget_tokens < 0:
         raise ValueError('limit must be positive and budget nonnegative')
     eligible = [row for row in candidates if row['score'] >= threshold]
-    items, used, seen = [], 0, set()
-    for row in eligible:
-        # Similar openings do not prove that two encounters are the same event.
-        if row['id'] in seen:
-            continue
+    def fit(row, room):
         item = _compact_record(row)
         for field in ('score', 'lexical_score', 'lexical_relevance', 'semantic_score', 'rerank_score'):
             if field in row:
@@ -1982,20 +1987,17 @@ def _select_pack(query, candidates, budget_tokens, limit, threshold, *, record_a
         # Compact hints keep the primary relation; full expand retains every relation.
         # Repeating a target cannot consume another navigation slot.
         item['neighbors'] = [{key: value for key, value in neighbor.items() if key != 'relations'}
-                             for neighbor in recall_neighbors(row['id'], record_uids=record_uids)[:3]]
+                             for neighbor in recall_neighbors(row['id'], record_uids=record_uids, limit=3)]
         cost = _item_cost(item)
-        if used + cost > budget_tokens:
+        if cost > room:
             # Neighbors are navigation hints; preserve the source-qualified
             # primary account if it fits without those optional hints.
             item['neighbors'] = []
             cost = _item_cost(item)
-        if used + cost > budget_tokens:
-            continue
-        items.append(item)
-        seen.add(row['id'])
-        used += cost
-        if len(items) >= limit:
-            break
+        return None if cost > room else (item, cost)
+    # Similar openings do not prove that two encounters are the same event. A partial pack (without `record_access`)
+    # is ranked again by who asks, so the ones set aside are still in it.
+    items, used = set_aside.choose(eligible, _labelled(eligible) if record_access else {}, limit, budget_tokens, fit)
     reason = ('ok' if items else 'budget_exhausted' if eligible else
               'below_threshold' if candidates else 'no_candidates')
     if not candidates and details.get('retrieval_status') == 'unavailable':
@@ -2014,7 +2016,7 @@ def pack(query, budget_tokens=4000, limit=8, threshold=0.60,
          shelves=None, exclude_shelves=None, tags=None, exclude_tags=None):
     candidates = search(query, limit=limit * 2,
                         shelves=shelves, exclude_shelves=exclude_shelves,
-                        tags=tags, exclude_tags=exclude_tags)
+                        tags=tags, exclude_tags=exclude_tags, _every=True)
     return _select_pack(query, candidates, budget_tokens, limit, threshold,
                         retrieval_status='ok', score_space='lexical')
 
@@ -2026,6 +2028,7 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
 
     A rank or cosine is not a relevance verdict. Navigating clients must read
     original evidence and assess relevance before answering or selecting memory.
+    It has also the ones set aside: who cuts it leaves them out (`given`).
     """
     cfg = embeddings_runtime_config(provider=provider, model=model)
     provider = cfg["provider"]
@@ -2033,13 +2036,13 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
     lexical = search(query, limit=limit * 2,
                      shelves=shelves, exclude_shelves=exclude_shelves,
                      tags=tags, exclude_tags=exclude_tags,
-                     engram_types=engram_types, record_uids=record_uids)
+                     engram_types=engram_types, record_uids=record_uids, _every=True)
     backend_errors = []
     try:
         semantic = semantic_search(query, limit=limit * 2, provider=provider, model=model,
                                    shelves=shelves, exclude_shelves=exclude_shelves,
                                    tags=tags, exclude_tags=exclude_tags, engram_types=engram_types,
-                                   _query_cache=_query_cache, record_uids=record_uids)
+                                   _query_cache=_query_cache, record_uids=record_uids, _every=True)
     except EmbeddingBackendError:
         semantic = []
         backend_errors.append('embedding_backend_unavailable')
@@ -2073,13 +2076,6 @@ def hybrid_candidates(query, limit=8, provider=None, model=None,
             score = max(score, row['lexical_relevance'] + domain_prior)
         row["score"] = round(score, 4)
         ranked.append(row)
-    # Words may find the one set aside, and meaning the one that stays: that one is given, as well placed as either.
-    by_uid = {row['record_uid']: row for row in ranked}
-    for row in ranked:
-        stays = by_uid.get((row.get('set_aside') or {}).get('stays'))
-        if stays:
-            stays['score'] = max(stays['score'], row['score'])
-    ranked = set_aside.given(ranked)
     ranked.sort(key=lambda r: r["score"], reverse=True)
 
     # Cross-encoder rerank stage (Fase 1 v3.4): if FlashRank is available and
@@ -2157,19 +2153,15 @@ def engram_pack(query, budget_tokens=4000, limit=8, threshold=0.30,
         preferred.extend(item['id'] for item in sorted(items, key=lambda item: item['score'], reverse=True)[:quotas.get(et, 0)])
     ranking = sorted(scores, key=lambda iid: scores[iid], reverse=True)
     order = sorted(set(preferred), key=lambda iid: scores[iid], reverse=True) + [iid for iid in ranking if iid not in preferred]
-    chosen, used = [], 0
-    for iid in order:
-        item = dict(lookup[iid], rrf_score=round(scores[iid], 6))
+    def fit(row, room):
+        item = dict(row, rrf_score=round(scores[row['id']], 6))
         cost = _item_cost(item)
-        if used + cost > budget_tokens:
+        if cost > room:
             item['neighbors'] = []
             cost = _item_cost(item)
-        if used + cost > budget_tokens:
-            continue
-        chosen.append(item)
-        used += cost
-        if len(chosen) >= limit:
-            break
+        return None if cost > room else (item, cost)
+    ordered = [lookup[iid] for iid in order]
+    chosen, used = set_aside.choose(ordered, _labelled(ordered), limit, budget_tokens, fit)
     status = 'ok' if all(s == 'ok' for s in statuses.values()) else ('degraded' if chosen or any(s != 'unavailable' for s in statuses.values()) else 'unavailable')
     reason = 'ok' if chosen else ('backend_unavailable' if status == 'unavailable' else 'budget_exhausted' if lookup else 'below_threshold')
     result = {'query': query, 'engram_pack': True, 'rrf_k': k, 'quotas': quotas,
@@ -2245,22 +2237,22 @@ def _read_chapter(chapter_id):
         """,
         (chapter_id,),
     ).fetchone()
-    aside = set_aside.marks(con, [chapter_id])
+    data = dict(row) if row else None
+    if data and set_aside.written(data['source_metadata_json']):
+        set_aside.label(con, [data])
     con.close()
     if not row:
         raise SystemExit(f"chapter not found: {chapter_id}")
-    data = dict(row)
-    set_aside.label([data], aside)
     data["tags"] = json.loads(data["tags_json"] or "[]")
     _attach_daimon_origin(data)
     _qualify_support(data)
     return data
 
 
-def set_aside_for(record_uid, record_uids=None):
+def set_aside_for(chapter_id, record_uids=None, offset=0, limit=set_aside.SHOWN):
     con = connect()
     try:
-        return set_aside.for_it(con, record_uid, record_uids)
+        return set_aside.for_it(con, chapter_id, record_uids, offset, limit)
     finally:
         con.close()
 
@@ -2270,8 +2262,8 @@ def expand(chapter_id):
     if out is None:
         raise SystemExit(f"chapter not found: {chapter_id}")
     out['neighbors'] = recall_neighbors(chapter_id)
-    kept_for = set_aside_for(out['record_uid'])
-    if kept_for:
+    kept_for = set_aside_for(chapter_id)
+    if kept_for['count']:
         out['set_aside_for_it'] = kept_for
     touch_access(chapter_id)
     return out
@@ -2707,26 +2699,23 @@ def history_search(query, limit=12, record_uids=None):
         scope = ' AND (p.active IS NULL OR p.active=1)'
         if clauses:
             scope += ' AND ' + ' AND '.join(clauses)
-        words = fts_query_string(query)
-        params = [words, *scope_params]
-        _one_moment(con)
-        aside = set_aside.marks(con)
-        stays = [one['stays_id'] for one in aside.values() if 'stays' in one]
-        if stays:
-            # Setting one aside keeps its version before, with the same text: a search must not bring the pair back with it.
-            there = ' AND c.id IN (SELECT value FROM json_each(?))' + scope
-            found = {row[0] for source, key in (('chapters_fts f', 'JOIN chapters c ON c.id=f.rowid'),
-                     ('chapter_revisions_fts f', 'JOIN chapter_revisions r ON r.id=f.rowid JOIN chapters c ON c.id=r.chapter_id'))
-                     for row in con.execute(f'SELECT c.id FROM {source} {key} LEFT JOIN daimon_projections p ON p.chapter_id=c.id '
-                                            f'WHERE {source.split()[0]} MATCH ?' + there, (words, json.dumps(stays), *scope_params))}
-            scope += ' AND c.id NOT IN (SELECT value FROM json_each(?))'
-            params.append(json.dumps([cid for cid, one in aside.items() if one.get('stays_id') in found]))
-        rows = con.execute('SELECT r.snapshot_json,r.reason,r.archived_at FROM chapter_revisions_fts f '
+        params = [fts_query_string(query), *scope_params]
+        rows = con.execute('SELECT r.snapshot_json,r.reason,r.archived_at,c.id AS chapter_id FROM chapter_revisions_fts f '
                            'JOIN chapter_revisions r ON r.id=f.rowid JOIN chapters c ON c.id=r.chapter_id '
                            'LEFT JOIN daimon_projections p ON p.chapter_id=c.id WHERE chapter_revisions_fts MATCH ? '+scope+
-                           ' ORDER BY bm25(chapter_revisions_fts) LIMIT ?', (*params, limit)).fetchall()
-        return [{**json.loads(r['snapshot_json']), 'revision_reason': r['reason'], 'archived_at': r['archived_at'],
-                 'historical': True} for r in rows]
+                           ' ORDER BY bm25(chapter_revisions_fts)', params)
+        # Setting one aside keeps its version before, which tells what the one of now does: it is not another account.
+        now, found = {}, []
+        for r in rows:
+            old, cid = json.loads(r['snapshot_json']), r['chapter_id']
+            if cid not in now:
+                current = con.execute('SELECT * FROM chapters WHERE id=?', (cid,)).fetchone()
+                now[cid] = set_aside.told(current) if set_aside.written(current['source_metadata_json']) else None
+            if now[cid] is None or set_aside.told(old) != now[cid]:
+                found.append({**old, 'revision_reason': r['reason'], 'archived_at': r['archived_at'], 'historical': True})
+            if len(found) >= limit:
+                break
+        return found
     finally:
         con.close()
 
@@ -3162,6 +3151,7 @@ def main():
     p_aside.add_argument('--if-revision', type=int, required=True, help='the revision that you read')
     chosen = p_aside.add_mutually_exclusive_group(required=True)
     chosen.add_argument('--same-as', help='the UID of the one that stays')
+    p_aside.add_argument('--same-as-revision', type=int, help='the revision of it that you read; needed with --same-as')
     chosen.add_argument('--undo', action='store_true', help='give it again')
     p_aside.add_argument('--why', help='why they are the same; needed with --same-as')
 
@@ -3310,10 +3300,10 @@ def main():
     elif args.command == 'history-search':
         print(json.dumps(history_search(args.query, args.limit), indent=2, ensure_ascii=False))
     elif args.command == 'set-aside':
-        if args.undo and args.why:
-            parser.error('--why goes with --same-as')
+        if args.undo == any(one is not None for one in (args.why, args.same_as_revision)) or args.same_as and args.same_as_revision is None:
+            parser.error('--same-as needs --same-as-revision and --why, and --undo takes neither')
         print(json.dumps({'ok': True, **set_aside.decide(sys.modules[__name__], args.record_uid, args.if_revision,
-                                                         args.same_as, args.why)}, indent=2, ensure_ascii=False))
+                                                         args.same_as, args.same_as_revision, args.why)}, indent=2, ensure_ascii=False))
     elif args.command == "update":
         if args.id is None and args.record_uid is None:
             parser.error("update needs --id or --record-uid")

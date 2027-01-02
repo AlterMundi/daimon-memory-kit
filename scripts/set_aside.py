@@ -1,119 +1,160 @@
 """One of two records that tell the same with other words, set aside by who read both.
 
 It is never worked out from the texts. The mark is one line in the evidence of the record that is set aside, so it has
-its author and its history, travels with the record to the other bodies, and is undone as it was written. Nothing is
-merged, and nothing is taken out of a reading by id or by history: only a search that finds both gives one.
-Both are given, and it is said, when the named record is not here, is set aside too, or cannot be told from another.
+its author and its history, travels with the record to the other bodies, and is undone as it was written. It names the
+record that stays as every body knows it, and says with a digest what each of the two told when they were read: if one
+tells another thing now, they wait to be judged again and both are given. Nothing is merged.
+
+`choose` is the one place that leaves one out, and only from what is given: where the other one is given too.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 
-MARK = re.compile(r'same-as:([^\s,:]+(?:,[^\s,:]+)*): (.+)', re.S)
-HAS_MARK = "c.source_metadata_json LIKE '%same-as:%'"
+from support_currency import said_by
+
+MARK = re.compile(r'same-as:([^\s,:]+(?:,[^\s,:]+)*):([0-9a-f]{32}):([0-9a-f]{32}): (.+)', re.S)
 WHY_LIMIT = 300
+SHOWN = 3  # of those set aside for one, how many its own reading names
+
+
+def told(row):
+    """What a record tells, in one digest that is the same in every body: also its date and its place, and who told it."""
+    from same_being_sync import RECEIVED
+    row = dict(row, source_kind=None, title=RECEIVED.sub('', row['title'] or ''))
+    return hashlib.sha256(json.dumps(said_by(row), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
 
 
 def written(metadata):
-    """The names and the reason that a record's own metadata gives, or None. Its names are all of one record, as each body
-    knows it."""
+    """(names, what the two told, why) of a record's own metadata, or None. The names are all of one record."""
     try:
         evidence = json.loads(metadata or '{}').get('evidence') or []
     except (AttributeError, ValueError):
         return None
     found = [MARK.fullmatch(one) for one in evidence if isinstance(one, str)] if isinstance(evidence, list) else []
     found = [one for one in found if one]
-    return (sorted({name for one in found for name in one[1].split(',')}), found[-1][2]) if found else None
+    return (frozenset(found[-1][1].split(',')), found[-1][2], found[-1][3], found[-1][4]) if found else None
 
 
-def _known(con, names):
-    """{name: the native records here that it names}: by their own UID, or by the one they had where they come from."""
-    names, known = json.dumps(sorted(names)), {}
-    asked = ['SELECT record_uid AS name,record_uid FROM chapters WHERE record_uid IN (SELECT value FROM json_each(?))']
-    if con.execute("SELECT 1 FROM sqlite_master WHERE name='dmk_sync_bindings'").fetchone():
-        asked.append("SELECT json_extract(o.document,'$.record.record_uid') AS name,b.target_uid FROM dmk_sync_bindings b "
-                     'JOIN dmk_sync_origins o ON o.origin_hash=b.origin_hash WHERE name IN (SELECT value FROM json_each(?))')
-    for query in asked:
-        for name, uid in con.execute(query, (names,)):
-            known.setdefault(name, set()).add(uid)
-    native = {row['record_uid']: row for row in con.execute(
-        'SELECT c.id,c.record_uid,c.title,c.source_metadata_json FROM chapters c WHERE c.record_uid IN '
-        '(SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM daimon_projections p WHERE p.chapter_id=c.id)',
-        (json.dumps(sorted(set().union(*known.values()))) if known else '[]',))}
-    return {name: {uid: native[uid] for uid in uids if uid in native} for name, uids in known.items()}
+def _names(con, where, params):
+    """(the UID that a record had where it comes from, the one it has here)"""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='dmk_sync_bindings'").fetchone():
+        return []
+    return [tuple(row) for row in con.execute(
+        "SELECT json_extract(o.document,'$.record.record_uid') AS name,b.target_uid FROM dmk_sync_bindings b "
+        f'JOIN dmk_sync_origins o ON o.origin_hash=b.origin_hash WHERE name IS NOT NULL AND {where}', params)]
 
 
-def marks(con, ids=None):
-    """{id of each record set aside: what is said of it}, of these or of all. `stays` is there only when one can be given
-    for the other."""
-    scope, params = ('', ()) if ids is None else (' AND c.id IN (SELECT value FROM json_each(?))', (json.dumps(list(ids)),))
-    asked = {}
-    for row in con.execute(f'SELECT c.id,c.record_uid,c.source_metadata_json FROM chapters c WHERE {HAS_MARK}{scope}', params):
-        mark = written(row['source_metadata_json'])
-        if mark:
-            asked[row['id']] = (row['record_uid'], *mark)
-    if not asked:
+def _all(con):
+    """{id of each record with a mark: its row, its mark, and the ids here that its mark names and that tell what was read}"""
+    marked = {row['id']: (row, mark) for row in con.execute(
+        "SELECT c.* FROM chapters c WHERE c.source_metadata_json LIKE '%same-as:%'") if (mark := written(row['source_metadata_json']))}
+    if not marked:
         return {}
-    known, result = _known(con, {name for _, names, _ in asked.values() for name in names}), {}
-    for cid, (uid, names, why) in asked.items():
-        here = {}
-        for name in names:
-            here.update(known.get(name, {}))
-        said = dict(same_as=names, why=why)
-        if not here:
-            said['state'] = 'the named one is not here: both are given'
-        elif len(here) > 1 or uid in here:
-            said['state'] = 'the name fits more than one here: all are given'
-        else:
-            (stays, row), = here.items()
-            if written(row['source_metadata_json']):
-                said['state'] = 'the named one is set aside too: both are given'
-            else:
-                said.update(state='set aside', stays=stays, stays_id=row['id'])
-        result[cid] = said
+    names = json.dumps(sorted(set().union(*(mark[0] for _, mark in marked.values()))))
+    known = {}
+    for name, uid in [*((row[0], row[0]) for row in con.execute(
+            'SELECT record_uid FROM chapters WHERE record_uid IN (SELECT value FROM json_each(?))', (names,))),
+            *_names(con, 'name IN (SELECT value FROM json_each(?))', (names,))]:
+        known.setdefault(name, set()).add(uid)
+    native = {row['record_uid']: (row, told(row)) for row in con.execute(
+        'SELECT c.* FROM chapters c WHERE c.record_uid IN (SELECT value FROM json_each(?)) '
+        'AND NOT EXISTS (SELECT 1 FROM daimon_projections p WHERE p.chapter_id=c.id)',
+        (json.dumps(sorted(set().union(*known.values()))) if known else '[]',))}
+    result = {}
+    for cid, (row, mark) in marked.items():
+        here = {uid: native[uid] for name in mark[0] for uid in known.get(name, ()) if uid in native}
+        result[cid] = (row, mark, bool(here), {one['id']: uid for uid, (one, tells) in here.items() if tells == mark[2]})
     return result
 
 
-def label(rows, said):
-    """Put on each row what is said of it."""
+def marks(con):
+    """{id of each record set aside: what is said of it}. `stays_id` is there only when the other one can be given for it."""
+    marked, result = _all(con), {}
+    named = {cid for *_, fits in marked.values() for cid in fits}
+    for cid, (row, (names, own, _, why), here, fits) in marked.items():
+        said = dict(why=why)
+        if told(row) != own or here and not fits:
+            said['state'] = 'one of the two tells another thing now: both are given until somebody reads them again'
+        elif not here:
+            said['state'] = 'the other one is not here: this one is given'
+        elif len(fits) > 1 or cid in fits:
+            said['state'] = 'more than one here is the other one: all are given'
+        elif cid in named or set(fits) & marked.keys():
+            said['state'] = 'one of them is set aside for a third: all are given'
+        else:
+            (stays_id, stays), = fits.items()
+            said.update(state='set aside: where the other one is given too, this one is not', stays=stays, stays_id=stays_id)
+        result[cid] = dict(said, same_as=sorted(names))
+    return result
+
+
+def label(con, rows):
+    """Put on each row what is said of it, and give {id: the id of the one that stays}."""
+    said = marks(con)
     for row in rows:
+        row.pop('set_aside', None)
         if row['id'] in said:
             row['set_aside'] = {key: value for key, value in said[row['id']].items() if key != 'stays_id'}
+    return {cid: one['stays_id'] for cid, one in said.items() if 'stays_id' in one}
 
 
-def given(rows, also=()):
-    """Without the ones whose other one is there too, in these rows or in `also` (UIDs). Rows that carry their label."""
-    there = {row['record_uid'] for row in rows} | set(also)
-    return [row for row in rows if (row.get('set_aside') or {}).get('stays') not in there]
+def choose(rows, stays, limit=math.inf, room=math.inf, fit=lambda row, room: (row, 0), there=()):
+    """What is given of these rows, which come in order, and what it costs: no more than `limit`, nor than `room`. `fit` says
+    how a row goes in the room that is left and what it costs, or None.
+
+    One set aside keeps its place until the other one has its own. So what was found is never lost for one that was found
+    worse, or that did not fit: at least one of the two is given.
+    """
+    chosen = {}
+    for row in rows:
+        if len(chosen) >= limit:
+            break
+        cid = row['id']
+        if cid in chosen or stays.get(cid) in chosen or stays.get(cid) in there:
+            continue
+        fits = fit(row, room)
+        if fits is None:
+            continue
+        chosen[cid], room = fits, room - fits[1]
+        for other in [one for one in chosen if stays.get(one) == cid]:
+            room += chosen.pop(other)[1]
+    return [item for item, _ in chosen.values()], sum(cost for _, cost in chosen.values())
 
 
-def for_it(con, record_uid, record_uids=None):
-    """The ones set aside because this one stays."""
-    said = {cid: one for cid, one in marks(con).items() if one.get('stays') == record_uid}
-    rows = con.execute('SELECT id,record_uid,revision,title FROM chapters WHERE id IN (SELECT value FROM json_each(?)) '
-                       'ORDER BY id', (json.dumps(list(said)),))
-    return [dict(record_uid=row['record_uid'], revision=row['revision'], title=row['title'], why=said[row['id']]['why'])
-            for row in rows if record_uids is None or row['record_uid'] in record_uids]
+def for_it(con, chapter_id, record_uids=None, offset=0, limit=SHOWN):
+    """The ones set aside because this one stays: how many, some of them, and where the next ones begin."""
+    ids = [cid for cid, one in marks(con).items() if one.get('stays_id') == chapter_id]
+    rows = [row for row in con.execute('SELECT id,record_uid,revision,title,source_metadata_json FROM chapters WHERE id IN '
+            '(SELECT value FROM json_each(?)) ORDER BY id', (json.dumps(ids),))
+            if record_uids is None or row['record_uid'] in record_uids]
+    return dict(count=len(rows), records=[dict(record_uid=row['record_uid'], revision=row['revision'], title=(row['title'] or '')[:120],
+                                               why=written(row['source_metadata_json'])[3]) for row in rows[offset:offset + limit]],
+                next_offset=offset + limit if offset + limit < len(rows) else None)
 
 
-def _native(con, record_uid):
+def _read(con, record_uid, revision):
     row = con.execute('SELECT c.*,(SELECT 1 FROM daimon_projections p WHERE p.chapter_id=c.id) AS projected '
                       'FROM chapters c WHERE c.record_uid=?', (record_uid,)).fetchone()
     if row is None:
         raise SystemExit(f'no current record with UID {record_uid}; nothing changed')
     if row['projected']:
         raise SystemExit(f'{record_uid} belongs to the Matrix adapter; nothing changed')
+    if row['revision'] != revision:
+        raise SystemExit(f"{record_uid} is at revision {row['revision']}, not the one that was read; nothing changed")
     return row
 
 
-def decide(memory, record_uid, revision, same_as=None, why=None):
-    """Set one record aside for another (`same_as`, with why), or give it again (neither)."""
+def decide(memory, record_uid, revision, same_as=None, same_as_revision=None, why=None):
+    """Set one record aside for another (`same_as`, with why), or give it again (neither). Of both, the revision that was read."""
     memory.init_db()
     con = memory.connect()
     try:
         con.execute('BEGIN IMMEDIATE')
-        row = _native(con, record_uid)
+        row = _read(con, record_uid, revision)
         metadata = json.loads(row['source_metadata_json'] or '{}')
         evidence = [one for one in metadata.get('evidence', []) if not MARK.fullmatch(one)]
         if same_as is None:
@@ -123,19 +164,11 @@ def decide(memory, record_uid, revision, same_as=None, why=None):
             why = ' '.join((why or '').split())
             if not why or len(why) > WHY_LIMIT:
                 raise SystemExit(f'say why they are the same, in at most {WHY_LIMIT} characters; nothing changed')
-            other = _native(con, same_as)
+            other = _read(con, same_as, same_as_revision)
             if other['id'] == row['id']:
                 raise SystemExit('a record cannot be set aside for itself; nothing changed')
-            if written(other['source_metadata_json']):
-                raise SystemExit('the one that would stay is set aside too; nothing changed')
-            if for_it(con, record_uid):
-                raise SystemExit('others are set aside for this one; decide them first; nothing changed')
-            names = [same_as]
-            if con.execute("SELECT 1 FROM sqlite_master WHERE name='dmk_sync_bindings'").fetchone():
-                names += [one[0] for one in con.execute(
-                    "SELECT json_extract(o.document,'$.record.record_uid') FROM dmk_sync_bindings b JOIN dmk_sync_origins o "
-                    'ON o.origin_hash=b.origin_hash WHERE b.target_uid=?', (same_as,))]
-            mark = f"same-as:{','.join(sorted(set(names)))}: {why}"
+            names = {same_as} | {name for name, _ in _names(con, 'b.target_uid=?', (same_as,))}
+            mark = f"same-as:{','.join(sorted(names))}:{told(row)}:{told(other)}: {why}"
             if not MARK.fullmatch(mark):
                 raise SystemExit('a UID of the one that stays cannot be written in a mark; nothing changed')
             evidence.append(mark)
@@ -144,9 +177,9 @@ def decide(memory, record_uid, revision, same_as=None, why=None):
         else:
             metadata.pop('evidence', None)
         result = memory.update_chapter(None, record_uid=record_uid, expected_revision=revision, metadata=metadata, _con=con)
-        said = marks(con, [row['id']]).get(row['id'])
+        said = marks(con).get(row['id'])
         if same_as is not None and said.get('stays') != same_as:
-            raise SystemExit(f"{said['state']}; nothing changed")
+            raise SystemExit(f"{said['state']}; decide that first; nothing changed")
         con.commit()
     finally:
         con.close()

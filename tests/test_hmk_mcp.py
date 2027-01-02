@@ -296,3 +296,45 @@ def test_a_read_says_when_it_happened_in_the_zone_of_the_harvest_profile(setup, 
     for wrong in ("harvest.json", 5):
         with pytest.raises(ValueError, match="absolute"):
             read(harvest_profile=wrong)
+
+
+def test_the_model_is_given_back_after_a_while_with_no_search_and_loaded_again(monkeypatch):
+    import threading
+    import types
+    import hmk_mcp
+    import memoryctl
+
+    loads, released = [], threading.Event()
+
+    class Model:
+        @classmethod
+        def from_pretrained(cls, name):
+            loads.append(name)
+            return cls()
+
+        def encode(self, texts, show_progress_bar):
+            return [types.SimpleNamespace(tolist=lambda: [1.0]) for _ in texts]
+
+    def release():
+        memoryctl.release_models()
+        released.set()
+
+    monkeypatch.setitem(sys.modules, 'model2vec', types.SimpleNamespace(StaticModel=Model))
+    monkeypatch.setattr(memoryctl, 'MODEL2VEC_CACHE', {})
+    monkeypatch.setattr(memoryctl, 'LOCAL_MODEL_CACHE', {})
+    models = hmk_mcp.IdleRelease(0.2, release)
+
+    with models:
+        pass
+    assert models.timer is None  # a read loads no model, and leaves nothing to release
+    for _ in range(2):
+        with models:
+            assert memoryctl.embed_texts('model2vec', ['a'], model='m') == [[1.0]]
+            assert not released.wait(0.3)  # never under a call in course, however long it is
+    assert loads == ['m']
+    assert released.wait(5)
+    assert memoryctl.MODEL2VEC_CACHE == {}
+    with models:
+        memoryctl.embed_texts('model2vec', ['a'], model='m')
+    assert loads == ['m', 'm']
+    models.timer.cancel()

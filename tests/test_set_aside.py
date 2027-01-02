@@ -43,103 +43,238 @@ def cid(mc, record):
         con.close()
 
 
-def mark(mc, record, *names, why='the same trip'):
+def decide(mc, record, other, why='the same trip'):
+    """As who has just read both."""
+    return set_aside.decide(mc, record, revision(mc, record), other, revision(mc, other), why)
+
+
+def undo(mc, record):
+    return set_aside.decide(mc, record, revision(mc, record))
+
+
+def row(mc, record):
+    con = mc.connect()
+    try:
+        return con.execute('SELECT * FROM chapters WHERE record_uid=?', (record,)).fetchone()
+    finally:
+        con.close()
+
+
+def revision(mc, record):
+    return row(mc, record)['revision']
+
+
+def mark(mc, record, *names, tells):
     """A mark as another body could have written it."""
-    mc.update_chapter(None, record_uid=record, metadata=dict(evidence=[f"same-as:{','.join(names)}: {why}"]))
+    line = f"same-as:{','.join(names)}:{set_aside.told(row(mc, record))}:{tells and set_aside.told(row(mc, tells)) or '0' * 32}: the same"
+    mc.update_chapter(None, record_uid=record, metadata=dict(evidence=[line]))
 
 
 def titles(rows):
-    return sorted(row['title'] for row in rows)
+    return sorted(one['title'] for one in rows)
+
+
+def found(mc, query='ferry', **how):
+    return titles(mc.search(query, **how))
+
+
+def reader(mc, **how):
+    bound = Reader.live_pool(mc.DB_PATH, being_ref='being', body_ref='body', **how)
+    return lambda action, record='', query='', offset=0: bound.call(dict(action=action, query=query, record_uid=record, offset=offset))
+
+
+SET = 'set aside: where the other one is given too, this one is not'
+CHANGED = 'one of the two tells another thing now: both are given until somebody reads them again'
+ABSENT = 'the other one is not here: this one is given'
+SEVERAL = 'more than one here is the other one: all are given'
+THIRD = 'one of them is set aside for a third: all are given'
 
 
 def test_a_search_gives_the_one_that_stays_and_reading_gives_both(mc, three):
     short, long, _ = three
-    done = set_aside.decide(mc, short, 1, long, 'the same trip, and the long one says more')
-    assert done == dict(record_uid=short, revision=2, set_aside=dict(
-        same_as=[long], why='the same trip, and the long one says more', state='set aside', stays=long))
-    assert titles(mc.search('ferry')) == ['Long', 'Other']
-    assert mc.history_search('ferry') == []  # its version before says the same, and does not bring the pair back
+    done = decide(mc, short, long, 'the long one says more')
+    assert done == dict(record_uid=short, revision=2, set_aside=dict(same_as=[long], why='the long one says more', state=SET, stays=long))
+    assert found(mc) == ['Long', 'Other']
+    assert mc.history_search('ferry') == []  # its version before tells the same, and does not bring the pair back
     assert mc._read_chapter(cid(mc, short))['raw'] == SHORT
     assert mc.expand(cid(mc, short))['set_aside']['stays'] == long
-    assert mc.expand(cid(mc, long))['set_aside_for_it'] == [
-        dict(record_uid=short, revision=2, title='Short', why='the same trip, and the long one says more')]
+    assert mc.expand(cid(mc, long))['set_aside_for_it'] == dict(count=1, next_offset=None, records=[
+        dict(record_uid=short, revision=2, title='Short', why='the long one says more')])
     assert len(mc.history(cid(mc, short))) == 1
-    assert set_aside.decide(mc, short, 2)['set_aside'] is None
-    assert titles(mc.search('ferry')) == ['Long', 'Other', 'Short']
+    assert undo(mc, short)['set_aside'] is None
+    assert found(mc) == ['Long', 'Other', 'Short']
     assert 'evidence' not in json.loads(mc._read_chapter(cid(mc, short))['source_metadata_json'])
 
 
-def test_it_is_taken_out_before_the_cut(mc, three):
-    short, long, _ = three
+# What was found is not lost for one that was found worse.
+
+def test_one_that_is_found_and_the_other_only_by_a_word_is_still_given(mc):
+    words = 'ferry island harbor journey voyage'
+    short = uid(mc, mc.add_text('episodes', 'Short', words, importance=.3))
+    long = uid(mc, mc.add_text('episodes', 'Long', 'ferry to the shore with Mara', importance=.3))
+    before = mc.pack(words)['items'][0]['score']
+    decide(mc, short, long)
+    pack = mc.pack(words)
+    assert titles(pack['items']) == ['Short'] and pack['items'][0]['score'] == before
+    assert pack['items'][0]['set_aside']['stays'] == long
     for n in range(8):
-        set_aside.decide(mc, uid(mc, mc.add_text('episodes', f'Ferry {n}', 'ferry ferry ferry')), 1, long, 'the same')
-    assert titles(mc.search('ferry', limit=2)) != [] and len(mc.search('ferry', limit=3)) == 3
+        mc.add_text('episodes', f'Detour {n}', 'ferry ferry island journey harbor')
+    assert reader(mc)('search', query=words)['items'][0]['title'] == 'Short'
+    assert titles(mc.pack('ferry shore Mara', threshold=.1)['items']).count('Short') == 0
+
+
+@pytest.fixture
+def near(mc, monkeypatch):
+    """Embeddings whose distance to any query is given."""
+    monkeypatch.setattr(mc, 'embeddings_runtime_config', lambda *a, **k: dict(provider='local', model='x', output_dimensionality=None))
+    monkeypatch.setattr(mc, 'embed_texts', lambda provider, texts, **k: [[1.0, 0.0]] * len(texts))
+    monkeypatch.setattr(mc, 'rerank_provider_default', lambda: 'none')
+
+    def embed(record, *vector):
+        con = mc.connect()
+        kept = dict(con.execute('SELECT * FROM chapters WHERE record_uid=?', (record,)).fetchone())
+        mc.upsert_embedding(con, kept['id'], 'local', 'x', mc.embed_input_text(kept), list(vector))
+        con.commit()
+        con.close()
+    return embed
+
+
+def test_by_meaning_the_nearest_is_not_lost_for_its_other_one_that_is_far(mc, three, near):
+    short, long, other = three
+    decide(mc, short, long)
+    near(short, 1.0, 0.0)
+    near(long, 0.0, 1.0)
+    near(other, 0.9, 0.1)
+    assert titles(mc.semantic_search('trip', limit=1)) == ['Short']
+    assert titles(mc.semantic_search('trip', limit=3)) == ['Long', 'Other']
+
+
+def test_by_words_and_by_meaning_together_one_of_the_two_is_given(mc, three, near):
+    short, long, _ = three
+    decide(mc, short, long)
+    near(long, 1.0, 0.0)
+    assert titles(mc.hybrid_pack('We sailed')['items']) == ['Long']
+    assert titles(reader(mc, retrieval='hybrid', backend=mc)('search', query='We sailed')['items']) == ['Long']
+
+
+def test_a_pair_that_is_turned_round_during_a_search_is_not_lost(mc, near, monkeypatch):
+    short = uid(mc, mc.add_text('episodes', 'Short', 'ferry island harbor journey voyage', importance=.3))
+    long = uid(mc, mc.add_text('episodes', 'Long', 'ferry to the shore with Mara', importance=.3))
+    decide(mc, short, long)
+    near(long, 1.0, 0.0)
+
+    def turned(provider, texts, **k):
+        undo(mc, short)
+        decide(mc, long, short)
+        return [[1.0, 0.0]]
+    monkeypatch.setattr(mc, 'embed_texts', turned)
+    assert titles(mc.hybrid_pack('harbor')['items']) == ['Short']
+
+
+def test_the_types_of_a_pack_are_one_answer(mc, near):
+    short = uid(mc, mc.add_text('episodes', 'Short', SHORT, engram_type='episodic'))
+    long = uid(mc, mc.add_text('library', 'Long', 'We sailed on the ferry with Mara.', engram_type='semantic'))
+    assert titles(mc.engram_pack('sailed ferry', threshold=.1)['items']) == ['Long', 'Short']
+    decide(mc, short, long)
+    assert titles(mc.engram_pack('sailed ferry', threshold=.1)['items']) == ['Long']
+
+
+def one(cid, cost=1):
+    return dict(id=cid, cost=cost)
+
+
+@pytest.mark.parametrize('rows,stays,how,given', (
+    ((1, 2, 3), {1: 2}, {}, [2, 3]),
+    ((1, 2, 3), {2: 1}, {}, [1, 3]),
+    ((1, 2, 3), {1: 3}, dict(limit=2), [1, 2]),       # the other one is after the cut
+    ((1, 2, 3, 4), {1: 2}, dict(limit=2), [2, 3]),    # the place that it leaves is for the next one
+    ((1, 2, 3), {1: 3, 2: 3}, {}, [3]),
+    ((1, 2), {1: 2, 2: 1}, {}, [1]),                  # never none of the two
+    ((1, 2, 2), {}, {}, [1, 2]),
+    ((1, 2), {1: 9}, dict(there=(9,)), [2])))
+def test_what_is_given_of_some_rows(rows, stays, how, given):
+    assert [row['id'] for row in set_aside.choose(map(one, rows), stays, **how)[0]] == given
+
+
+def test_one_that_does_not_fit_does_not_take_out_the_one_that_did():
+    def fit(row, room):
+        return (row['id'], row['cost']) if row['cost'] <= room else None
+    assert set_aside.choose([one(1, 3), one(2, 9)], {1: 2}, room=5, fit=fit) == ([1], 3)
+    assert set_aside.choose([one(1, 3), one(2, 2), one(3, 3)], {1: 2}, room=5, fit=fit) == ([2, 3], 5)
 
 
 @pytest.mark.parametrize('query,scope', (('ferry', dict(shelves='episodes')), ('sailed', {})))
 def test_what_only_the_one_set_aside_answers_is_not_lost(mc, query, scope):
     here = uid(mc, mc.add_text('episodes', 'Here', SHORT))
     there = uid(mc, mc.add_text('library', 'There', 'The ferry crossed the river.'))
-    set_aside.decide(mc, here, 1, there, 'the same trip')
-    found = mc.search(query, **scope)
-    assert titles(found) == ['Here'] and found[0]['set_aside']['stays'] == there
-    assert titles(mc.search('ferry', record_uids=[here])) == ['Here']
-    assert titles(mc.search('ferry')) == ['There']
+    decide(mc, here, there)
+    assert titles(mc.search(query, **scope)) == ['Here'] and mc.search(query, **scope)[0]['set_aside']['stays'] == there
+    assert found(mc, record_uids=[here]) == ['Here']
+    assert found(mc) == ['There']
 
 
-@pytest.mark.parametrize('names,state', (
-    (lambda a, b, c: {a: ['somebody']}, 'the named one is not here: both are given'),
-    (lambda a, b, c: {a: [b], b: [a]}, 'the named one is set aside too: both are given'),
-    (lambda a, b, c: {a: [b], b: ['somebody']}, 'the named one is set aside too: both are given'),
-    (lambda a, b, c: {a: [b, c]}, 'the name fits more than one here: all are given'),
-    (lambda a, b, c: {a: [a, b]}, 'the name fits more than one here: all are given'),
+# When it cannot be told which one stays, all are given and it is said.
+
+@pytest.mark.parametrize('marked,states', (
+    (lambda a, b, c: [(a, ['somebody'], None)], dict(Short=ABSENT)),
+    (lambda a, b, c: [(a, [b], b), (b, [a], a)], dict(Short=THIRD, Long=THIRD)),
+    (lambda a, b, c: [(a, [b], b), (b, [c], c)], dict(Short=THIRD, Long=THIRD)),
+    (lambda a, b, c: [(a, [b], c)], dict(Short=CHANGED)),
 ))
-def test_when_it_cannot_be_told_which_one_stays_all_are_given_and_it_is_said(mc, three, names, state):
-    for record, named in names(*three).items():
-        mark(mc, record, *named)
-    found = mc.search('ferry')
-    assert titles(found) == ['Long', 'Other', 'Short']
-    assert next(row for row in found if row['title'] == 'Short')['set_aside']['state'] == state
+def test_when_it_cannot_be_told_which_one_stays_all_are_given_and_it_is_said(mc, three, marked, states):
+    for record, names, tells in marked(*three):
+        mark(mc, record, *names, tells=tells)
+    rows = mc.search('ferry')
+    assert titles(rows) == ['Long', 'Other', 'Short']
+    assert {one['title']: one['set_aside']['state'] for one in rows if 'set_aside' in one} == states
     assert mc.expand(cid(mc, three[1])).get('set_aside_for_it') is None
 
 
-def test_one_that_stays_and_is_deleted_gives_the_other_back(mc, three):
-    set_aside.decide(mc, three[0], 1, three[1], 'the same')
-    mc.delete_chapter(cid(mc, three[1]))
-    assert titles(mc.search('ferry')) == ['Other', 'Short']
+def test_a_name_of_two_that_tell_the_same_is_of_none(mc):
+    """Two copies here of the one that stays: nobody said which."""
+    a, b, c = (uid(mc, mc.add_text('episodes', title, raw)) for title, raw in (('Short', SHORT), ('Long', LONG), ('Long', 'x')))
+    mc.update_chapter(None, record_uid=c, content=LONG)
+    mark(mc, a, b, c, tells=b)
+    assert mc._read_chapter(cid(mc, a))['set_aside']['state'] in (SEVERAL, CHANGED)
+    assert 'Short' in found(mc)
 
 
-def test_by_meaning_and_by_words_together_one_is_given_as_well_placed_as_either(mc, three, monkeypatch):
+@pytest.mark.parametrize('which,change,state', (
+    (0, dict(content='We sailed on the ferry, but nobody came.'), CHANGED), (1, dict(content='The ferry was cancelled.'), CHANGED),
+    (1, dict(event_ts=5), CHANGED), (0, dict(actor='Bea'), CHANGED), (1, dict(importance=.9, tags=['x']), SET)))
+def test_one_that_tells_another_thing_since_waits_to_be_read_again(mc, three, which, change, state):
     short, long, _ = three
-    for name, value in (('DMK_EMBED_PROVIDER', 'local'), ('DMK_EMBED_MODEL', 'x')):
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(mc, 'embeddings_runtime_config', lambda *a, **k: dict(provider='local', model='x', output_dimensionality=None))
-    monkeypatch.setattr(mc, 'embed_texts', lambda provider, texts, **k: [[1.0, 0.0]] * len(texts))
-    monkeypatch.setattr(mc, 'rerank_provider_default', lambda: 'none')
+    decide(mc, short, long)
+    mc.update_chapter(None, record_uid=three[which], **change)
+    assert mc._read_chapter(cid(mc, short))['set_aside']['state'] == state
+    assert found(mc) == (['Long', 'Other'] if state == SET else ['Long', 'Other', 'Short'])
+    decide(mc, short, long)
+    assert found(mc) == ['Long', 'Other']
 
-    def embed(record):
-        con = mc.connect()
-        row = dict(con.execute('SELECT * FROM chapters WHERE record_uid=?', (record,)).fetchone())
-        mc.upsert_embedding(con, row['id'], 'local', 'x', mc.embed_input_text(row), [1.0, 0.0])
-        con.commit()
-        con.close()
-    set_aside.decide(mc, short, 1, long, 'the same')
-    embed(short)
-    assert titles(mc.semantic_search('trip')) == ['Short']  # the other one cannot be found this way yet
-    assert titles(mc.hybrid_candidates('ferry')['items']) == ['Long', 'Other']
-    embed(long)
-    assert titles(mc.semantic_search('trip')) == ['Long']
-    only_short = mc.hybrid_candidates('We sailed')['items']
-    assert titles(only_short) == ['Long'] and only_short[0]['score'] >= 0.9
+
+def test_an_account_from_before_that_was_another_one_is_still_found(mc):
+    short = uid(mc, mc.add_text('episodes', 'Short', 'ferry Sunday Kestrel'))
+    long = uid(mc, mc.add_text('episodes', 'Long', 'ferry Monday'))
+    mc.update_chapter(None, record_uid=short, content='ferry on Monday')
+    decide(mc, short, long)
+    assert [one['raw'] for one in mc.history_search('ferry Kestrel')] == ['ferry Sunday Kestrel']
+    assert [one['revision'] for one in reader(mc)('search', query='ferry Kestrel')['historical_matches']] == [1]
+
+
+def test_one_that_stays_and_is_deleted_gives_the_other_back(mc, three):
+    decide(mc, three[0], three[1])
+    mc.delete_chapter(cid(mc, three[1]))
+    assert found(mc) == ['Other', 'Short']
 
 
 def test_a_link_gives_the_one_that_stays_once(mc, three):
     short, long, other = three
-    for one in (short, long):
-        mc.add_link(cid(mc, other), cid(mc, one), 'about')
+    for end in (short, long):
+        mc.add_link(cid(mc, other), cid(mc, end), 'about')
     mc.add_link(cid(mc, short), cid(mc, long), 'about')
-    set_aside.decide(mc, short, 1, long, 'the same')
+    decide(mc, short, long)
     assert titles(mc.recall_neighbors(cid(mc, other))) == ['Long']
+    assert len(mc.recall_neighbors(cid(mc, other), limit=1)) == 1
     assert titles(mc.recall_neighbors(cid(mc, long))) == ['Other']  # it says apart which one is set aside for it
     assert titles(mc.recall_neighbors(cid(mc, short))) == ['Long', 'Other']
     assert titles(mc.recall_neighbors(cid(mc, other), record_uids=[short])) == ['Short']
@@ -147,28 +282,47 @@ def test_a_link_gives_the_one_that_stays_once(mc, three):
 
 def test_recall_says_it(mc, three):
     short, long, _ = three
-    set_aside.decide(mc, short, 1, long, 'the same trip')
-    reader = Reader.live_pool(mc.DB_PATH, being_ref='being', body_ref='body')
-
-    def call(action, record='', query=''):
-        return reader.call(dict(action=action, query=query, record_uid=record, offset=0))
-    found = call('search', query='ferry')
-    assert titles(found['items']) == ['Long', 'Other'] and found['historical_matches'] == []
+    decide(mc, short, long)
+    call = reader(mc)
+    search = call('search', query='ferry')
+    assert titles(search['items']) == ['Long', 'Other'] and search['historical_matches'] == []
     read = call('read', short)
     assert read['raw'] == SHORT and read['record']['set_aside']['stays'] == long
-    assert [one['record_uid'] for one in call('read', long)['set_aside_for_it']] == [short]
+    assert call('read', long)['set_aside_for_it'] == dict(count=1, records=[dict(record_uid=short, revision=2, title='Short')])
     past = call('history', short)
     assert past['record']['raw'] == SHORT and past['current_reference']['set_aside']['why'] == 'the same trip'
 
 
+def test_many_set_aside_for_one_do_not_take_the_room_of_its_text(mc):
+    long = uid(mc, mc.add_text('episodes', 'Long', LONG))
+    aside = [uid(mc, mc.add_text('episodes', f'Ferry {n} ' + 'é' * 200, f'the ferry, number {n}')) for n in range(30)]
+    for record in aside:
+        decide(mc, record, long, 'ñ' * 300)
+    call = reader(mc)
+    read = call('read', long)
+    assert read['raw'] == LONG and read['complete'] and read['set_aside_for_it']['count'] == 30
+    named = [one['record_uid'] for one in read['set_aside_for_it']['records']]
+    after = read['set_aside_for_it']['next']
+    while after:
+        page = call(after['action'], after['record_uid'], after['query'], after['offset'])
+        assert page['status'] == 'ok'
+        named += [one['record_uid'] for one in page['set_aside_for_it']['records']]
+        more = page['set_aside_for_it']['next_offset']
+        after = more and dict(after, offset=more)
+    assert named == aside
+
+
+# The command.
+
 @pytest.mark.parametrize('which,wrong,said', (
-    (dict(revision=9), None, 'revision conflict'),
+    (dict(revision=9), None, 'not the one that was read'),
+    (dict(same_as_revision=9), None, 'not the one that was read'),
     (dict(why=' '), None, 'say why'),
     (dict(why='x' * 301), None, 'say why'),
     (dict(same_as='nobody'), None, 'no current record'),
-    (dict(record=0, same_as=0), None, 'for itself'),
-    (dict(), lambda mc, a, b, c: set_aside.decide(mc, b, 1, c, 'the same'), 'set aside too'),
-    (dict(), lambda mc, a, b, c: set_aside.decide(mc, c, 1, a, 'the same'), 'decide them first'),
+    (dict(same_as=0), None, 'for itself'),
+    (dict(), lambda mc, a, b, c: decide(mc, b, c), 'for a third'),
+    (dict(), lambda mc, a, b, c: decide(mc, c, a), 'for a third'),
 ))
 def test_what_cannot_be_decided_changes_nothing(mc, three, which, wrong, said):
     if wrong:
@@ -176,36 +330,39 @@ def test_what_cannot_be_decided_changes_nothing(mc, three, which, wrong, said):
     con = mc.connect()
     before = [tuple(row) for row in con.execute('SELECT record_uid,revision,source_metadata_json FROM chapters')]
     same_as = which.get('same_as', 1)
+    same_as = three[same_as] if type(same_as) is int else same_as
+    read = which.get('same_as_revision', 1 if same_as == 'nobody' else revision(mc, same_as))
     with pytest.raises(SystemExit, match=said):
-        set_aside.decide(mc, three[0], which.get('revision', 1), three[same_as] if type(same_as) is int else same_as,
-                         which.get('why', 'the same'))
+        set_aside.decide(mc, three[0], which.get('revision', 1), same_as, read, which.get('why', 'the same'))
     assert [tuple(row) for row in con.execute('SELECT record_uid,revision,source_metadata_json FROM chapters')] == before
     con.close()
 
 
 def test_one_that_is_not_set_aside_cannot_be_given_again(mc, three):
     with pytest.raises(SystemExit, match='not set aside'):
-        set_aside.decide(mc, three[0], 1)
+        undo(mc, three[0])
 
 
 def test_what_it_already_cites_stays(mc):
     other = uid(mc, mc.add_text('episodes', 'Long', LONG))
-    one = uid(mc, mc.add_text('episodes', 'Short', SHORT, metadata=dict(actor='Mara', evidence=['a letter'])))
-    set_aside.decide(mc, one, 1, other, 'first')
-    set_aside.decide(mc, one, 2, other, 'second')
-    metadata = json.loads(mc._read_chapter(cid(mc, one))['source_metadata_json'])
-    assert metadata == dict(actor='Mara', evidence=['a letter', f'same-as:{other}: second'])
-    set_aside.decide(mc, one, 3)
-    assert json.loads(mc._read_chapter(cid(mc, one))['source_metadata_json']) == dict(actor='Mara', evidence=['a letter'])
+    record = uid(mc, mc.add_text('episodes', 'Short', SHORT, metadata=dict(actor='Mara', evidence=['a letter'])))
+    decide(mc, record, other, 'first')
+    decide(mc, record, other, 'second')
+    metadata = json.loads(mc._read_chapter(cid(mc, record))['source_metadata_json'])
+    assert metadata['actor'] == 'Mara' and metadata['evidence'][0] == 'a letter' and len(metadata['evidence']) == 2
+    assert metadata['evidence'][1].endswith(': second')
+    undo(mc, record)
+    assert json.loads(mc._read_chapter(cid(mc, record))['source_metadata_json']) == dict(actor='Mara', evidence=['a letter'])
 
 
 def test_the_command(mc, three):
     def run(*args):
-        return subprocess.run([sys.executable, '-B', str(SCRIPTS / 'memoryctl.py'), 'set-aside', *args], capture_output=True,
-                              text=True, env={'PATH': '/usr/bin:/bin', 'HMK_DB_PATH': str(mc.DB_PATH),
-                                              'HMK_AGENT_MEMORY_BASE': str(mc.BASE_DIR)})
-    done = run('--record-uid', three[0], '--if-revision', '1', '--same-as', three[1], '--why', 'the same')
+        return subprocess.run([sys.executable, '-B', str(SCRIPTS / 'memoryctl.py'), 'set-aside', '--record-uid', three[0], *args],
+                              capture_output=True, text=True, env={'PATH': '/usr/bin:/bin', 'HMK_DB_PATH': str(mc.DB_PATH),
+                                                                   'HMK_AGENT_MEMORY_BASE': str(mc.BASE_DIR)})
+    done = run('--if-revision', '1', '--same-as', three[1], '--same-as-revision', '1', '--why', 'the same')
     assert json.loads(done.stdout)['set_aside']['stays'] == three[1]
-    done = run('--record-uid', three[0], '--if-revision', '2', '--undo')
+    done = run('--if-revision', '2', '--undo')
     assert json.loads(done.stdout) == dict(ok=True, record_uid=three[0], revision=3, set_aside=None)
-    assert run('--record-uid', three[0], '--if-revision', '3').returncode == 2
+    for wrong in ((), ('--same-as', three[1]), ('--same-as', three[1], '--why', 'x'), ('--undo', '--why', 'x')):
+        assert run('--if-revision', '3', *wrong).returncode == 2
