@@ -5,6 +5,11 @@
   UID and history show both, and say it; a `search` with a `record_uid` and no words lists those set aside for that one. A mark takes
   nothing else out of a search, and the report of the day names those whose pair changed since. The mark is a line in the record's
   `evidence`: it reaches the other bodies with the record, and an earlier version takes it and still gives both.
+
+## [3.37.0] — 2027-01-02
+
+- The harvest takes a labels registry with `display_names`, the name that a being chose, and signs with its label as before. An
+  earlier version refuses the whole registry and holds what it harvested: install this one before that name is written.
 - A date or a place that is added to a record no longer makes the accounts that cite it out of date: they were sent to a model to be
   written again, and if that was refused the worker stayed stopped. Another text, teller or date still does.
 

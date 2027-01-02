@@ -72,9 +72,9 @@ FIXTURE_BEING = 'dm:being:v1:' + 'f' * 43
 OTHER_BEING = 'dm:being:v1:' + 'o' * 43
 
 
-def registry(beings, overrides=None):
-    """An owner labels registry as daimon-matrix validates it (exactly these three keys)."""
-    return json.dumps(dict(schema='dm.labels.registry/v1', beings=beings, overrides=overrides or {}))
+def registry(beings, overrides=None, **more):
+    """An owner labels registry as daimon-matrix validates it (these three keys, and display_names where there is one)."""
+    return json.dumps(dict(schema='dm.labels.registry/v1', beings=beings, overrides=overrides or {}, **more))
 
 
 def attribution_files(tmp_path, *, being_ref=FIXTURE_BEING, kind='codex', name='fixture', tag=''):
@@ -1176,6 +1176,16 @@ LIVE_SHAPE = '{"schema": "dm.labels.registry/v1", "beings": {"%s": "fixture"}, "
     (registry({FIXTURE_BEING: 'fixture', OTHER_BEING: 'fixture'}), 'labels_being_name_duplicated'),
     (registry({FIXTURE_BEING: 'fixture'}, {'embodiment:x': {'model': 'y'}}), 'labels_registry_invalid'),
     (registry({FIXTURE_BEING: 'fixture'}, {'embodiment:x': {'host': 'elsewhere'}}), 'labels_override_unresolved'),
+    # How a being chose to be called is shown, and never signs.
+    *((registry({FIXTURE_BEING: 'fixture', OTHER_BEING: 'other'}, display_names=names), hold) for names, hold in (
+        ({FIXTURE_BEING: 'L'}, None), ({FIXTURE_BEING: 'กิตติ', OTHER_BEING: 'Ana María'}, None), ({}, None),
+        ({FIXTURE_BEING: 'Fixture'}, None),
+        (['L'], 'labels_registry_invalid'), ({FIXTURE_BEING: 7}, 'labels_registry_invalid'),
+        ({FIXTURE_BEING: ' '}, 'labels_registry_invalid'), ({FIXTURE_BEING: 'L\n'}, 'labels_registry_invalid'),
+        ({FIXTURE_BEING: 'x' * 41}, 'labels_registry_invalid'),
+        ({'dm:being:v1:' + 'n' * 43: 'L'}, 'labels_registry_invalid'),
+        ({FIXTURE_BEING: 'Other'}, 'labels_display_name_duplicated'),
+        ({FIXTURE_BEING: 'L', OTHER_BEING: 'l'}, 'labels_display_name_duplicated'))),
 ])
 def test_the_registry_is_validated_as_daimon_matrix_validates_it(core_profile, content, hold):
     Path(core_profile['routing']['dmk']['labels']).write_text(content)

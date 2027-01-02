@@ -59,7 +59,10 @@ the destination binding's `being_ref`, the host is that binding's `body_ref`
 host, and the harness is the answering turn's harness. The registry is
 validated by daimon-matrix `labels.validate_registry`'s rules, mirrored:
 exactly `schema`, `beings` and `overrides` (`"overrides": {}` when there are
-none), valid refs and names, no shared name, well-formed overrides. A binding
+none), valid refs and names, no shared name, well-formed overrides. It may also
+have `display_names`, the name that a being chose: people read it, and the
+label that signs is still the one in `beings`. Here only its form is looked at:
+Matrix applies the whole rule of a chosen name, with its normalization. A binding
 names a body, not an embodiment, so a registry with overrides derives no
 label. Either case holds the item (`attribution_hold`).
 
