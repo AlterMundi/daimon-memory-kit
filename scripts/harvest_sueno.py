@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sueño: the sleep pipeline. After a silence wake it collects what earlier sleeps asked, writes it
-(`consolidate_in_sleep`; without it the owner does, by hand, with session_harvest), and asks up to three
+(`consolidate_in_sleep`; without it the owner does, by hand, with session_harvest), and asks up to six
 new-core conversations for their harvest, one question each.
 
   harvest_sueno.py night  --config sueno.json   collect, write, then carry this wake's requests to their cores
@@ -48,6 +48,7 @@ the owner into the engine-flag journal; the answer is read later from the core's
 Documented in docs/sueno.md.
 """
 import argparse
+import datetime as dt
 import json
 import os
 import subprocess
@@ -374,7 +375,7 @@ def account(cfg, profile, harvest, run, now):
     except Exception as error:  # noqa: BLE001 - said; nothing is taken as told, so nothing leaves
         run.log.append(f'what waits to be asked could not be read ({type(error).__name__}: {error})')
         return [], []
-    said, never = [], []
+    said, never, left = [], [], []
 
     def local(at):
         return local_time.stamp(at, local_time.hours(profile))
@@ -387,6 +388,7 @@ def account(cfg, profile, harvest, run, now):
                      'lived before the first sleep that saw it and not asked'] if before and before[0] else []
             if topic['near'] or topic['delta'] and not topic['pending'] and not topic['reason']:
                 lines.append(waiting_line(topic, conversation in run.excluded, run.not_asked, local))
+                left += [(topic['since'].isoformat(), topic['title'])] if not topic['pending'] and not topic['reason'] else []
         except Exception as error:  # noqa: BLE001 - this Topic's own fault, and none of its turns may leave
             run.log.append(f"{topic.get('title') or conversation}: what it has not been asked could not be said "
                            f'({type(error).__name__}: {error})')
@@ -394,6 +396,7 @@ def account(cfg, profile, harvest, run, now):
         run.log += lines
         said.append(conversation)
         never += [conversation] if 'history' in topic else []
+    run.log += longest_wait('not asked yet', left, now)
     return said, never
 
 
@@ -405,6 +408,15 @@ def askable_parts(cfg, profile, carried, wake, log):
     except Exception as error:  # noqa: BLE001
         log.append(f'recovery: its parts could not be read ({type(error).__name__}: {error})')
         return [], []
+
+
+def longest_wait(who, waiting, now=None):
+    """How long the one that waited longest did, in days: whether the places of a sleep are enough is seen here."""
+    if not waiting:
+        return []
+    since, title = min((dt.datetime.fromisoformat(at), title) for at, title in waiting)
+    days = ((now or sueno_watch.now()) - since).total_seconds() / 86400
+    return [f'longest wait, {who}: {days:.1f} days, {title}']
 
 
 def waiting_line(topic, excluded, not_asked, local):
@@ -550,6 +562,7 @@ def sleep(cfg, profile, harvest, run):
         planned = harvest.plan(scoped, now=sueno_watch.now(), wake=wake['id'], limit=budget - len(mine) - len(first),
                                coverage=coverage(cfg, profile, harvest))
         log.append(f"planned: {', '.join(r['request_id'][:8] for r in planned['requests']) or 'nothing to ask'}")
+        log += longest_wait('asked now', [(r['waits_since'], r['title']) for r in planned['requests']])
         if planned['quota']['state'] != 'insufficient':
             carried |= {r['destination'] for r in planned['requests']}
             free = budget - len(mine) - len(first) - len(planned['requests'])

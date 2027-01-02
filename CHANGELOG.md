@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- A sleep can ask up to six Topics instead of three (`max_requests_per_sleep` in `sueno.json` and `max_sessions_per_night` in the
+  profile; the smaller one holds, and the default stays one). The night report says the longest wait of those asked and of those left.
+
 ## [3.38.0] — 2027-01-02
 
 - Who has read two records that tell the same with other words can say which one stays: `memoryctl set-aside`, one pair at a time,

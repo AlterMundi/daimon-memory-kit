@@ -253,7 +253,7 @@ def told_by(nights, wake):
 
 
 # Of the mechanism of the sleep, or with a place of its own here.
-QUIET = re.compile(r'request |planned|written: |notices: |skills[:,]|recovery: asked ')
+QUIET = re.compile(r'request |planned|longest wait|written: |notices: |skills[:,]|recovery: asked ')
 SECOND = re.compile(r'second answer: (\d+) item\(s\)')
 UNREAD = re.compile(r'recovery: (\d+) part\(s\) not read yet$')
 

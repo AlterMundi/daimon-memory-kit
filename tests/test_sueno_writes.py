@@ -1,4 +1,4 @@
-"""The sleep that collects also writes (`consolidate_in_sleep`), asks up to three Topics, and tells
+"""The sleep that collects also writes (`consolidate_in_sleep`), asks up to six Topics, and tells
 before any turn leaves a Topic's lookback. Same synthetic core, Gateway and engine flag as test_sueno."""
 import datetime as dt
 import json
@@ -14,8 +14,8 @@ import pytest
 import harvest_sueno
 import session_harvest as harvest
 from tests.test_session_harvest import (  # noqa: F401 - fixtures
-    NOW, ONE_PRACTICE, answering_turn, clear_turns, core_profile, core_store, harvest_original, lived, profile,
-    put_docs, set_owner, flag_path)
+    NOW, ONE_PRACTICE, add_codex_turn, answering_turn, clear_turns, core_profile, core_store, harvest_original, lived,
+    make_entry, profile, put_docs, set_owner, flag_path)
 from tests.test_sueno import HOUR, Crash, human_turn, nights, renew  # noqa: F401 - fixture
 
 DAY = dt.timedelta(days=1)
@@ -241,7 +241,7 @@ def test_a_hand_and_a_sleep_never_apply_at_the_same_time(alone, monkeypatch):
     assert order == ['hand in', 'hand out', 'sleep'] and len(s.rows()) == 2
 
 
-# 4: up to three questions, one for each Topic, and nobody reaches the edge in silence.
+# 4: up to six questions, one for each Topic, and nobody reaches the edge in silence.
 
 def test_a_sleep_asks_three_topics_one_question_each_and_lists_who_did_not_fit(alone):
     s = alone
@@ -263,11 +263,42 @@ def test_the_smaller_of_the_two_budgets_holds_and_the_rest_is_listed(alone):
     assert len(s.pending()) == 2
 
 
-@pytest.mark.parametrize('where, value', [('profile', 0), ('profile', 4), ('profile', '3'), ('sueno', 4),
+def test_six_places_ask_six_topics_and_the_longest_waits_are_said(alone):
+    """Four more Topics than the three of the fixture, each in its own core: of the seven, the newest one waits."""
+    s = alone
+    value = json.loads(s.profile_path.read_text())
+    for n in range(4, 8):
+        entry = make_entry(s.tmp / 'state', f'more{n}', 'core-claude.sql', (f'100:{n}', f'More {n}'), 'claude',
+                           flag_store=flag_path(s.tmp))
+        with closing(sqlite3.connect(entry / 'core' / 'core.sqlite')) as con:
+            con.execute("UPDATE docs SET id=replace(id, '100:1', ?), body=replace(body, '100:1', ?)", [f'100:{n}'] * 2)
+            con.execute("DELETE FROM docs WHERE kind='turn'")
+            con.commit()
+        with closing(sqlite3.connect(flag_path(s.tmp))) as con:
+            con.execute('INSERT INTO owners VALUES (?,?,0,0,0)', (f'100:{n}', 'new'))
+            con.commit()
+        for turn in range(2):
+            add_codex_turn(s.tmp, 100 + turn, int((NOW - (8 - n) * DAY).timestamp() * 1000), entry=f'more{n}',
+                           conversation=f'100:{n}', session=f'100:{n}~2')
+        value['inventory'][0]['entries'].append(dict(entry=str(entry), conversation=f'100:{n}'))
+    s.profile_path.write_text(json.dumps(value))
+    s.profile['inventory'] = value['inventory']
+    s.configure(max_requests_per_sleep=6)
+    s.budget(max_sessions_per_night=6)
+    for entry, days in (('coreclaude', 1.5), ('corecodex', 1.5), ('coreagy', 0.1)):
+        clear_turns(s.tmp, entry)
+        lived(s.tmp, entry, days, days, days)
+    assert set(s.by_topic(s.night())) == {'100:1', '100:2', '100:4', '100:5', '100:6', '100:7'} and len(s.journal()) == 6
+    said = last_sleep(s)
+    assert 'longest wait, asked now: 4.0 days, More 4' in said
+    assert 'longest wait, not asked yet: 0.1 days, CoreAgy' in said and 'no place left in this sleep (6 at most)' in said
+
+
+@pytest.mark.parametrize('where, value', [('profile', 0), ('profile', 7), ('profile', '3'), ('sueno', 7),
                                           ('sueno', 0), ('sueno', True), ('sueno', 1.5)])
 def test_a_budget_out_of_range_is_refused(alone, where, value):
     alone.budget(max_sessions_per_night=value) if where == 'profile' else alone.configure(max_requests_per_sleep=value)
-    with pytest.raises(ValueError, match='1 to 3'):
+    with pytest.raises(ValueError, match='1 to 6'):
         harvest_sueno.load(alone.cfg)
 
 

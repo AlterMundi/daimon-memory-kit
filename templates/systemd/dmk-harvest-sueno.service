@@ -1,5 +1,5 @@
 [Unit]
-Description=DMK Sueño sleep pipeline: collect, write and ask up to three Topics (model-free)
+Description=DMK Sueño sleep pipeline: collect, write and ask up to six Topics (model-free)
 # No timer: only dmk-sueno-watch.service starts this unit, after it has written a silence wake record.
 Documentation=https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/sueno.md
 
