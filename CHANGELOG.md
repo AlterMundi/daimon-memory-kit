@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.36.1] — 2027-01-02
+
 - The recall server of a conversation gives back the memory of its embedding model after a minute with no search (1.2 GB with
   `potion-multilingual-128M`). Before, each open conversation kept its own copy until it was closed. The next search loads it again,
   in about 7 seconds.
