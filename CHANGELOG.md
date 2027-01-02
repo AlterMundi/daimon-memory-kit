@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.38.0] — 2027-01-02
+
 - Who has read two records that tell the same with other words can say which one stays: `memoryctl set-aside`, one pair at a time,
   and it is undone the same way ([docs](docs/live-mcp-recall.md#read-contract)). Searches go on giving both, as before; reading one
   says it, and a `search` with a `record_uid` and no words lists those set aside for that one. The report of the day names those
