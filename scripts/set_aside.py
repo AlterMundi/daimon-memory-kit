@@ -5,20 +5,19 @@ its author and its history, travels with the record to the other bodies, and is 
 record that stays as every body knows it, and says with a digest what each of the two told when they were read: if one
 tells another thing now, they wait to be judged again and both are given. Nothing is merged.
 
-`choose` is the one place that leaves one out, and only from what is given: where the other one is given too.
+`leave_out` is the one place that leaves one out, as the last step of a search, and only where the other one is given too, both in
+the revisions that the mark was compared with. What a mark costs is never counted, so it takes nothing else from a search.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 
 from support_currency import said_by
 
 MARK = re.compile(r'same-as:([^\s,:]+(?:,[^\s,:]+)*):([0-9a-f]{32}):([0-9a-f]{32}): (.+)', re.S)
 WHY_LIMIT = 300
-SHOWN = 3  # of those set aside for one, how many its own reading names
 
 
 def told(row):
@@ -37,6 +36,17 @@ def written(metadata):
     found = [MARK.fullmatch(one) for one in evidence if isinstance(one, str)] if isinstance(evidence, list) else []
     found = [one for one in found if one]
     return (frozenset(found[-1][1].split(',')), found[-1][2], found[-1][3], found[-1][4]) if found else None
+
+
+def without(metadata):
+    """The metadata of a record as it would be if it had never been set aside."""
+    evidence = metadata.get('evidence') if isinstance(metadata, dict) else None
+    if not isinstance(evidence, list):
+        return metadata
+    rest = [one for one in evidence if not (isinstance(one, str) and MARK.fullmatch(one))]
+    if len(rest) == len(evidence):
+        return metadata
+    return {key: value for key, value in dict(metadata, evidence=rest).items() if key != 'evidence' or rest}
 
 
 def _names(con, where, params):
@@ -72,7 +82,8 @@ def _all(con):
 
 
 def marks(con):
-    """{id of each record set aside: what is said of it}. `stays_id` is there only when the other one can be given for it."""
+    """{id of each record with a mark: what is said of it}. `pair` is there only when the other one can be given for it: the id
+    and the revision of each of the two that were compared with the mark."""
     marked, result = _all(con), {}
     named = {cid for *_, fits in marked.values() for cid in fits}
     for cid, (row, (names, own, _, why), here, fits) in marked.items():
@@ -87,53 +98,46 @@ def marks(con):
             said['state'] = 'one of them is set aside for a third: all are given'
         else:
             (stays_id, stays), = fits.items()
-            said.update(state='set aside: where the other one is given too, this one is not', stays=stays, stays_id=stays_id)
-        result[cid] = dict(said, same_as=sorted(names))
+            revision = con.execute('SELECT revision FROM chapters WHERE id=?', (stays_id,)).fetchone()[0]
+            said.update(state='set aside: where the other one is given too, this one is not', stays=stays,
+                        pair=(row['revision'], stays_id, revision))
+        result[cid] = dict(said, title=row['title'], same_as=sorted(names))
     return result
 
 
-def label(con, rows):
-    """Put on each row what is said of it, and give {id: the id of the one that stays}."""
-    said = marks(con)
-    for row in rows:
-        row.pop('set_aside', None)
-        if row['id'] in said:
-            row['set_aside'] = {key: value for key, value in said[row['id']].items() if key != 'stays_id'}
-    return {cid: one['stays_id'] for cid, one in said.items() if 'stays_id' in one}
+def said_of(con, chapter_id):
+    """What its own reading says of a record with a mark, or None."""
+    said = marks(con).get(chapter_id)
+    return said and {key: value for key, value in said.items() if key not in ('pair', 'title')}
 
 
-def choose(rows, stays, limit=math.inf, room=math.inf, fit=lambda row, room: (row, 0), there=()):
-    """What is given of these rows, which come in order, and what it costs: no more than `limit`, nor than `room`. `fit` says
-    how a row goes in the room that is left and what it costs, or None.
-
-    One set aside keeps its place until the other one has its own. So what was found is never lost for one that was found
-    worse, or that did not fit: at least one of the two is given.
-    """
-    chosen = {}
-    for row in rows:
-        if len(chosen) >= limit:
-            break
-        cid = row['id']
-        if cid in chosen or stays.get(cid) in chosen or stays.get(cid) in there:
-            continue
-        fits = fit(row, room)
-        if fits is None:
-            continue
-        chosen[cid], room = fits, room - fits[1]
-        for other in [one for one in chosen if stays.get(one) == cid]:
-            room += chosen.pop(other)[1]
-    return [item for item, _ in chosen.values()], sum(cost for _, cost in chosen.values())
+def waiting(con):
+    """The titles of those whose mark no longer holds: nothing is left out for it until somebody reads the two again."""
+    return sorted(one['title'] or '' for one in marks(con).values() if 'pair' not in one)
 
 
-def for_it(con, chapter_id, record_uids=None, offset=0, limit=SHOWN):
-    """The ones set aside because this one stays: how many, some of them, and where the next ones begin."""
-    ids = [cid for cid, one in marks(con).items() if one.get('stays_id') == chapter_id]
-    rows = [row for row in con.execute('SELECT id,record_uid,revision,title,source_metadata_json FROM chapters WHERE id IN '
-            '(SELECT value FROM json_each(?)) ORDER BY id', (json.dumps(ids),))
+def leave_out(con, rows):
+    """These rows, without each one that is set aside for another of them: only where both are here in the revisions that the
+    mark was compared with. A search takes its time: a mark that was put or a text that was changed meanwhile says nothing
+    of what it had read."""
+    revisions, out = {row['id']: row['revision'] for row in rows}, set()
+    for cid, one in marks(con).items():
+        if 'pair' in one:
+            own, stays_id, revision = one['pair']
+            if revisions.get(cid) == own and revisions.get(stays_id) == revision:
+                out.add(cid)
+    return [row for row in rows if row['id'] not in out]
+
+
+def for_it(con, chapter_id, record_uids=None, after=0, limit=None):
+    """(how many are set aside because this one stays, those of an id after that one, and the id from which to go on or None)"""
+    ids = [cid for cid, one in marks(con).items() if 'pair' in one and one['pair'][1] == chapter_id]
+    rows = [dict(row, title=(row['title'] or '')[:120]) for row in con.execute(
+        'SELECT id,record_uid,revision,title FROM chapters WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id', (json.dumps(ids),))
             if record_uids is None or row['record_uid'] in record_uids]
-    return dict(count=len(rows), records=[dict(record_uid=row['record_uid'], revision=row['revision'], title=(row['title'] or '')[:120],
-                                               why=written(row['source_metadata_json'])[3]) for row in rows[offset:offset + limit]],
-                next_offset=offset + limit if offset + limit < len(rows) else None)
+    rest = [row for row in rows if row['id'] > after]
+    page = rest[:limit]
+    return len(rows), page, page[-1]['id'] if len(page) < len(rest) else None
 
 
 def _read(con, record_uid, revision):
@@ -156,7 +160,8 @@ def decide(memory, record_uid, revision, same_as=None, same_as_revision=None, wh
         con.execute('BEGIN IMMEDIATE')
         row = _read(con, record_uid, revision)
         metadata = json.loads(row['source_metadata_json'] or '{}')
-        evidence = [one for one in metadata.get('evidence', []) if not MARK.fullmatch(one)]
+        metadata = without(metadata)
+        evidence = list(metadata.get('evidence', []))
         if same_as is None:
             if not written(row['source_metadata_json']):
                 raise SystemExit('it is not set aside; nothing changed')
@@ -177,11 +182,10 @@ def decide(memory, record_uid, revision, same_as=None, same_as_revision=None, wh
         else:
             metadata.pop('evidence', None)
         result = memory.update_chapter(None, record_uid=record_uid, expected_revision=revision, metadata=metadata, _con=con)
-        said = marks(con).get(row['id'])
+        said = said_of(con, row['id'])
         if same_as is not None and said.get('stays') != same_as:
             raise SystemExit(f"{said['state']}; decide that first; nothing changed")
         con.commit()
     finally:
         con.close()
-    return dict(record_uid=record_uid, revision=result['revision'],
-                set_aside=said and {key: value for key, value in said.items() if key != 'stays_id'})
+    return dict(record_uid=record_uid, revision=result['revision'], set_aside=said)

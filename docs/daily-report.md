@@ -23,6 +23,7 @@ The silence watcher sends it at the end of its check of every five minutes. Ther
 | No try closed it, or none could begin | One, when the try of the latest hour (17:00 UTC) is over, or at 03:00 UTC. It says why |
 | At 03:00 UTC a try or a sleep goes on | One, with what is known. The next day's has what ends later, with its date |
 | There was no sleep | One, with the rest |
+| A record that was set aside for another one, and one of the two changed since | Its title, every day until somebody reads both again |
 | The host was off at 03:00 UTC | One, when it is back, if the next day has not ended too |
 
 **Once.** The sending is kept, for the being and the day, before it is done, and then what came of it (`daily-report.json`, beside

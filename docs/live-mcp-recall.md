@@ -115,24 +115,27 @@ python scripts/memoryctl.py set-aside --record-uid ASIDE --if-revision N --undo
 ```
 
 The revisions are the ones that were read. Where a search would give both, it
-then gives the one that stays. At least one of the two is always given: if the
-one that stays is found worse and falls after the cut, or does not fit, the
-other one keeps its place, and its `set_aside` names the one that stays and why.
-Reading by UID and history always show both, and nothing is merged.
+then gives the one that stays. That is its last step, and only for the two
+versions that were compared: the search ranks, cuts and fits as if nothing were
+set aside, so a mark takes nothing else out of it, in any budget. If the one
+that stays would not be given, the other one is. Reading by UID, the links of a
+record and history always show both, and nothing is merged.
 
-Both are given, and `set_aside.state` says why, when:
+Both are given, and the reading of the one that has the mark says why in
+`set_aside.state`, when:
 
 - one of the two tells another thing than when they were read: its text, its
   title, its summary, its date or place, or who told it. They wait to be judged
-  again. Tags and importance do not count;
+  again, and the [report of the day](daily-report.md) names them until then.
+  Tags and importance do not count;
 - the one that stays is not here, or more than one here fits;
-- either of them is in a second pair, as when two bodies decided apart and
-  their decisions make a chain.
+- there is a chain: the one that stays is itself set aside for a third, as when
+  two bodies decided apart. Several set aside for the same one are not a chain.
 
-A reading of the one that stays says how many are set aside for it and names the
-first ones in `set_aside_for_it`; `next` there is the call that reads the rest.
-The mark is one line in the record's `evidence`, so the other bodies receive it
-with the record.
+A reading of the one that stays says how many are set aside for it. A `search`
+with its `record_uid` and no words lists them, and its `next_offset` goes on
+with the list. The mark is one line in the record's `evidence`, so the other
+bodies receive it with the record.
 
 Applicability is unknown unless retained in source metadata. Existing active
 Matrix-origin rows remain retrieval projections, with their source metadata and

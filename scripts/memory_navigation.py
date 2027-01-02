@@ -31,7 +31,7 @@ def search(memory, query, *, mode='hybrid', record_uids=None, limit=12):
             status = 'degraded' if rows else 'unavailable'
         else:
             pack = memory.hybrid_candidates(query, limit=limit, record_uids=record_uids)
-            rows = memory.given(pack['items'], limit)
+            rows = memory.given(pack['items'][:limit])
             errors = pack.get('backend_errors', [])
             status = pack['retrieval_status']
             details = {k:pack[k] for k in ('provider','model','score_space','reason','used_tokens_estimate') if k in pack}
@@ -40,7 +40,7 @@ def search(memory, query, *, mode='hybrid', record_uids=None, limit=12):
         status = 'ok'
     history = memory.history_search(query, limit=min(limit,4), record_uids=record_uids)
     def nav(row):
-        result = {k:row[k] for k in ('id','record_uid','revision','title','engram_type','support_status','score','set_aside') if k in row}
+        result = {k:row[k] for k in ('id','record_uid','revision','title','engram_type','support_status','score') if k in row}
         # Pack summaries intentionally omit most source metadata. Read only the
         # selected hit's applicability, never the entire pool's metadata.
         con = memory.connect()

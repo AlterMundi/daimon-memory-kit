@@ -98,8 +98,8 @@ def test_a_search_gives_the_one_that_stays_and_reading_gives_both(mc, three):
     assert mc.history_search('ferry') == []  # its version before tells the same, and does not bring the pair back
     assert mc._read_chapter(cid(mc, short))['raw'] == SHORT
     assert mc.expand(cid(mc, short))['set_aside']['stays'] == long
-    assert mc.expand(cid(mc, long))['set_aside_for_it'] == dict(count=1, next_offset=None, records=[
-        dict(record_uid=short, revision=2, title='Short', why='the long one says more')])
+    assert mc.expand(cid(mc, long))['set_aside_for_it'] == [
+        dict(id=cid(mc, short), record_uid=short, revision=2, title='Short')]
     assert len(mc.history(cid(mc, short))) == 1
     assert undo(mc, short)['set_aside'] is None
     assert found(mc) == ['Long', 'Other', 'Short']
@@ -116,7 +116,6 @@ def test_one_that_is_found_and_the_other_only_by_a_word_is_still_given(mc):
     decide(mc, short, long)
     pack = mc.pack(words)
     assert titles(pack['items']) == ['Short'] and pack['items'][0]['score'] == before
-    assert pack['items'][0]['set_aside']['stays'] == long
     for n in range(8):
         mc.add_text('episodes', f'Detour {n}', 'ferry ferry island journey harbor')
     assert reader(mc)('search', query=words)['items'][0]['title'] == 'Short'
@@ -168,7 +167,7 @@ def test_a_pair_that_is_turned_round_during_a_search_is_not_lost(mc, near, monke
         decide(mc, long, short)
         return [[1.0, 0.0]]
     monkeypatch.setattr(mc, 'embed_texts', turned)
-    assert titles(mc.hybrid_pack('harbor')['items']) == ['Short']
+    assert titles(mc.hybrid_pack('harbor')['items']) == ['Long', 'Short']
 
 
 def test_the_types_of_a_pack_are_one_answer(mc, near):
@@ -179,36 +178,12 @@ def test_the_types_of_a_pack_are_one_answer(mc, near):
     assert titles(mc.engram_pack('sailed ferry', threshold=.1)['items']) == ['Long']
 
 
-def one(cid, cost=1):
-    return dict(id=cid, cost=cost)
-
-
-@pytest.mark.parametrize('rows,stays,how,given', (
-    ((1, 2, 3), {1: 2}, {}, [2, 3]),
-    ((1, 2, 3), {2: 1}, {}, [1, 3]),
-    ((1, 2, 3), {1: 3}, dict(limit=2), [1, 2]),       # the other one is after the cut
-    ((1, 2, 3, 4), {1: 2}, dict(limit=2), [2, 3]),    # the place that it leaves is for the next one
-    ((1, 2, 3), {1: 3, 2: 3}, {}, [3]),
-    ((1, 2), {1: 2, 2: 1}, {}, [1]),                  # never none of the two
-    ((1, 2, 2), {}, {}, [1, 2]),
-    ((1, 2), {1: 9}, dict(there=(9,)), [2])))
-def test_what_is_given_of_some_rows(rows, stays, how, given):
-    assert [row['id'] for row in set_aside.choose(map(one, rows), stays, **how)[0]] == given
-
-
-def test_one_that_does_not_fit_does_not_take_out_the_one_that_did():
-    def fit(row, room):
-        return (row['id'], row['cost']) if row['cost'] <= room else None
-    assert set_aside.choose([one(1, 3), one(2, 9)], {1: 2}, room=5, fit=fit) == ([1], 3)
-    assert set_aside.choose([one(1, 3), one(2, 2), one(3, 3)], {1: 2}, room=5, fit=fit) == ([2, 3], 5)
-
-
 @pytest.mark.parametrize('query,scope', (('ferry', dict(shelves='episodes')), ('sailed', {})))
 def test_what_only_the_one_set_aside_answers_is_not_lost(mc, query, scope):
     here = uid(mc, mc.add_text('episodes', 'Here', SHORT))
     there = uid(mc, mc.add_text('library', 'There', 'The ferry crossed the river.'))
     decide(mc, here, there)
-    assert titles(mc.search(query, **scope)) == ['Here'] and mc.search(query, **scope)[0]['set_aside']['stays'] == there
+    assert titles(mc.search(query, **scope)) == ['Here']
     assert found(mc, record_uids=[here]) == ['Here']
     assert found(mc) == ['There']
 
@@ -226,7 +201,8 @@ def test_when_it_cannot_be_told_which_one_stays_all_are_given_and_it_is_said(mc,
         mark(mc, record, *names, tells=tells)
     rows = mc.search('ferry')
     assert titles(rows) == ['Long', 'Other', 'Short']
-    assert {one['title']: one['set_aside']['state'] for one in rows if 'set_aside' in one} == states
+    read = {one['title']: mc._read_chapter(one['id']).get('set_aside') for one in rows}
+    assert {title: one['state'] for title, one in read.items() if one} == states
     assert mc.expand(cid(mc, three[1])).get('set_aside_for_it') is None
 
 
@@ -267,17 +243,12 @@ def test_one_that_stays_and_is_deleted_gives_the_other_back(mc, three):
     assert found(mc) == ['Other', 'Short']
 
 
-def test_a_link_gives_the_one_that_stays_once(mc, three):
+def test_a_mark_changes_nothing_of_where_a_record_leads(mc, three):
     short, long, other = three
     for end in (short, long):
         mc.add_link(cid(mc, other), cid(mc, end), 'about')
-    mc.add_link(cid(mc, short), cid(mc, long), 'about')
     decide(mc, short, long)
-    assert titles(mc.recall_neighbors(cid(mc, other))) == ['Long']
-    assert len(mc.recall_neighbors(cid(mc, other), limit=1)) == 1
-    assert titles(mc.recall_neighbors(cid(mc, long))) == ['Other']  # it says apart which one is set aside for it
-    assert titles(mc.recall_neighbors(cid(mc, short))) == ['Long', 'Other']
-    assert titles(mc.recall_neighbors(cid(mc, other), record_uids=[short])) == ['Short']
+    assert titles(mc.recall_neighbors(cid(mc, other))) == ['Long', 'Short']
 
 
 def test_recall_says_it(mc, three):
@@ -287,28 +258,94 @@ def test_recall_says_it(mc, three):
     search = call('search', query='ferry')
     assert titles(search['items']) == ['Long', 'Other'] and search['historical_matches'] == []
     read = call('read', short)
-    assert read['raw'] == SHORT and read['record']['set_aside']['stays'] == long
-    assert call('read', long)['set_aside_for_it'] == dict(count=1, records=[dict(record_uid=short, revision=2, title='Short')])
-    past = call('history', short)
-    assert past['record']['raw'] == SHORT and past['current_reference']['set_aside']['why'] == 'the same trip'
+    assert read['raw'] == SHORT and read['record']['set_aside'] == dict(state=SET, stays=long, why='the same trip', same_as=[long])
+    assert json.dumps(read).count('the same trip') == 1
+    how = call('read', long)['set_aside_for_it']
+    assert how == dict(count=1, how=dict(action='search', record_uid=long))
+    assert [one['record_uid'] for one in call(how['how']['action'], how['how']['record_uid'])['items']] == [short]
+    assert call('search', short)['status'] == call('search', 'nobody')['status'] == 'no_matches'
+    assert call('history', short)['record']['raw'] == SHORT
 
 
-def test_many_set_aside_for_one_do_not_take_the_room_of_its_text(mc):
+# The mark takes nothing from a search, whatever the limits are.
+
+@pytest.mark.parametrize('pack', ('pack', 'hybrid_pack', 'engram_pack'))
+def test_what_was_given_in_some_room_still_is(mc, three, near, pack):
+    """Every room, from one where nothing goes to one where all does; without the mark, and with one that is as long as it can be."""
+    near(three[2], 0.9, 0.1)
+    mc.add_link(cid(mc, three[2]), cid(mc, three[0]), 'about', note='x' * 200)
+
+    def given():
+        return [set(titles(getattr(mc, pack)('ferry', budget_tokens=room, threshold=.1)['items'])) for room in range(0, 1200, 40)]
+    before = given()
+    decide(mc, three[0], three[1], '🛶' * 300)
+    after = given()
+    assert set() in before and {'Short', 'Long', 'Other'} in before and {'Long', 'Other'} in after
+    for was, now in zip(before, after):
+        assert was - now <= ({'Short'} if 'Long' in now else set()), (was, now)
+
+
+def test_what_reading_gives_in_little_room_goes_on_to_its_end(mc):
+    long = uid(mc, mc.add_text('episodes', 'Long', 'ship to island with Mara'))
+    for n in range(3):
+        decide(mc, uid(mc, mc.add_text('episodes', f'Ferry {n} ' + 'é' * 120, f'ferry {n}')), long, '🛶' * 300)
+    short = uid(mc, mc.add_text('episodes', 'Short', 'ferry ' * 400))
+    call = reader(mc, max_bytes=2000)
+    plain = call('read', short)
+    decide(mc, short, long, '🛶' * 300)
+    assert plain['status'] == 'ok' and plain['raw']
+    for record in (long, short):
+        text, offset = '', 0
+        while offset is not None:
+            page = call('read', record, offset=offset)
+            assert page['status'] == 'ok' and page['raw'] and (page['next_offset'] is None or page['next_offset'] > offset)
+            text, offset = text + page['raw'], page['next_offset']
+        assert text == mc._read_chapter(cid(mc, record))['raw']
+
+
+def test_many_that_a_search_gives_with_a_long_why_are_still_given(mc):
+    long = uid(mc, mc.add_text('episodes', 'Long', 'ship to the island'))
+    for n in range(8):
+        decide(mc, uid(mc, mc.add_text('episodes', f'Ferry {n}', f'ferry {n}')), long, '🛶' * 300)
+    assert len(reader(mc)('search', query='ferry')['items']) == 8
+
+
+# Only the versions that were judged.
+
+@pytest.mark.parametrize('pack', ('hybrid_pack', 'engram_pack'))
+def test_a_decision_during_a_search_says_nothing_of_the_versions_it_had_read(mc, near, monkeypatch, pack):
+    short = uid(mc, mc.add_text('episodes', 'Short', 'ferry with Mara'))
+    long = uid(mc, mc.add_text('episodes', 'Long', 'ferry was cancelled'))
+
+    def meanwhile(provider, texts, **k):
+        if revision(mc, long) == 1:
+            mc.update_chapter(None, record_uid=long, content='Sailed to the island with Mara')
+            decide(mc, short, long)
+        return [[1.0, 0.0]]
+    monkeypatch.setattr(mc, 'embed_texts', meanwhile)
+    assert titles(getattr(mc, pack)('ferry', threshold=.1)['items']) == ['Long', 'Short']
+
+
+def test_the_list_of_those_set_aside_for_one_is_whole_by_the_tool_itself(mc):
+    import hmk_mcp
     long = uid(mc, mc.add_text('episodes', 'Long', LONG))
     aside = [uid(mc, mc.add_text('episodes', f'Ferry {n} ' + 'é' * 200, f'the ferry, number {n}')) for n in range(30)]
     for record in aside:
         decide(mc, record, long, 'ñ' * 300)
-    call = reader(mc)
-    read = call('read', long)
+    binding = dict(being_ref='being', body_ref='body', pools=[dict(name='store', database=str(mc.DB_PATH))])
+
+    def call(**how):
+        return hmk_mcp.recall(binding, **how)['pools'][0]['result']
+    read = call(action='read', record_uid=long)
     assert read['raw'] == LONG and read['complete'] and read['set_aside_for_it']['count'] == 30
-    named = [one['record_uid'] for one in read['set_aside_for_it']['records']]
-    after = read['set_aside_for_it']['next']
-    while after:
-        page = call(after['action'], after['record_uid'], after['query'], after['offset'])
+    how, named, offset = read['set_aside_for_it']['how'], [], 0
+    while offset is not None:
+        page = call(**how, offset=offset)
         assert page['status'] == 'ok'
-        named += [one['record_uid'] for one in page['set_aside_for_it']['records']]
-        more = page['set_aside_for_it']['next_offset']
-        after = more and dict(after, offset=more)
+        if not named:
+            undo(mc, aside[0])  # one that was given already: none of the rest is skipped for it
+        named += [one['record_uid'] for one in page['items']]
+        offset = page['next_offset']
     assert named == aside
 
 

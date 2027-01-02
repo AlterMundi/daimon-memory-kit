@@ -646,7 +646,7 @@ def _attach_daimon_origin(row):
     }
     if row.get("daimon_projection_id") is None:
         row["origin"] = {"kind": row.get("source_kind") or "hmk-native"}
-        source_metadata = json.loads(row.get("source_metadata_json") or "{}")
+        source_metadata = set_aside.without(json.loads(row.get("source_metadata_json") or "{}"))
         if source_metadata:
             row["origin"]["source"] = source_metadata
     else:
@@ -1518,17 +1518,14 @@ def overlap_ratio(a, b):
     return len(ta & tb) / max(1, len(ta | tb))
 
 
-def _labelled(rows):
+def given(rows):
+    """What a search gives, without the ones set aside for another one that it gives too. It is the last step of each one:
+    what was ranked, cut and fitted is what it would be if nothing were set aside, so no mark takes out anything else."""
     con = connect()
     try:
-        return set_aside.label(con, rows)
+        return set_aside.leave_out(con, rows)
     finally:
         con.close()
-
-
-def given(rows, limit):
-    """What a search gives of its rows, in order: without the one set aside where the other one is given too."""
-    return set_aside.choose(rows, _labelled(rows), limit)[0]
 
 
 def search(query, limit=12, shelves=None, exclude_shelves=None,
@@ -1606,7 +1603,7 @@ def search(query, limit=12, shelves=None, exclude_shelves=None,
         _attach_daimon_origin(row)
         _qualify_support(row)
         out.append(row)
-    return out[:limit] if _every else given(out, limit)
+    return out[:limit] if _every else given(out[:limit])
 
 
 def linked_neighbors(chapter_id):
@@ -1681,7 +1678,7 @@ def capture_neighbors(chapter_id):
     return result
 
 
-def recall_neighbors(chapter_id, record_uids=None, limit=math.inf):
+def recall_neighbors(chapter_id, record_uids=None):
     linked = linked_neighbors(chapter_id)
     ids = {row['id'] for row in linked}
     candidates = linked + [row for row in capture_neighbors(chapter_id) if row['id'] not in ids]
@@ -1693,8 +1690,7 @@ def recall_neighbors(chapter_id, record_uids=None, limit=math.inf):
             'SELECT c.id FROM chapters c LEFT JOIN daimon_projections p ON p.chapter_id=c.id '
             'WHERE c.id IN (SELECT value FROM json_each(?)) AND (p.active IS NULL OR p.active=1)' + extra,
             (json.dumps([r['id'] for r in candidates]), *params))}
-        candidates = [r for r in candidates if r['id'] in eligible]
-        return set_aside.choose(candidates, set_aside.label(con, candidates), limit, there=(chapter_id,))[0]
+        return [r for r in candidates if r['id'] in eligible]
     finally:
         con.close()
 
@@ -1956,13 +1952,13 @@ def semantic_search(query, limit=8, provider=None, model=None, use_binary=None,
         _qualify_support(data)
         scored.append(data)
     scored.sort(key=lambda r: r["semantic_score"], reverse=True)
-    return scored[:limit] if _every else given(scored, limit)
+    return scored[:limit] if _every else given(scored[:limit])
 
 
 def _compact_record(row):
     fields = ('id', 'shelf', 'book_title', 'title', 'spr', 'source_path', 'origin',
               'record_uid', 'revision', 'engram_type', 'event_ts', 'actor',
-              'created_at', 'updated_at', 'location_json', 'support_status', 'support_checks', 'set_aside')
+              'created_at', 'updated_at', 'location_json', 'support_status', 'support_checks')
     result = {key: row[key] for key in fields if key in row}
     result['citation'] = f"[mem:{row['id']}]"
     return result
@@ -1979,7 +1975,11 @@ def _select_pack(query, candidates, budget_tokens, limit, threshold, *, record_a
     if limit <= 0 or budget_tokens < 0:
         raise ValueError('limit must be positive and budget nonnegative')
     eligible = [row for row in candidates if row['score'] >= threshold]
-    def fit(row, room):
+    items, used, seen = [], 0, set()
+    for row in eligible:
+        # Similar openings do not prove that two encounters are the same event.
+        if row['id'] in seen:
+            continue
         item = _compact_record(row)
         for field in ('score', 'lexical_score', 'lexical_relevance', 'semantic_score', 'rerank_score'):
             if field in row:
@@ -1987,17 +1987,23 @@ def _select_pack(query, candidates, budget_tokens, limit, threshold, *, record_a
         # Compact hints keep the primary relation; full expand retains every relation.
         # Repeating a target cannot consume another navigation slot.
         item['neighbors'] = [{key: value for key, value in neighbor.items() if key != 'relations'}
-                             for neighbor in recall_neighbors(row['id'], record_uids=record_uids, limit=3)]
+                             for neighbor in recall_neighbors(row['id'], record_uids=record_uids)[:3]]
         cost = _item_cost(item)
-        if cost > room:
+        if used + cost > budget_tokens:
             # Neighbors are navigation hints; preserve the source-qualified
             # primary account if it fits without those optional hints.
             item['neighbors'] = []
             cost = _item_cost(item)
-        return None if cost > room else (item, cost)
-    # Similar openings do not prove that two encounters are the same event. A partial pack (without `record_access`)
-    # is ranked again by who asks, so the ones set aside are still in it.
-    items, used = set_aside.choose(eligible, _labelled(eligible) if record_access else {}, limit, budget_tokens, fit)
+        if used + cost > budget_tokens:
+            continue
+        items.append(item)
+        seen.add(row['id'])
+        used += cost
+        if len(items) >= limit:
+            break
+    if record_access:  # a partial pack is ranked again by who asks
+        items = given(items)
+        used = sum(map(_item_cost, items))
     reason = ('ok' if items else 'budget_exhausted' if eligible else
               'below_threshold' if candidates else 'no_candidates')
     if not candidates and details.get('retrieval_status') == 'unavailable':
@@ -2153,15 +2159,21 @@ def engram_pack(query, budget_tokens=4000, limit=8, threshold=0.30,
         preferred.extend(item['id'] for item in sorted(items, key=lambda item: item['score'], reverse=True)[:quotas.get(et, 0)])
     ranking = sorted(scores, key=lambda iid: scores[iid], reverse=True)
     order = sorted(set(preferred), key=lambda iid: scores[iid], reverse=True) + [iid for iid in ranking if iid not in preferred]
-    def fit(row, room):
-        item = dict(row, rrf_score=round(scores[row['id']], 6))
+    chosen, used = [], 0
+    for iid in order:
+        item = dict(lookup[iid], rrf_score=round(scores[iid], 6))
         cost = _item_cost(item)
-        if cost > room:
+        if used + cost > budget_tokens:
             item['neighbors'] = []
             cost = _item_cost(item)
-        return None if cost > room else (item, cost)
-    ordered = [lookup[iid] for iid in order]
-    chosen, used = set_aside.choose(ordered, _labelled(ordered), limit, budget_tokens, fit)
+        if used + cost > budget_tokens:
+            continue
+        chosen.append(item)
+        used += cost
+        if len(chosen) >= limit:
+            break
+    chosen = given(chosen)
+    used = sum(map(_item_cost, chosen))
     status = 'ok' if all(s == 'ok' for s in statuses.values()) else ('degraded' if chosen or any(s != 'unavailable' for s in statuses.values()) else 'unavailable')
     reason = 'ok' if chosen else ('backend_unavailable' if status == 'unavailable' else 'budget_exhausted' if lookup else 'below_threshold')
     result = {'query': query, 'engram_pack': True, 'rrf_k': k, 'quotas': quotas,
@@ -2239,7 +2251,7 @@ def _read_chapter(chapter_id):
     ).fetchone()
     data = dict(row) if row else None
     if data and set_aside.written(data['source_metadata_json']):
-        set_aside.label(con, [data])
+        data['set_aside'] = set_aside.said_of(con, data['id'])
     con.close()
     if not row:
         raise SystemExit(f"chapter not found: {chapter_id}")
@@ -2249,10 +2261,10 @@ def _read_chapter(chapter_id):
     return data
 
 
-def set_aside_for(chapter_id, record_uids=None, offset=0, limit=set_aside.SHOWN):
+def set_aside_for(chapter_id, record_uids=None, after=0, limit=None):
     con = connect()
     try:
-        return set_aside.for_it(con, chapter_id, record_uids, offset, limit)
+        return set_aside.for_it(con, chapter_id, record_uids, after, limit)
     finally:
         con.close()
 
@@ -2262,9 +2274,9 @@ def expand(chapter_id):
     if out is None:
         raise SystemExit(f"chapter not found: {chapter_id}")
     out['neighbors'] = recall_neighbors(chapter_id)
-    kept_for = set_aside_for(chapter_id)
-    if kept_for['count']:
-        out['set_aside_for_it'] = kept_for
+    for_it = set_aside_for(chapter_id)[1]
+    if for_it:
+        out['set_aside_for_it'] = for_it
     touch_access(chapter_id)
     return out
 
@@ -2704,14 +2716,15 @@ def history_search(query, limit=12, record_uids=None):
                            'JOIN chapter_revisions r ON r.id=f.rowid JOIN chapters c ON c.id=r.chapter_id '
                            'LEFT JOIN daimon_projections p ON p.chapter_id=c.id WHERE chapter_revisions_fts MATCH ? '+scope+
                            ' ORDER BY bm25(chapter_revisions_fts)', params)
-        # Setting one aside keeps its version before, which tells what the one of now does: it is not another account.
-        now, found = {}, []
+        # A version that was replaced only to put or to take a mark tells what the next one does: it is not another account.
+        found = []
         for r in rows:
             old, cid = json.loads(r['snapshot_json']), r['chapter_id']
-            if cid not in now:
-                current = con.execute('SELECT * FROM chapters WHERE id=?', (cid,)).fetchone()
-                now[cid] = set_aside.told(current) if set_aside.written(current['source_metadata_json']) else None
-            if now[cid] is None or set_aside.told(old) != now[cid]:
+            after = con.execute('SELECT snapshot_json FROM chapter_revisions WHERE chapter_id=? AND revision=?',
+                                (cid, old['revision'] + 1)).fetchone()
+            after = json.loads(after[0]) if after else dict(con.execute('SELECT * FROM chapters WHERE id=?', (cid,)).fetchone())
+            if (set_aside.written(old.get('source_metadata_json')) == set_aside.written(after.get('source_metadata_json'))
+                    or set_aside.told(old) != set_aside.told(after)):
                 found.append({**old, 'revision_reason': r['reason'], 'archived_at': r['archived_at'], 'historical': True})
             if len(found) >= limit:
                 break

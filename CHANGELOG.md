@@ -2,8 +2,9 @@
 
 - Of two records that tell the same with other words, a search gives one: who has read both sets one aside with
   `memoryctl set-aside`, one pair at a time, and undoes it the same way ([docs](docs/live-mcp-recall.md#read-contract)). Reading by
-  UID and history show both, and say it. The mark is a line in the record's `evidence`: it reaches the other bodies with the record,
-  and an earlier version takes it and still gives both.
+  UID and history show both, and say it; a `search` with a `record_uid` and no words lists those set aside for that one. A mark takes
+  nothing else out of a search, and the report of the day names those whose pair changed since. The mark is a line in the record's
+  `evidence`: it reaches the other bodies with the record, and an earlier version takes it and still gives both.
 - A date or a place that is added to a record no longer makes the accounts that cite it out of date: they were sent to a model to be
   written again, and if that was refused the worker stayed stopped. Another text, teller or date still does.
 

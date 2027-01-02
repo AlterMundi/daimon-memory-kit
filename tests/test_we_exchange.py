@@ -227,7 +227,7 @@ def test_one_that_each_body_changed_is_not_taken_for_the_one_that_was_read(two):
     assert given(two.here) == given(two.cata)
     for body in (two.here, two.cata):
         body.run('m.delete_chapter(m.connect().execute("SELECT id FROM chapters WHERE raw=?", (a[0],)).fetchone()[0])', 'ferry local')
-    shown = [body.run('[[r["raw"], r.get("set_aside", {}).get("stays")] for r in m.search("ferry")]') for body in (two.here, two.cata)]
+    shown = [body.run('[[r["raw"], (m._read_chapter(r["id"]).get("set_aside") or {}).get("stays")] for r in m.search("ferry")]') for body in (two.here, two.cata)]
     assert [sorted(one) for one in shown] == [[['ferry distant', None], ['ferry short', None]]] * 2
 
 
