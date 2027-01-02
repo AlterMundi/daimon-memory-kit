@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.37.0] — 2027-01-02
+
 - The harvest takes a labels registry with `display_names`, the name that a being chose, and signs with its label as before. An
   earlier version refuses the whole registry and holds what it harvested: install this one before that name is written.
 - A date or a place that is added to a record no longer makes the accounts that cite it out of date: they were sent to a model to be
