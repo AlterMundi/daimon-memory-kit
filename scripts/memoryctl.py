@@ -2,7 +2,9 @@
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
+import ctypes
 import fcntl
+import gc
 import hashlib
 import importlib.util
 import json
@@ -1199,9 +1201,9 @@ def embed_texts_local(texts, input_type="passage", model=None):
         ) from exc
 
     cache_key = (model, device)
-    if cache_key not in LOCAL_MODEL_CACHE:
-        LOCAL_MODEL_CACHE[cache_key] = SentenceTransformer(model, device=device)
-    encoder = LOCAL_MODEL_CACHE[cache_key]
+    encoder = LOCAL_MODEL_CACHE.get(cache_key)
+    if encoder is None:
+        encoder = LOCAL_MODEL_CACHE[cache_key] = SentenceTransformer(model, device=device)
 
     prepared = texts
     model_lower = model.lower()
@@ -1225,11 +1227,26 @@ def embed_texts_model2vec(texts, input_type="passage", model=None):
             "model2vec backend unavailable: pip install model2vec (CPU-only static embeddings)"
         ) from exc
     cache_key = (model,)
-    if cache_key not in MODEL2VEC_CACHE:
-        MODEL2VEC_CACHE[cache_key] = StaticModel.from_pretrained(model)
-    encoder = MODEL2VEC_CACHE[cache_key]
+    encoder = MODEL2VEC_CACHE.get(cache_key)
+    if encoder is None:
+        encoder = MODEL2VEC_CACHE[cache_key] = StaticModel.from_pretrained(model)
     vectors = encoder.encode(texts, show_progress_bar=False)
     return [list(map(float, row.tolist())) for row in vectors]
+
+
+def release_models():
+    """Give back the memory of the embedding models that this process loaded.
+
+    The next search loads its model again. For a process that outlives its searches:
+    potion-multilingual-128M holds 1.2 GB for as long as it is kept.
+    """
+    LOCAL_MODEL_CACHE.clear()
+    MODEL2VEC_CACHE.clear()
+    gc.collect()
+    # glibc keeps what was freed unless it is asked to give it back.
+    trim = getattr(ctypes.CDLL(None), 'malloc_trim', None) if sys.platform == 'linux' else None
+    if trim is not None:
+        trim(0)
 
 
 def embed_texts(provider, texts, input_type="passage", model=None, output_dimensionality=None):

@@ -8,12 +8,17 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 from typing import Literal
 
 import local_time
+import memoryctl
 from deep_recall import Reader
 
 BINDING = "hmk.deep-recall.binding/v1"
+# Each conversation has its own server, open for as long as the conversation: the model of the
+# last search is kept this long, for the ones that follow it, and then its memory is given back.
+MODEL_IDLE_SECONDS = 60
 INSTRUCTIONS = (
     "DaimonMemoryKit (DMK) is this being's durable memory. Consult dmk_recall when past encounters, "
     "relationships, projects, decisions or lessons would help the current human task, "
@@ -163,6 +168,24 @@ def recall(
     return result
 
 
+class IdleRelease:
+    """Releases the embedding models once `seconds` pass with no search."""
+
+    def __init__(self, seconds=MODEL_IDLE_SECONDS, release=memoryctl.release_models):
+        self.seconds, self.release, self.timer = seconds, release, None
+
+    def __enter__(self):
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+
+    def __exit__(self, *_):
+        if memoryctl.MODEL2VEC_CACHE or memoryctl.LOCAL_MODEL_CACHE:
+            self.timer = threading.Timer(self.seconds, self.release)
+            self.timer.daemon = True
+            self.timer.start()
+
+
 def server(binding):
     # Optional dependency; ordinary DMK commands remain stdlib-only.
     from mcp.server.fastmcp import FastMCP
@@ -170,6 +193,7 @@ def server(binding):
     from pydantic import Field
 
     app = FastMCP("DaimonMemoryKit durable recall", instructions=INSTRUCTIONS, log_level="WARNING")
+    models = IdleRelease()
 
     @app.tool(
         name="dmk_recall",
@@ -198,15 +222,16 @@ def server(binding):
         Pass expected_revision from search/first page when reading more pages.
         Unknown applicability remains unknown. Matrix-origin history is external.
         """
-        return recall(
-            binding,
-            action=action,
-            query=query,
-            record_uid=record_uid,
-            pool=pool,
-            offset=offset,
-            expected_revision=expected_revision,
-        )
+        with models:
+            return recall(
+                binding,
+                action=action,
+                query=query,
+                record_uid=record_uid,
+                pool=pool,
+                offset=offset,
+                expected_revision=expected_revision,
+            )
 
     app.tool(
         name="hmk_recall",
